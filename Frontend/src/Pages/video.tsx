@@ -1256,7 +1256,7 @@ export default function VideoComponent({ video }: { video: Content }) {
       e.stopPropagation();
       return;
     }
-    videoRef.current?.pause();
+    if (e.detail <= 1) handlePlayPause();
   };
 
   // Fullscreen controls: request browser fullscreen and ask backend for OS-level fullscreen
@@ -2506,6 +2506,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                     }
                   }}
                   onClick={onVideoClick}
+                  onDoubleClick={(e) => e.preventDefault()}
                   onPointerDown={onVideoPointerDown}
                   onPointerMove={onVideoPointerMove}
                   onPointerUp={onVideoPointerUp}
