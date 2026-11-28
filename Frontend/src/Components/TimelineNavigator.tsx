@@ -45,8 +45,8 @@ export default function TimelineNavigator({
         nextStart = Math.max(0, origin - outward);
         nextWidth = Math.min(1, end + outward) - nextStart;
       } else if (playhead < origin || playhead > end) {
-        nextWidth = clamp(width + outward, minWidth, 1);
-        nextStart = part === 'start' ? end - nextWidth : origin;
+        nextWidth = Math.max(minWidth, width + 2 * outward);
+        nextStart = origin + (width - nextWidth) / 2;
       } else {
         // Both handles converge continuously on the most detailed view of the playhead.
         const targetStart = clamp(playhead - minWidth / 2, 0, 1 - minWidth);
