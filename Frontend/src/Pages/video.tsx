@@ -39,8 +39,6 @@ import {
   Swords,
   Pause,
   Play,
-  RotateCcw,
-  RotateCw,
   Upload,
   SkipBack,
   SkipForward,
@@ -2641,6 +2639,31 @@ export default function VideoComponent({ video }: { video: Content }) {
                       {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
                     </button>
 
+                    {hasPlaylist && (
+                      <>
+                        <button
+                          type="button"
+                          className={PLAYER_BUTTON_CLASS}
+                          aria-label="Previous video"
+                          title="Previous video (Shift+P)"
+                          disabled={!prev}
+                          onClick={() => prev && setSelectedVideo(prev)}
+                        >
+                          <SkipBack className="w-5 h-5" />
+                        </button>
+                        <button
+                          type="button"
+                          className={PLAYER_BUTTON_CLASS}
+                          aria-label="Next video"
+                          title="Next video (Shift+N)"
+                          disabled={!next}
+                          onClick={() => next && setSelectedVideo(next)}
+                        >
+                          <SkipForward className="w-5 h-5" />
+                        </button>
+                      </>
+                    )}
+
                     <div className="flex items-center group">
                       <button
                         onClick={toggleMute}
@@ -3191,49 +3214,6 @@ export default function VideoComponent({ video }: { video: Content }) {
           />
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-1 shrink-0">
             <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center border rounded-lg join bg-base-300 border-base-400">
-                {hasPlaylist && (
-                  <button
-                    onClick={() => prev && setSelectedVideo(prev)}
-                    disabled={!prev}
-                    className="h-10 text-gray-300 btn btn-sm btn-secondary hover:text-accent join-item active:translate-none! disabled:text-gray-300/50"
-                    aria-label="Previous video"
-                  >
-                    <SkipBack className="w-5 h-5" />
-                  </button>
-                )}
-                <button
-                  onClick={() => skipTime(-5)}
-                  className="h-10 text-gray-300 btn btn-sm btn-secondary hover:text-accent join-item active:translate-none!"
-                >
-                  <RotateCcw className="w-5 h-5" />
-                </button>
-                <button
-                  onClick={handlePlayPause}
-                  className="h-10 text-gray-300 btn btn-sm btn-secondary hover:text-accent join-item active:translate-none!"
-                  aria-label={isPlaying ? 'Pause' : 'Play'}
-                  data-tip={isPlaying ? 'Pause' : 'Play'}
-                >
-                  {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
-                </button>
-                <button
-                  onClick={() => skipTime(5)}
-                  className="h-10 text-gray-300 btn btn-sm btn-secondary hover:text-accent join-item active:translate-none!"
-                  data-tip="Forward 5s"
-                >
-                  <RotateCw className="w-5 h-5" />
-                </button>
-                {hasPlaylist && (
-                  <button
-                    onClick={() => next && setSelectedVideo(next)}
-                    disabled={!next}
-                    className="h-10 text-gray-300 btn btn-sm btn-secondary hover:text-accent join-item active:translate-none! disabled:text-gray-300/50"
-                    aria-label="Next video"
-                  >
-                    <SkipForward className="w-5 h-5" />
-                  </button>
-                )}
-              </div>
               {(video.type === 'Clip' || video.type === 'Highlight') &&
                 settings.enableAccountAndSharing && (
                   <Button
