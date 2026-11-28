@@ -25,41 +25,44 @@ export default function TimelineNavigator({
     start: number;
     zoom: number;
     part: Part;
+    focus: number;
   } | null>(null);
   const left = Math.max(0, Math.min(start, 1 - 1 / zoom));
   const right = left + 1 / zoom;
 
-  function move(part: Part, origin: number, scale: number, delta: number) {
+  // Keep the same focus throughout a drag, including when expanding brings the playhead into view.
+  const focus = playhead >= left && playhead <= right ? playhead : (left + right) / 2;
+
+  function move(part: Part, origin: number, scale: number, delta: number, anchor: number) {
     const width = 1 / scale;
     const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-    let nextStart: number;
-    let nextWidth = width;
     if (part === 'pan') {
-      nextStart = clamp(origin + delta, 0, 1 - width);
-    } else {
-      const outward = part === 'start' ? -delta : delta;
-      const end = origin + width;
-      const minWidth = 1 / maxZoom;
-      if (outward > 0) {
-        // Expand around the visible range even when the playhead is offscreen.
-        nextStart = Math.max(0, origin - outward);
-        nextWidth = Math.min(1, end + outward) - nextStart;
-      } else if (playhead < origin || playhead > end) {
-        nextWidth = Math.max(minWidth, width + 2 * outward);
-        nextStart = origin + (width - nextWidth) / 2;
-      } else {
-        // Both handles converge continuously on the most detailed view of the playhead.
-        const targetStart = clamp(playhead - minWidth / 2, 0, 1 - minWidth);
-        const travel = part === 'start' ? targetStart - origin : end - (targetStart + minWidth);
-        const progress = clamp(-outward / Math.max(travel, minWidth), 0, 1);
-        nextStart = origin + (targetStart - origin) * progress;
-        nextWidth = width + (minWidth - width) * progress;
-      }
-      nextStart = clamp(nextStart, 0, 1 - nextWidth);
+      onChange(clamp(origin + delta, 0, 1 - width), scale);
+      return;
     }
-    const nextZoom = nextWidth === width ? scale : 1 / nextWidth;
-    onChange(nextStart, nextZoom);
-    return { start: nextStart, zoom: nextZoom };
+
+    const end = origin + width;
+    const minWidth = 1 / maxZoom;
+    const targetStart = clamp(anchor - minWidth / 2, 0, 1 - minWidth);
+    const available = width - minWidth;
+    const leftShare = available > 1e-8 ? clamp((targetStart - origin) / available, 0, 1) : 0.5;
+    const grabbedShare = part === 'start' ? leftShare : 1 - leftShare;
+    const outward = part === 'start' ? -delta : delta;
+    // At a pinned edge, use the opposite handle's travel to control the zoom.
+    const travelShare = grabbedShare > 0 ? grabbedShare : 1;
+    if (outward < 0) {
+      const progress = available > 0 ? Math.min(1, -outward / (available * travelShare)) : 1;
+      const start = origin + (targetStart - origin) * progress;
+      onChange(start, progress === 1 ? maxZoom : 1 / (width - available * progress));
+      return;
+    }
+    const widthChange = outward / travelShare;
+    let start = Math.max(0, origin - widthChange * leftShare);
+    let stop = Math.min(1, end + widthChange * (1 - leftShare));
+    // Beyond the grabbed end's limit, continued outward movement can still reveal the full replay.
+    if (part === 'start') stop = Math.min(1, stop + Math.max(0, outward - origin));
+    else start = Math.max(0, start - Math.max(0, outward - (1 - end)));
+    onChange(start, 1 / Math.max(minWidth, stop - start));
   }
 
   function begin(e: PointerEvent<HTMLButtonElement>, part: Part) {
@@ -73,6 +76,7 @@ export default function TimelineNavigator({
       start: left,
       zoom,
       part,
+      focus,
     };
   }
 
@@ -112,15 +116,14 @@ export default function TimelineNavigator({
               }}
               onPointerMove={(e) => {
                 const d = drag.current;
-                if (d?.id !== e.pointerId || d.part !== part || e.clientX === d.x) return;
-                const next = move(part, d.start, d.zoom, (e.clientX - d.x) / d.pixels);
-                Object.assign(d, next, { x: e.clientX });
+                if (d?.id !== e.pointerId || d.part !== part) return;
+                move(part, d.start, d.zoom, (e.clientX - d.x) / d.pixels, d.focus);
               }}
               onKeyDown={(e) => {
                 if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
                 e.preventDefault();
                 e.stopPropagation();
-                move(part, left, zoom, (e.key === 'ArrowLeft' ? -1 : 1) / (zoom * 10));
+                move(part, left, zoom, (e.key === 'ArrowLeft' ? -1 : 1) / (zoom * 10), focus);
               }}
             >
               {part !== 'pan' && (
