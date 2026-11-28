@@ -2807,7 +2807,7 @@ export default function VideoComponent({ video }: { video: Content }) {
           )}
           <span
             aria-label="Timeline timecode"
-            className="mt-auto self-start text-sm font-semibold tabular-nums text-sky-400"
+            className="mt-auto self-start px-[7px] py-1 font-[Roboto,sans-serif] text-[16px] leading-[19px] font-medium tabular-nums text-[#2d8ceb]"
           >
             {formatFrameTimecode(currentTime, timelineFrameRate)}
           </span>
