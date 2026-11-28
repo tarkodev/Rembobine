@@ -15,7 +15,7 @@ import {
   type SourceExcerpt,
 } from '../Utils/BookmarkUtils';
 import { consumeEscape } from '../Utils/KeyboardUtils';
-import { formatTime, timeStringToSeconds } from '../Utils/NumberUtils';
+import { formatFrameTimecode, formatTime, timeStringToSeconds } from '../Utils/NumberUtils';
 import { useSelectedVideo } from '../Context/SelectedVideoContext';
 import type { LinkedMedia } from '../Context/SelectedVideoContext';
 import { DndProvider } from 'react-dnd';
@@ -284,6 +284,7 @@ export default function VideoComponent({ video }: { video: Content }) {
   useEffect(() => {
     setDuration(metadataDuration);
   }, [video.id, metadataDuration]);
+  const timelineFrameRate = settings.frameRate || 60;
   const [zoom, setZoom] = useState(1);
   const wheelZoomRef = useRef(1);
 
@@ -749,7 +750,7 @@ export default function VideoComponent({ video }: { video: Content }) {
         if ((e.key === ',' || e.key === '.') && vidEl) {
           e.preventDefault();
           vidEl.pause();
-          skipTime((e.key === ',' ? -1 : 1) / (settings.frameRate || 60));
+          skipTime((e.key === ',' ? -1 : 1) / timelineFrameRate);
           return;
         }
         if (e.key === '<' || e.key === '>') {
@@ -794,7 +795,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     isFullscreen,
     audioTracks.isMultiTrack,
     playbackRate,
-    settings.frameRate,
+    timelineFrameRate,
     isModalOpen,
     videoRef,
   ]);
@@ -2804,8 +2805,14 @@ export default function VideoComponent({ video }: { video: Content }) {
               />
             </div>
           )}
+          <span
+            aria-label="Timeline timecode"
+            className="mt-auto self-start text-sm font-semibold tabular-nums text-sky-400"
+          >
+            {formatFrameTimecode(currentTime, timelineFrameRate)}
+          </span>
           <div
-            className="relative w-full mt-auto pt-1 overflow-x-auto [scrollbar-width:none] overflow-y-hidden select-none shrink-0 timeline-wrapper"
+            className="relative w-full pt-1 overflow-x-auto [scrollbar-width:none] overflow-y-hidden select-none shrink-0 timeline-wrapper"
             ref={scrollContainerRef}
             onScroll={(e) => setTimelineScroll(e.currentTarget.scrollLeft)}
             onMouseMove={(e) => {

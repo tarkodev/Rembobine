@@ -31,3 +31,11 @@ export function formatTimecode(seconds: number): string {
   const ms = String(totalMs % 1000).padStart(3, '0');
   return `${hours > 0 ? `${String(hours).padStart(2, '0')}:` : ''}${minutes}:${secs}.${ms}`;
 }
+
+export function formatFrameTimecode(time: number, fps: number): string {
+  const frames = Number.isFinite(time) ? Math.floor(Math.max(0, time) * fps + 1e-7) : 0;
+  const seconds = Math.floor(frames / fps);
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, frames % fps]
+    .map((value) => String(value).padStart(2, '0'))
+    .join(':');
+}
