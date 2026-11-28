@@ -132,13 +132,9 @@ export default function ScreenshotViewer({
               <ArrowLeft size={18} />
             </Button>
             {renaming ? (
-              <ScreenshotRenameInput
-                screenshot={screenshot}
-                inViewer
-                onClose={() => setRenaming(false)}
-              />
+              <ScreenshotRenameInput screenshot={screenshot} onClose={() => setRenaming(false)} />
             ) : (
-              <h1 className="min-w-0 truncate font-semibold" title={screenshot.title}>
+              <h1 className="card-title min-w-0 truncate !block" title={screenshot.title}>
                 {screenshot.title}
               </h1>
             )}

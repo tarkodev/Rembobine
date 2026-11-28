@@ -13,16 +13,14 @@ import InlineRenameInput from './InlineRenameInput';
 interface ScreenshotRenameProps {
   screenshot: Screenshot;
   onClose: () => void;
-  inViewer?: boolean;
 }
 
-export function ScreenshotRenameInput({ screenshot, onClose, inViewer }: ScreenshotRenameProps) {
+export function ScreenshotRenameInput({ screenshot, onClose }: ScreenshotRenameProps) {
   return (
     <InlineRenameInput
       label="Rename screenshot"
       initialValue={screenshot.hasCustomTitle === false ? '' : screenshot.title}
       placeholder={screenshot.game || 'Screenshot'}
-      className={inViewer ? 'input input-sm h-10 w-48 min-w-0 max-w-full' : undefined}
       onSave={(title) =>
         sendMessageToBackend('RenameScreenshot', { FilePath: screenshot.filePath, Title: title })
       }
