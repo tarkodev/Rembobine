@@ -52,11 +52,11 @@ export default function TimelineNavigator({
   return (
     <div
       ref={track}
-      className="relative h-[25px] w-full shrink-0 touch-none select-none bg-[#232323]"
+      className="relative h-[25px] w-full shrink-0 touch-none select-none bg-base-200"
     >
-      <div className="absolute inset-x-0 top-1/2 h-[11px] -translate-y-1/2 bg-[#1d1d1d]" />
+      <div className="absolute inset-x-0 top-1/2 h-[11px] -translate-y-1/2 bg-base-300" />
       <div
-        className="absolute inset-y-0 flex items-center before:pointer-events-none before:absolute before:inset-x-[10px] before:top-1/2 before:h-[11px] before:-translate-y-1/2 before:bg-[#313131]"
+        className="absolute inset-y-0 flex items-center before:pointer-events-none before:absolute before:inset-x-[10px] before:top-1/2 before:h-[11px] before:-translate-y-1/2 before:bg-info"
         style={{
           left: `calc(${left * 100}% - ${left * reserved}px)`,
           right: `calc(${(1 - right) * 100}% - ${(1 - right) * reserved}px)`,
