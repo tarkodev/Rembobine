@@ -33,8 +33,8 @@ interface ScreenshotViewerProps {
 
 const playerButtonClass =
   'flex items-center justify-center p-1.5 rounded-full text-white/90 cursor-pointer transition-colors hover:text-white hover:bg-white/15 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
-const navigationButtonClass =
-  'h-10 text-gray-300 btn btn-sm btn-secondary hover:text-accent join-item active:translate-none! disabled:text-gray-300/50';
+const controlGroupClass =
+  'flex items-center gap-1 group-hover/preview:pointer-events-auto has-[:focus-visible]:pointer-events-auto [@media(hover:none)]:pointer-events-auto';
 
 export default function ScreenshotViewer({
   screenshot,
@@ -190,9 +190,33 @@ export default function ScreenshotViewer({
               />
             )}
           </div>
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 isolate flex justify-end px-3 pb-2 opacity-0 select-none transition-opacity duration-200 group-hover/preview:opacity-100 has-[:focus-visible]:opacity-100 [@media(hover:none)]:opacity-100">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 isolate flex flex-wrap items-center px-3 pb-2 opacity-0 select-none transition-opacity duration-200 group-hover/preview:opacity-100 has-[:focus-visible]:opacity-100 [@media(hover:none)]:opacity-100">
             <div className="absolute inset-x-0 bottom-0 -z-10 h-24 bg-linear-to-t from-black/80 via-black/35 to-transparent" />
-            <div className="flex items-center gap-1 group-hover/preview:pointer-events-auto has-[:focus-visible]:pointer-events-auto [@media(hover:none)]:pointer-events-auto">
+            {navigation && (
+              <div className={controlGroupClass}>
+                <button
+                  type="button"
+                  className={playerButtonClass}
+                  disabled={!previous}
+                  onClick={() => previous && navigation.onSelect(previous)}
+                  aria-label="Previous screenshot"
+                  title="Previous screenshot (←)"
+                >
+                  <SkipBack className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  className={playerButtonClass}
+                  disabled={!next}
+                  onClick={() => next && navigation.onSelect(next)}
+                  aria-label="Next screenshot"
+                  title="Next screenshot (→)"
+                >
+                  <SkipForward className="h-5 w-5" />
+                </button>
+              </div>
+            )}
+            <div className={`ml-auto ${controlGroupClass}`}>
               <button
                 type="button"
                 className={playerButtonClass}
@@ -226,32 +250,6 @@ export default function ScreenshotViewer({
           </div>
         </div>
       </div>
-      {!isFullscreen && navigation && (
-        <div className="flex shrink-0 flex-wrap items-center gap-3 pt-2">
-          <div className="join flex items-center rounded-lg border border-base-400 bg-base-300">
-            <button
-              type="button"
-              className={navigationButtonClass}
-              disabled={!previous}
-              onClick={() => previous && navigation.onSelect(previous)}
-              aria-label="Previous screenshot"
-              title="Previous screenshot (←)"
-            >
-              <SkipBack className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              className={navigationButtonClass}
-              disabled={!next}
-              onClick={() => next && navigation.onSelect(next)}
-              aria-label="Next screenshot"
-              title="Next screenshot (→)"
-            >
-              <SkipForward className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
-      )}
     </section>
   );
 }
