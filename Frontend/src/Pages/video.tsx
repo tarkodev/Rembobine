@@ -2805,261 +2805,277 @@ export default function VideoComponent({ video }: { video: Content }) {
               />
             </div>
           )}
-          <span
-            aria-label="Timeline timecode"
-            className="mt-auto self-start px-[7px] py-1 font-[Roboto,sans-serif] text-[16px] leading-[19px] font-medium tabular-nums text-[#2d8ceb]"
-          >
-            {formatFrameTimecode(currentTime, timelineFrameRate)}
-          </span>
-          <div
-            className="relative w-full pt-1 overflow-x-auto [scrollbar-width:none] overflow-y-hidden select-none shrink-0 timeline-wrapper"
-            ref={scrollContainerRef}
-            onScroll={(e) => setTimelineScroll(e.currentTarget.scrollLeft)}
-            onMouseMove={(e) => {
-              handleSegmentDrag(e);
-              handleSegmentResize(e);
-              handleScrubCandidateMove(e);
-              handleMarkerDrag(e);
-            }}
-          >
-            <div
-              className="ticks-container relative min-h-[42px]"
-              onClick={handleTimelineClick}
-              style={{
-                width: `${duration * pixelsPerSecond}px`,
-                minWidth: '100%',
-                overflow: 'hidden',
-              }}
+          <div className="mt-auto grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-end [--waveform-height:50px]">
+            <span
+              aria-label="Timeline timecode"
+              className={`box-content w-[10.5ch] px-[7px] font-[Roboto,sans-serif] text-[16px] leading-[22px] font-medium tabular-nums text-[#2d8ceb] ${bookmarksReady && filteredBookmarks.length ? 'mb-[calc(var(--waveform-height)+12px)]' : 'mb-[calc(var(--waveform-height)+10px)]'}`}
             >
-              {bookmarksReady && (
-                <BookmarkTrack
-                  bookmarks={filteredBookmarks}
-                  ranges={bookmarkRanges}
-                  selectedBookmarkId={selectedBookmarkId}
-                  rulerWidth={duration * pixelsPerSecond}
-                  duration={duration}
-                  icons={bookmarkIcons}
-                  label={bookmarkLabel}
-                  screenshotPreviewUrl={screenshotPreviewUrl}
-                  onSelect={selectBookmark}
-                  onDelete={handleDeleteBookmark}
-                />
-              )}
-              {minorTicks.map((tickTime) => {
-                if (tickTime >= duration) return null;
-                const leftPos = tickTime * pixelsPerSecond;
-                return (
-                  <div
-                    key={`minor-${tickTime}`}
-                    className="absolute bottom-0 h-[6px] border-l border-white/20"
-                    style={{
-                      left: `${leftPos}px`,
-                    }}
-                  />
-                );
-              })}
-              {majorTicks.map((tickTime) => {
-                if (tickTime > duration) return null;
-                const leftPos = tickTime * pixelsPerSecond;
-                return (
-                  <div
-                    key={`major-${tickTime}`}
-                    className="absolute inset-y-0 flex flex-col justify-end text-center text-white -translate-x-1/2 select-none whitespace-nowrap"
-                    style={{
-                      left: `${leftPos}px`,
-                    }}
-                  >
-                    <span
-                      className={`absolute left-1/2 -translate-x-1/2 text-xs ${bookmarksReady && filteredBookmarks.length ? 'top-0' : 'bottom-[13px]'}`}
-                    >
-                      {formatTime(tickTime)}
-                    </span>
-                    <div className="w-[2px] h-[10px] bg-white mx-auto" />
-                  </div>
-                );
-              })}
-            </div>
+              {formatFrameTimecode(currentTime, timelineFrameRate)}
+            </span>
             <div
-              className="relative"
-              style={{
-                width: `${duration * pixelsPerSecond}px`,
-                minWidth: '100%',
+              className="relative w-full pt-1 overflow-x-auto [scrollbar-width:none] overflow-y-hidden select-none shrink-0 timeline-wrapper"
+              ref={scrollContainerRef}
+              onScroll={(e) => setTimelineScroll(e.currentTarget.scrollLeft)}
+              onMouseMove={(e) => {
+                handleSegmentDrag(e);
+                handleSegmentResize(e);
+                handleScrubCandidateMove(e);
+                handleMarkerDrag(e);
               }}
             >
               <div
-                className="timeline-container bg-base-300 border border-base-400 rounded-lg relative h-[50px] w-full overflow-hidden"
+                className="ticks-container relative min-h-[42px]"
                 onClick={handleTimelineClick}
-                onMouseDown={(e) => {
-                  if (e.button !== 0 || e.target !== e.currentTarget) return;
-                  scrubCandidateRef.current = e.clientX;
+                style={{
+                  width: `${duration * pixelsPerSecond}px`,
+                  minWidth: '100%',
+                  overflow: 'hidden',
                 }}
               >
-                {settings.showAudioWaveformInTimeline && (
-                  <canvas
-                    ref={waveformCanvasRef}
-                    height={49}
-                    className="absolute top-0 pointer-events-none"
-                    style={{
-                      height: '49px',
-                      opacity: 0.6,
-                    }}
+                {bookmarksReady && (
+                  <BookmarkTrack
+                    bookmarks={filteredBookmarks}
+                    ranges={bookmarkRanges}
+                    selectedBookmarkId={selectedBookmarkId}
+                    rulerWidth={duration * pixelsPerSecond}
+                    duration={duration}
+                    icons={bookmarkIcons}
+                    label={bookmarkLabel}
+                    screenshotPreviewUrl={screenshotPreviewUrl}
+                    onSelect={selectBookmark}
+                    onDelete={handleDeleteBookmark}
                   />
                 )}
-                {sortedSegments.map((seg) => {
-                  const left = seg.startTime * pixelsPerSecond;
-                  const width = (seg.endTime - seg.startTime) * pixelsPerSecond;
-                  const hidden = seg.contentId !== video.id;
-                  const audioMenuOpen =
-                    timelineAudioMenu?.segId === seg.id && timelineAudioMenu.visible;
-                  const customMix = hasCustomAudioMix(seg.mutedAudioTracks, seg.audioTrackVolumes);
+                {minorTicks.map((tickTime) => {
+                  if (tickTime >= duration) return null;
+                  const leftPos = tickTime * pixelsPerSecond;
                   return (
                     <div
-                      key={seg.id}
-                      className={`absolute top-0 left-0 h-full cursor-move ${hidden ? 'hidden' : ''} transition-colors rounded-r-sm rounded-l-sm shadow-md
-                                                bg-primary/20 border border-primary/20`}
-                      style={{ left: `${left}px`, width: `${width}px` }}
-                      onMouseEnter={(e) => segmentHover.enter(seg.id, e)}
-                      onMouseMove={segmentHover.move}
-                      onMouseLeave={segmentHover.leave}
-                      onMouseDown={(e) => {
-                        segmentHover.commit();
-                        handleSegmentMouseDown(e, seg.id);
+                      key={`minor-${tickTime}`}
+                      className="absolute bottom-0 h-[6px] border-l border-white/20"
+                      style={{
+                        left: `${leftPos}px`,
                       }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        handleDeleteSegment(seg.id);
+                    />
+                  );
+                })}
+                {majorTicks.map((tickTime) => {
+                  if (tickTime > duration) return null;
+                  const leftPos = tickTime * pixelsPerSecond;
+                  return (
+                    <div
+                      key={`major-${tickTime}`}
+                      className="absolute inset-y-0 flex flex-col justify-end text-center text-white -translate-x-1/2 select-none whitespace-nowrap"
+                      style={{
+                        left: `${leftPos}px`,
                       }}
                     >
-                      <div className="absolute left-0 top-0 h-full w-[3px] bg-accent/80 rounded-l-sm pointer-events-none" />
-                      <div className="absolute right-0 top-0 h-full w-[3px] bg-accent/80 rounded-r-sm pointer-events-none" />
-
-                      {audioTracks.isMultiTrack &&
-                        video.audioTrackNames &&
-                        video.audioTrackNames.length > 1 &&
-                        width >= 36 && (
-                          <button
-                            className={`absolute top-[4px] right-[8px] flex items-center justify-center w-5 h-5 rounded-full z-10 pointer-events-auto cursor-pointer transition-[opacity,color,background-color] bg-black/60 backdrop-blur-sm hover:bg-black/80 ${audioMenuOpen || customMix ? 'text-accent' : 'text-white/80 hover:text-white'} ${hoveredSegmentId === seg.id || audioMenuOpen || customMix ? 'opacity-100' : 'opacity-0'}`}
-                            aria-label="Segment audio"
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (
-                                timelineAudioMenu?.segId === seg.id &&
-                                timelineAudioMenu.visible
-                              ) {
-                                setTimelineAudioMenu((prev) =>
-                                  prev ? { ...prev, visible: false } : null,
-                                );
-                                return;
-                              }
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              const trackCount = video.audioTrackNames?.length ?? 0;
-                              const estimatedHeight = 24 + trackCount * 32;
-                              const fitsBelow =
-                                rect.bottom + 4 + estimatedHeight <= window.innerHeight;
-                              const top = fitsBelow
-                                ? rect.bottom + 4
-                                : Math.max(8, rect.top - 4 - estimatedHeight);
-                              const next = {
-                                segId: seg.id,
-                                x: rect.left,
-                                y: top,
-                                flipUp: !fitsBelow,
-                                visible: false,
-                              };
-                              setTimelineAudioMenu(next);
-                              requestAnimationFrame(() =>
-                                setTimelineAudioMenu((prev) =>
-                                  prev ? { ...prev, visible: true } : null,
-                                ),
-                              );
-                            }}
-                          >
-                            <Headphones className="w-3 h-3" />
-                          </button>
-                        )}
-
-                      <div
-                        className="absolute top-0 -left-[7px] z-20 w-[14px] h-full bg-transparent cursor-col-resize pointer-events-auto"
-                        onMouseDown={(e) => handleResizeMouseDown(e, seg.id, 'start')}
-                        aria-label="Resize segment start"
-                      />
-                      <div
-                        className="absolute top-0 -right-[7px] z-20 w-[14px] h-full bg-transparent cursor-col-resize pointer-events-auto"
-                        onMouseDown={(e) => handleResizeMouseDown(e, seg.id, 'end')}
-                        aria-label="Resize segment end"
-                      />
+                      <span
+                        className={`absolute left-1/2 -translate-x-1/2 text-xs ${bookmarksReady && filteredBookmarks.length ? 'top-0' : 'bottom-[13px]'}`}
+                      >
+                        {formatTime(tickTime)}
+                      </span>
+                      <div className="w-[2px] h-[10px] bg-white mx-auto" />
                     </div>
                   );
                 })}
-                {bookmarksReady && (
-                  <div
-                    className="absolute top-0 left-0 z-10 w-1 h-full -translate-x-1/2 rounded-sm shadow cursor-pointer marker bg-accent"
-                    style={{ left: `${currentTime * pixelsPerSecond}px` }}
-                    onMouseDown={handleMarkerDragStart}
-                  />
-                )}
               </div>
-              {/* Drawn over the timeline from its outer edges, so the outlines sit on its border at any display scale */}
-              {bookmarksReady && matchRanges.length > 0 && (
-                <div className="absolute inset-0 pointer-events-none">
-                  {matchRanges.map(({ match, start, end }, index) => {
-                    const width = (end - start) * pixelsPerSecond;
-                    const tone =
-                      match.result === 'Win'
-                        ? 'bg-success/[0.03] border-success/60'
-                        : match.result === 'Loss'
-                          ? 'bg-error/[0.03] border-error/60'
-                          : 'bg-white/[0.02] border-white/25';
-                    const score = formatMatchStat(match);
-                    // Without a result the match is named by its position instead
-                    const lead = match.result
-                      ? score
-                      : [`Match ${index + 1}`, score].filter(Boolean).join(' ');
-                    const matchImage = getMatchImage(video.igdbId, match);
+              <div
+                className="relative"
+                style={{
+                  width: `${duration * pixelsPerSecond}px`,
+                  minWidth: '100%',
+                }}
+              >
+                <div
+                  className="timeline-container bg-base-300 border border-base-400 rounded-lg relative h-[var(--waveform-height)] w-full overflow-hidden"
+                  onClick={handleTimelineClick}
+                  onMouseDown={(e) => {
+                    if (e.button !== 0 || e.target !== e.currentTarget) return;
+                    scrubCandidateRef.current = e.clientX;
+                  }}
+                >
+                  {settings.showAudioWaveformInTimeline && (
+                    <canvas
+                      ref={waveformCanvasRef}
+                      height={49}
+                      className="absolute top-0 pointer-events-none"
+                      style={{
+                        height: '49px',
+                        opacity: 0.6,
+                      }}
+                    />
+                  )}
+                  {sortedSegments.map((seg) => {
+                    const left = seg.startTime * pixelsPerSecond;
+                    const width = (seg.endTime - seg.startTime) * pixelsPerSecond;
+                    const hidden = seg.contentId !== video.id;
+                    const audioMenuOpen =
+                      timelineAudioMenu?.segId === seg.id && timelineAudioMenu.visible;
+                    const customMix = hasCustomAudioMix(
+                      seg.mutedAudioTracks,
+                      seg.audioTrackVolumes,
+                    );
                     return (
                       <div
-                        key={`match-${index}`}
-                        className={`absolute top-0 h-full border rounded-md pointer-events-none ${tone}`}
-                        style={{ left: `${start * pixelsPerSecond}px`, width: `${width}px` }}
+                        key={seg.id}
+                        className={`absolute top-0 left-0 h-full cursor-move ${hidden ? 'hidden' : ''} transition-colors rounded-r-sm rounded-l-sm shadow-md
+                                                bg-primary/20 border border-primary/20`}
+                        style={{ left: `${left}px`, width: `${width}px` }}
+                        onMouseEnter={(e) => segmentHover.enter(seg.id, e)}
+                        onMouseMove={segmentHover.move}
+                        onMouseLeave={segmentHover.leave}
+                        onMouseDown={(e) => {
+                          segmentHover.commit();
+                          handleSegmentMouseDown(e, seg.id);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          handleDeleteSegment(seg.id);
+                        }}
                       >
-                        {width >= 40 && (
-                          <MatchTooltip
-                            match={match}
-                            image={matchImage}
-                            className={`absolute top-1 left-1 flex items-center gap-1.5 h-5 max-w-[calc(100%-8px)] ${matchImage ? 'pl-0.5' : 'pl-1.5'} pr-1.5 rounded-sm bg-base-300/85 text-[10px] leading-none text-white/85 cursor-pointer pointer-events-auto hover:text-white`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              seekToTime(start);
-                            }}
-                          >
-                            {matchImage && (
-                              <img
-                                src={matchImage.src}
-                                alt=""
-                                className={`h-4 ${matchImage.square ? 'w-4' : 'w-7'} shrink-0 rounded-[2px] object-cover`}
-                                draggable={false}
-                              />
-                            )}
-                            <span className="truncate">
-                              {match.result && (
-                                <span
-                                  className={`font-semibold ${matchResultTextClass[match.result]}`}
-                                >
-                                  {match.result}
-                                </span>
-                              )}
-                              {lead && (
-                                <span className={match.result ? 'ml-1.5' : undefined}>{lead}</span>
-                              )}
-                            </span>
-                          </MatchTooltip>
-                        )}
+                        <div className="absolute left-0 top-0 h-full w-[3px] bg-accent/80 rounded-l-sm pointer-events-none" />
+                        <div className="absolute right-0 top-0 h-full w-[3px] bg-accent/80 rounded-r-sm pointer-events-none" />
+
+                        {audioTracks.isMultiTrack &&
+                          video.audioTrackNames &&
+                          video.audioTrackNames.length > 1 &&
+                          width >= 36 && (
+                            <button
+                              className={`absolute top-[4px] right-[8px] flex items-center justify-center w-5 h-5 rounded-full z-10 pointer-events-auto cursor-pointer transition-[opacity,color,background-color] bg-black/60 backdrop-blur-sm hover:bg-black/80 ${audioMenuOpen || customMix ? 'text-accent' : 'text-white/80 hover:text-white'} ${hoveredSegmentId === seg.id || audioMenuOpen || customMix ? 'opacity-100' : 'opacity-0'}`}
+                              aria-label="Segment audio"
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (
+                                  timelineAudioMenu?.segId === seg.id &&
+                                  timelineAudioMenu.visible
+                                ) {
+                                  setTimelineAudioMenu((prev) =>
+                                    prev ? { ...prev, visible: false } : null,
+                                  );
+                                  return;
+                                }
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const trackCount = video.audioTrackNames?.length ?? 0;
+                                const estimatedHeight = 24 + trackCount * 32;
+                                const fitsBelow =
+                                  rect.bottom + 4 + estimatedHeight <= window.innerHeight;
+                                const top = fitsBelow
+                                  ? rect.bottom + 4
+                                  : Math.max(8, rect.top - 4 - estimatedHeight);
+                                const next = {
+                                  segId: seg.id,
+                                  x: rect.left,
+                                  y: top,
+                                  flipUp: !fitsBelow,
+                                  visible: false,
+                                };
+                                setTimelineAudioMenu(next);
+                                requestAnimationFrame(() =>
+                                  setTimelineAudioMenu((prev) =>
+                                    prev ? { ...prev, visible: true } : null,
+                                  ),
+                                );
+                              }}
+                            >
+                              <Headphones className="w-3 h-3" />
+                            </button>
+                          )}
+
+                        <div
+                          className="absolute top-0 -left-[7px] z-20 w-[14px] h-full bg-transparent cursor-col-resize pointer-events-auto"
+                          onMouseDown={(e) => handleResizeMouseDown(e, seg.id, 'start')}
+                          aria-label="Resize segment start"
+                        />
+                        <div
+                          className="absolute top-0 -right-[7px] z-20 w-[14px] h-full bg-transparent cursor-col-resize pointer-events-auto"
+                          onMouseDown={(e) => handleResizeMouseDown(e, seg.id, 'end')}
+                          aria-label="Resize segment end"
+                        />
                       </div>
                     );
                   })}
+                  {bookmarksReady && (
+                    <div
+                      className="absolute top-0 left-0 z-10 w-1 h-full -translate-x-1/2 rounded-sm shadow cursor-pointer marker bg-accent"
+                      style={{ left: `${currentTime * pixelsPerSecond}px` }}
+                      onMouseDown={handleMarkerDragStart}
+                    />
+                  )}
                 </div>
-              )}
+                {/* Drawn over the timeline from its outer edges, so the outlines sit on its border at any display scale */}
+                {bookmarksReady && matchRanges.length > 0 && (
+                  <div className="absolute inset-0 pointer-events-none">
+                    {matchRanges.map(({ match, start, end }, index) => {
+                      const width = (end - start) * pixelsPerSecond;
+                      const tone =
+                        match.result === 'Win'
+                          ? 'bg-success/[0.03] border-success/60'
+                          : match.result === 'Loss'
+                            ? 'bg-error/[0.03] border-error/60'
+                            : 'bg-white/[0.02] border-white/25';
+                      const score = formatMatchStat(match);
+                      // Without a result the match is named by its position instead
+                      const lead = match.result
+                        ? score
+                        : [`Match ${index + 1}`, score].filter(Boolean).join(' ');
+                      const matchImage = getMatchImage(video.igdbId, match);
+                      return (
+                        <div
+                          key={`match-${index}`}
+                          className={`absolute top-0 h-full border rounded-md pointer-events-none ${tone}`}
+                          style={{ left: `${start * pixelsPerSecond}px`, width: `${width}px` }}
+                        >
+                          {width >= 40 && (
+                            <MatchTooltip
+                              match={match}
+                              image={matchImage}
+                              className={`absolute top-1 left-1 flex items-center gap-1.5 h-5 max-w-[calc(100%-8px)] ${matchImage ? 'pl-0.5' : 'pl-1.5'} pr-1.5 rounded-sm bg-base-300/85 text-[10px] leading-none text-white/85 cursor-pointer pointer-events-auto hover:text-white`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                seekToTime(start);
+                              }}
+                            >
+                              {matchImage && (
+                                <img
+                                  src={matchImage.src}
+                                  alt=""
+                                  className={`h-4 ${matchImage.square ? 'w-4' : 'w-7'} shrink-0 rounded-[2px] object-cover`}
+                                  draggable={false}
+                                />
+                              )}
+                              <span className="truncate">
+                                {match.result && (
+                                  <span
+                                    className={`font-semibold ${matchResultTextClass[match.result]}`}
+                                  >
+                                    {match.result}
+                                  </span>
+                                )}
+                                {lead && (
+                                  <span className={match.result ? 'ml-1.5' : undefined}>
+                                    {lead}
+                                  </span>
+                                )}
+                              </span>
+                            </MatchTooltip>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="col-start-2">
+              <TimelineNavigator
+                start={containerWidth ? timelineScroll / (containerWidth * zoom) : 0}
+                zoom={zoom}
+                maxZoom={maxTimelineZoom}
+                playhead={duration > 0 ? currentTime / duration : 0}
+                onChange={changeTimelineWindow}
+              />
             </div>
           </div>
           {timelineAudioMenu &&
@@ -3112,13 +3128,6 @@ export default function VideoComponent({ video }: { video: Content }) {
                 </div>
               );
             })()}
-          <TimelineNavigator
-            start={containerWidth ? timelineScroll / (containerWidth * zoom) : 0}
-            zoom={zoom}
-            maxZoom={maxTimelineZoom}
-            playhead={duration > 0 ? currentTime / duration : 0}
-            onChange={changeTimelineWindow}
-          />
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-1 shrink-0">
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center border rounded-lg join bg-base-300 border-base-400">
