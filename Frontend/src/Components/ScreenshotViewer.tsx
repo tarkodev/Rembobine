@@ -33,8 +33,6 @@ interface ScreenshotViewerProps {
 
 const playerButtonClass =
   'flex items-center justify-center p-1.5 rounded-full text-white/90 cursor-pointer transition-colors hover:text-white hover:bg-white/15 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
-const controlGroupClass =
-  'flex items-center gap-1 group-hover/preview:pointer-events-auto has-[:focus-visible]:pointer-events-auto [@media(hover:none)]:pointer-events-auto';
 
 export default function ScreenshotViewer({
   screenshot,
@@ -53,6 +51,16 @@ export default function ScreenshotViewer({
   const [renaming, setRenaming] = useState(false);
   const fullscreenRef = useRef(false);
   const [imageFailed, setImageFailed] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(false);
+  const hideTimer = useRef<number | undefined>(undefined);
+  const controlGroupClass = `flex items-center gap-1 has-[:focus-visible]:pointer-events-auto [@media(hover:none)]:pointer-events-auto ${controlsVisible ? 'pointer-events-auto' : ''}`;
+
+  function showControls(event: React.PointerEvent<HTMLDivElement>) {
+    window.clearTimeout(hideTimer.current);
+    setControlsVisible(true);
+    if (event.target instanceof Element && event.target.closest('button')) return;
+    hideTimer.current = window.setTimeout(() => setControlsVisible(false), 1750);
+  }
   const imageKey = screenshot.selectionId ?? screenshot.filePath;
   const {
     stageRef,
@@ -82,6 +90,7 @@ export default function ScreenshotViewer({
 
   useEffect(
     () => () => {
+      window.clearTimeout(hideTimer.current);
       if (fullscreenRef.current) sendMessageToBackend('ToggleFullscreen', { enabled: false });
     },
     [],
@@ -157,8 +166,14 @@ export default function ScreenshotViewer({
         }`}
       >
         <div
-          className={`group/preview relative shrink-0 overflow-hidden ${isFullscreen ? '' : 'rounded-lg'}`}
+          className={`relative shrink-0 overflow-hidden ${isFullscreen ? '' : 'rounded-lg'}`}
           style={viewportSize}
+          onPointerEnter={showControls}
+          onPointerMove={showControls}
+          onPointerLeave={() => {
+            window.clearTimeout(hideTimer.current);
+            setControlsVisible(false);
+          }}
         >
           <div
             ref={viewportRef}
@@ -190,7 +205,9 @@ export default function ScreenshotViewer({
               />
             )}
           </div>
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 isolate flex flex-wrap items-center px-3 pb-2 opacity-0 select-none transition-opacity duration-200 group-hover/preview:opacity-100 has-[:focus-visible]:opacity-100 [@media(hover:none)]:opacity-100">
+          <div
+            className={`pointer-events-none absolute inset-x-0 bottom-0 isolate flex flex-wrap items-center px-3 pb-2 select-none transition-opacity duration-200 has-[:focus-visible]:opacity-100 [@media(hover:none)]:opacity-100 ${controlsVisible ? 'opacity-100' : 'opacity-0'}`}
+          >
             <div className="absolute inset-x-0 bottom-0 -z-10 h-24 bg-linear-to-t from-black/80 via-black/35 to-transparent" />
             {navigation && (
               <div className={controlGroupClass}>
