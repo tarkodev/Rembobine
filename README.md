@@ -61,9 +61,11 @@ focused on gameplay screenshots and more control over recording and playback.
   clip sorting, automatic filenames, and Windows file dates when the source time is available.
 - [x] Add **Replay Saved** and **Screenshot Saved** bookmarks to the current **Full Session** after each successful
   save. The bookmark menu opens the media, and **Back** returns to the same playback position in the session.
-- [x] Add **Open Full Session** next to **Copy** in the replay player and screenshot viewer, including while
-  the session is still recording. A screenshot opens the session at its exact frame. **Back** returns to the
-  replay or screenshot. The button is disabled when there is no linked session in the library.
+- [x] Add **Tools** to the right of **Delete** in the video player. Open the file location, compress a clip
+  or highlight, or create a highlight from an eligible Full Session.
+- [x] Open a linked Full Session from **Tools** in the replay player or directly from the screenshot viewer,
+  including while the session is still recording. A screenshot opens the session at its exact frame.
+  **Back** returns to the replay or screenshot.
 - [x] Add a **Clip Saved** bookmark at the end of each exported segment. **Open Clip** plays that
   excerpt from its start in the finished clip. In the clip player, **Open Full Session** opens the source session
   for the current excerpt when a link is available.

@@ -20,6 +20,7 @@ interface OpenFullSessionButtonProps {
   videoRef?: RefObject<HTMLVideoElement | null>;
   clipTime?: number;
   duration?: number;
+  presentation?: 'button' | 'tools' | 'adjust';
 }
 
 export default function OpenFullSessionButton({
@@ -29,6 +30,7 @@ export default function OpenFullSessionButton({
   videoRef,
   clipTime,
   duration = Infinity,
+  presentation = 'button',
 }: OpenFullSessionButtonProps) {
   const { content, recording } = useAppState();
   const settings = useSettings();
@@ -114,38 +116,36 @@ export default function OpenFullSessionButton({
   const canOpenSession = !!excerptAt(clipTime, true);
   const canAdjust = isClip && !!excerptAt(clipTime, false);
   const multipleExcerpts = isClip && links.some((link) => (link.offset ?? 0) > 0);
+  if (presentation === 'adjust') {
+    return (
+      <Button
+        size="sm"
+        className="h-10 hover:text-accent"
+        title={
+          canAdjust
+            ? 'Adjust this excerpt in its source and save a new clip'
+            : 'The source for this excerpt is unavailable'
+        }
+        disabled={!canAdjust || opening}
+        onClick={() => openSource(true)}
+      >
+        <Scissors className="w-5 h-5" />
+        {multipleExcerpts ? 'Adjust this excerpt' : 'Adjust cut'}
+      </Button>
+    );
+  }
+  if (presentation === 'tools' && !canOpenSession) return null;
   return (
-    <>
-      <span title={canOpenSession ? undefined : 'No linked Full Session'}>
-        <Button
-          size="sm"
-          className="h-10 hover:text-accent"
-          disabled={!canOpenSession || opening}
-          onClick={() => openSource(false)}
-        >
-          <Film className="w-5 h-5" />
-          {opening ? 'Openingâ€¦' : 'Open Full Session'}
-        </Button>
-      </span>
-      {isClip && (
-        <span
-          title={
-            canAdjust
-              ? 'Adjust this excerpt in its source and save a new clip'
-              : 'The source for this excerpt is unavailable'
-          }
-        >
-          <Button
-            size="sm"
-            className="h-10 hover:text-accent"
-            disabled={!canAdjust || opening}
-            onClick={() => openSource(true)}
-          >
-            <Scissors className="w-5 h-5" />
-            {multipleExcerpts ? 'Adjust this excerpt' : 'Adjust cut'}
-          </Button>
-        </span>
-      )}
-    </>
+    <Button
+      variant={presentation === 'tools' ? 'menu' : 'primary'}
+      size={presentation === 'tools' ? 'md' : 'sm'}
+      className={presentation === 'button' ? 'h-10 hover:text-accent' : undefined}
+      title={canOpenSession ? undefined : 'No linked Full Session'}
+      disabled={!canOpenSession || opening}
+      onClick={() => openSource(false)}
+    >
+      <Film size={20} />
+      {opening ? 'Opening…' : 'Open Full Session'}
+    </Button>
   );
 }

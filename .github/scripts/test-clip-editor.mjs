@@ -178,6 +178,9 @@ try {
     );
   const button = (name) =>
     page.getByRole("button", { name, exact: typeof name === "string" });
+  const toolsMenu = page.getByRole("group", { name: "Video tools" });
+  const toolAction = (name) =>
+    toolsMenu.getByRole("button", { name, exact: true });
   const lastExport = () =>
     page.evaluate(
       () =>
@@ -291,6 +294,21 @@ try {
   assert.equal(await button("View created clip").count(), 0);
   await seek(4.5);
   await button("Open Clip").click();
+  await button("Tools").click();
+  assert.ok(await toolAction("Compress").isEnabled());
+  const menuBounds = await toolsMenu.boundingBox();
+  assert.ok(
+    menuBounds.y + menuBounds.height <= (await button("Tools").boundingBox()).y,
+  );
+  await toolAction("Compress").click();
+  await toolsMenu.waitFor({ state: "hidden" });
+  assert.ok(
+    await page.evaluate(() =>
+      window.testMessages.some(
+        (m) => m.Method === "CompressVideo" && m.Parameters.Id === "clip",
+      ),
+    ),
+  );
   await button("Copy").click();
   assert.ok(
     await page.evaluate(() =>
@@ -416,6 +434,15 @@ try {
       );
     },
     { session, times },
+  );
+  await button("Tools").click();
+  await toolAction("Create Highlight").click();
+  assert.ok(
+    await page.evaluate(() =>
+      window.testMessages.some(
+        (m) => m.Method === "CreateAiClip" && m.Parameters.Id === "session",
+      ),
+    ),
   );
   // Wheel events can arrive several times before React paints. Check both the
   // cursor time and the marker's actual line tip throughout each zoom burst.
@@ -720,6 +747,23 @@ try {
       await button("Open Replay").click();
       await isPlayingFile("X:/replay.mp4");
       await expectPausedAt(0);
+      await button("Tools").click();
+      assert.ok(await toolAction("Open Full Session").isEnabled());
+      assert.equal(await toolAction("Compress").count(), 0);
+      await toolAction("Open File Location").click();
+      assert.ok(
+        await page.evaluate(() =>
+          window.testMessages.some(
+            (m) =>
+              m.Method === "OpenFileLocation" &&
+              m.Parameters.FilePath === "X:/replay.mp4",
+          ),
+        ),
+      );
+      await button("Tools").click();
+      await page.keyboard.press("Escape");
+      await toolsMenu.waitFor({ state: "hidden" });
+      await isPlayingFile("X:/replay.mp4");
       await page.keyboard.press("Escape");
       await isPlayingFile("X:/source.mp4");
       await expectPausedAt(3.75);
@@ -916,7 +960,8 @@ try {
   await expectPausedAt(3);
   await page.keyboard.press("Escape");
   await seek(1.25);
-  await button("Open Full Session").click();
+  await button("Tools").click();
+  await toolAction("Open Full Session").click();
   await isPlayingFile("X:/source.mp4");
   await page.waitForFunction(
     () => Math.abs(document.querySelector("video").currentTime - 6.25) < 0.25,

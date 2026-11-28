@@ -65,6 +65,7 @@ import Button from '../Components/Button';
 import CopyFileButton from '../Components/CopyFileButton';
 import OpenFullSessionButton from '../Components/OpenFullSessionButton';
 import DeleteMediaButton from '../Components/DeleteMediaButton';
+import VideoToolsButton from '../Components/VideoToolsButton';
 import MediaInfoBar from '../Components/MediaInfoBar';
 import { getContentGameIcon } from '../Utils/GameIconUtils';
 import BookmarkMediaMenu from '../Components/BookmarkMediaMenu';
@@ -3236,18 +3237,39 @@ export default function VideoComponent({ video }: { video: Content }) {
               {video.type !== 'Session' && (
                 <div className="flex flex-wrap items-center gap-3">
                   {copyButtons}
-                  <OpenFullSessionButton
-                    bookmarkType={
-                      video.type === 'Buffer' ? BookmarkType.ReplaySaved : BookmarkType.ClipSaved
-                    }
-                    mediaId={video.id}
-                    videoRef={videoRef}
-                    clipTime={video.type === 'Buffer' ? undefined : currentTime}
-                    duration={duration}
-                  />
+                  {video.type !== 'Buffer' && (
+                    <OpenFullSessionButton
+                      presentation="adjust"
+                      bookmarkType={BookmarkType.ClipSaved}
+                      mediaId={video.id}
+                      videoRef={videoRef}
+                      clipTime={currentTime}
+                      duration={duration}
+                    />
+                  )}
                 </div>
               )}
-              {!video.id.startsWith('live-') && <DeleteMediaButton media={video} />}
+              {!video.id.startsWith('live-') && (
+                <>
+                  <DeleteMediaButton media={video} />
+                  <VideoToolsButton video={video}>
+                    {video.type !== 'Session' && (
+                      <OpenFullSessionButton
+                        presentation="tools"
+                        bookmarkType={
+                          video.type === 'Buffer'
+                            ? BookmarkType.ReplaySaved
+                            : BookmarkType.ClipSaved
+                        }
+                        mediaId={video.id}
+                        videoRef={videoRef}
+                        clipTime={video.type === 'Buffer' ? undefined : currentTime}
+                        duration={duration}
+                      />
+                    )}
+                  </VideoToolsButton>
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-3">

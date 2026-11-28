@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
 import { useSettings } from '../Context/SettingsContext';
 import { useAppState, usePatchContent } from '../Context/AppStateContext';
-import { BookmarkType, Content, includeInHighlight } from '../Models/types';
+import { BookmarkType, Content } from '../Models/types';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import { openFileLocation, contentTypeToFolderName } from '../Utils/FileUtils';
 import { useModal } from '../Context/ModalContext';
@@ -12,15 +12,13 @@ import {
   PenLine,
   Trash2,
   Ellipsis,
-  Minimize2,
-  Crown,
   Copy,
   Bookmark,
   ExternalLink,
 } from 'lucide-react';
 import { Link, Check } from 'lucide';
 import { MorphIcon } from 'morphicons/react';
-import { useAiHighlights } from '../Context/AiHighlightsContext';
+import VideoProcessingAction from './VideoProcessingAction';
 import { useCompression } from '../Context/CompressionContext';
 import { useContentMigration } from '../Context/ContentMigrationContext';
 import Button from './Button';
@@ -79,7 +77,6 @@ export default function ContentCard({
   const { cacheFolder, content: allContent } = useAppState();
   const patchContent = usePatchContent();
   const { openModal, closeModal } = useModal();
-  const { aiProgress } = useAiHighlights();
   const { compressionProgress, isCompressing } = useCompression();
   const { getContentMigrationStatus } = useContentMigration();
   const confirmDelete = useDeleteConfirmation();
@@ -326,14 +323,6 @@ export default function ContentCard({
     );
   };
 
-  const handleCreateAiClip = () => {
-    const parameters: any = {
-      Id: content!.id,
-    };
-
-    sendMessageToBackend('CreateAiClip', parameters);
-  };
-
   const handleDelete = () => {
     const parameters = {
       Id: content!.id,
@@ -423,13 +412,6 @@ export default function ContentCard({
 
   const uploadUrl = content?.uploadUrl;
 
-  const hasHighlightBookmarks = content?.bookmarks?.some((bookmark) =>
-    includeInHighlight(bookmark.type),
-  );
-  const isCreatingHighlight = Object.values(aiProgress).some(
-    (progress) => progress.content.id === content?.id && progress.status === 'processing',
-  );
-
   const renderMenuItems = (closeMenu: () => void) => (
     <>
       {enableAccountAndSharing && (type === 'Clip' || type === 'Highlight') && (
@@ -462,26 +444,9 @@ export default function ContentCard({
           </Button>
         </li>
       )}
-      {type === 'Session' && enableAi && (
+      {content && type === 'Session' && enableAi && (
         <li>
-          <Button
-            variant="menuPurple"
-            disabled={!hasHighlightBookmarks || isCreatingHighlight}
-            onClick={() => {
-              if (!hasHighlightBookmarks || isCreatingHighlight) return;
-              closeMenu();
-              handleCreateAiClip();
-            }}
-          >
-            <Crown size={20} />
-            <span>
-              {isCreatingHighlight
-                ? 'Creating Highlight...'
-                : hasHighlightBookmarks
-                  ? 'Create Highlight'
-                  : 'No Highlights'}
-            </span>
-          </Button>
+          <VideoProcessingAction video={content} onSelect={closeMenu} />
         </li>
       )}
       <li>
@@ -508,18 +473,9 @@ export default function ContentCard({
           <span>Open File Location</span>
         </Button>
       </li>
-      {(type === 'Clip' || type === 'Highlight') && !content?.compressed && (
+      {content && (type === 'Clip' || type === 'Highlight') && !content.compressed && (
         <li>
-          <Button
-            variant="menu"
-            onClick={() => {
-              closeMenu();
-              sendMessageToBackend('CompressVideo', { Id: content!.id });
-            }}
-          >
-            <Minimize2 size={20} />
-            <span>Compress</span>
-          </Button>
+          <VideoProcessingAction video={content} onSelect={closeMenu} />
         </li>
       )}
       <li>
