@@ -297,9 +297,8 @@ try {
   await button("Tools").click();
   assert.ok(await toolAction("Compress").isEnabled());
   const menuBounds = await toolsMenu.boundingBox();
-  assert.ok(
-    menuBounds.y + menuBounds.height <= (await button("Tools").boundingBox()).y,
-  );
+  const toolsBounds = await button("Tools").boundingBox();
+  assert.ok(menuBounds.y >= toolsBounds.y + toolsBounds.height);
   await toolAction("Compress").click();
   await toolsMenu.waitFor({ state: "hidden" });
   assert.ok(
@@ -1041,6 +1040,52 @@ try {
   await button("Screenshots").click();
   const firstCapture = button("View screenshot Capture 0");
   const secondCapture = button("View screenshot Capture 1");
+  const indicators = page.locator("[data-content-id] input[type=checkbox]");
+  const firstIndicator = indicators.first();
+  const selectionBar = page
+    .locator("[data-marquee-ignore]")
+    .filter({ hasText: "Selected" });
+  const expectIndicatorOpacity = (value) =>
+    page.waitForFunction(
+      (opacity) => {
+        const boxes = document.querySelectorAll(
+          "[data-content-id] input[type=checkbox]",
+        );
+        return (
+          boxes.length > 0 &&
+          [...boxes].every((box) => getComputedStyle(box).opacity === opacity)
+        );
+      },
+      value,
+    );
+  await expectIndicatorOpacity("0");
+  await page.keyboard.down("Control");
+  await expectIndicatorOpacity("1");
+  await firstCapture.click();
+  assert.equal(await firstIndicator.isChecked(), true);
+  await firstCapture.click();
+  assert.equal(await firstIndicator.isChecked(), false);
+  await firstCapture.click();
+  await secondCapture.click();
+  await page.keyboard.up("Control");
+  await expectIndicatorOpacity("1");
+  await firstCapture.click();
+  await expectIndicatorOpacity("0");
+  await selectionBar.waitFor({ state: "hidden" });
+  await page.keyboard.press("Control+a");
+  assert.equal(
+    await indicators.count(),
+    await page.locator("[data-content-id] input:checked").count(),
+  );
+  await page.keyboard.press("Control+a");
+  await expectIndicatorOpacity("0");
+  await firstCapture.click({ modifiers: ["Control"] });
+  await page.getByRole("button", { name: /All games/ }).click();
+  await page
+    .getByRole("option", { name: /Fixture/ })
+    .getByRole("button")
+    .click();
+  await expectIndicatorOpacity("0");
   await page.keyboard.down("Control");
   await firstCapture.click();
   await secondCapture.click();
@@ -1067,6 +1112,7 @@ try {
   await page.mouse.move(firstBox.x - 5, firstBox.y + 4);
   await page.mouse.down();
   await page.mouse.move(secondBox.x + 10, secondBox.y + 20, { steps: 5 });
+  await expectIndicatorOpacity("1");
   await page.mouse.up();
   await page.getByText("2 Selected", { exact: true }).waitFor();
   await page.keyboard.press("Delete");

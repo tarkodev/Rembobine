@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Trash2 } from 'lucide-react';
-import Button from '../Components/Button';
-import { useGalleryMarquee } from '../Hooks/useGalleryMarquee';
+import { Camera } from 'lucide-react';
+import { GallerySelectionBar, GallerySelectionCheckbox } from '../Components/GallerySelection';
+import { useGallerySelection } from '../Hooks/useGallerySelection';
 import { useDeleteConfirmation } from '../Hooks/useDeleteConfirmation';
 import { useModal } from '../Context/ModalContext';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
@@ -59,11 +59,6 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
   });
   const galleryRef = useRef<HTMLDivElement>(null);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
-  const { marqueeRect, handleMarqueeMouseDown } = useGalleryMarquee(
-    galleryRef,
-    selectedKeys,
-    setSelectedKeys,
-  );
   const confirmDelete = useDeleteConfirmation();
   const { isModalOpen } = useModal();
   const { scrollPositions, setScrollPosition } = useScroll();
@@ -98,13 +93,7 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
   const selectedIndex = saved ? filtered.indexOf(saved) : -1;
   const selected = filtered[selectedIndex];
 
-  useEffect(() => {
-    const visible = new Set(filtered.map(screenshotKey));
-    setSelectedKeys((keys) => {
-      const remaining = new Set([...keys].filter((key) => visible.has(key)));
-      return remaining.size === keys.size ? keys : remaining;
-    });
-  }, [filtered]);
+  const visibleIds = useMemo(() => filtered.map(screenshotKey), [filtered]);
 
   const deleteSelected = useCallback(() => {
     const keys = [...selectedKeys];
@@ -120,29 +109,15 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
     });
   }, [selectedKeys, confirmDelete]);
 
-  useEffect(() => {
-    if (selected || isModalOpen || menu || renamingPath) return;
-    const handleKey = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        (event.target instanceof HTMLElement &&
-          event.target.closest('input, textarea, select, [contenteditable="true"]'))
-      )
-        return;
-      if (event.ctrlKey && event.key.toLowerCase() === 'a') {
-        event.preventDefault();
-        setSelectedKeys(
-          new Set(selectedKeys.size === filtered.length ? [] : filtered.map(screenshotKey)),
-        );
-      } else if (event.key === 'Escape') setSelectedKeys(new Set());
-      else if (event.key === 'Delete' && !event.repeat && selectedKeys.size) {
-        event.preventDefault();
-        deleteSelected();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [selected, isModalOpen, menu, renamingPath, selectedKeys, filtered, deleteSelected]);
+  const { handleCardClick, handleMarqueeMouseDown, marqueeRect, isSelectionMode } =
+    useGallerySelection({
+      containerRef: galleryRef,
+      visibleIds,
+      selectedItems: selectedKeys,
+      setSelectedItems: setSelectedKeys,
+      shortcutsEnabled: !selected && !isModalOpen && !menu && !renamingPath,
+      onDelete: deleteSelected,
+    });
 
   useEffect(() => {
     if (
@@ -187,7 +162,10 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
           <ContentFilters
             games={gameOptions}
             totalCount={screenshots.length}
-            onGameFilterChange={setSelectedGame}
+            onGameFilterChange={(game) => {
+              setSelectedGame(game);
+              setSelectedKeys(new Set());
+            }}
             onSortChange={setSortOption}
             sectionId={SECTION_ID}
             selectedGame={gameFilter}
@@ -207,94 +185,87 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 min-[90rem]:grid-cols-4 min-[112.5rem]:grid-cols-5">
-          {filtered.map((screenshot) => (
-            <article
-              key={screenshotKey(screenshot)}
-              data-content-id={screenshotKey(screenshot)}
-              className={`card card-compact w-full cursor-pointer bg-base-300 text-gray-300 ${selectedKeys.has(screenshotKey(screenshot)) ? 'outline outline-1 outline-primary' : ''}`}
-              onContextMenu={(event) => {
-                if (event.target instanceof HTMLInputElement) return;
-                event.preventDefault();
-                setMenu({
-                  path: screenshot.filePath,
-                  anchor: { x: event.clientX, y: event.clientY },
-                });
-              }}
-              onClick={(event) => {
-                if (event.ctrlKey) {
-                  const key = screenshotKey(screenshot);
-                  setSelectedKeys((keys) => {
-                    const next = new Set(keys);
-                    if (next.has(key)) next.delete(key);
-                    else next.add(key);
-                    return next;
+          {filtered.map((screenshot) => {
+            const key = screenshotKey(screenshot);
+            const isSelected = selectedKeys.has(key);
+            return (
+              <article
+                key={key}
+                data-content-id={key}
+                className={`card card-compact w-full cursor-pointer bg-base-300 text-gray-300 ${isSelected ? '!outline !outline-1 !outline-primary' : ''} ${isSelectionMode ? 'select-none' : ''}`}
+                onContextMenu={(event) => {
+                  if (event.target instanceof HTMLInputElement) return;
+                  event.preventDefault();
+                  setMenu({
+                    path: screenshot.filePath,
+                    anchor: { x: event.clientX, y: event.clientY },
                   });
-                  return;
+                }}
+                onClick={(event) =>
+                  handleCardClick(key, event, () => {
+                    setScrollPosition('screenshots', galleryRef.current?.scrollTop ?? 0);
+                    onSelect(screenshot);
+                  })
                 }
-                if (selectedKeys.size) {
-                  setSelectedKeys(new Set());
-                  return;
-                }
-                setScrollPosition('screenshots', galleryRef.current?.scrollTop ?? 0);
-                onSelect(screenshot);
-              }}
-            >
-              <figure className="relative aspect-video border border-b-0 border-[#49515b] bg-base-200">
-                <img
-                  className="absolute inset-0 h-full w-full select-none object-contain"
-                  src={getContentFileUrl(screenshot.filePath)}
-                  onLoad={(event) => rememberScreenshotRatio(screenshot, event.currentTarget)}
-                  alt=""
-                  draggable={false}
-                  loading="lazy"
-                  decoding="async"
-                />
-                <button
-                  type="button"
-                  className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
-                  aria-label={`View screenshot ${screenshot.title}`}
-                  aria-pressed={selectedKeys.has(screenshotKey(screenshot))}
-                />
-              </figure>
-              <div className="card-body gap-1 rounded-b-[inherit] border border-t-0 border-[#49515b] pt-2">
-                <div className="flex items-center justify-between gap-1">
-                  {renamingPath === screenshot.filePath ? (
-                    <ScreenshotRenameInput
-                      screenshot={screenshot}
-                      onClose={() => setRenamingPath(null)}
-                    />
-                  ) : (
-                    <h2
-                      className="card-title min-w-0 truncate !block"
-                      title={screenshotTooltip(screenshot)}
+              >
+                <figure className="relative aspect-video border border-b-0 border-[#49515b] bg-base-200">
+                  <img
+                    className="absolute inset-0 h-full w-full select-none object-contain"
+                    src={getContentFileUrl(screenshot.filePath)}
+                    onLoad={(event) => rememberScreenshotRatio(screenshot, event.currentTarget)}
+                    alt=""
+                    draggable={false}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <button
+                    type="button"
+                    className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+                    aria-label={`View screenshot ${screenshot.title}`}
+                    aria-pressed={isSelected}
+                  />
+                  <GallerySelectionCheckbox visible={isSelectionMode} checked={isSelected} />
+                </figure>
+                <div className="card-body gap-1 rounded-b-[inherit] border border-t-0 border-[#49515b] pt-2">
+                  <div className="flex items-center justify-between gap-1">
+                    {renamingPath === screenshot.filePath ? (
+                      <ScreenshotRenameInput
+                        screenshot={screenshot}
+                        onClose={() => setRenamingPath(null)}
+                      />
+                    ) : (
+                      <h2
+                        className="card-title min-w-0 truncate !block"
+                        title={screenshotTooltip(screenshot)}
+                      >
+                        {screenshot.title}
+                      </h2>
+                    )}
+                    <div
+                      className="relative z-20 shrink-0"
+                      onClick={(event) => event.stopPropagation()}
                     >
-                      {screenshot.title}
-                    </h2>
-                  )}
-                  <div
-                    className="relative z-20 shrink-0"
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    <ScreenshotCardMenu
-                      screenshot={screenshot}
-                      anchor={menu?.path === screenshot.filePath ? menu.anchor : null}
-                      onOpen={() => setMenu({ path: screenshot.filePath, anchor: 'button' })}
-                      onClose={closeMenu}
-                      onRename={() => setRenamingPath(screenshot.filePath)}
+                      <ScreenshotCardMenu
+                        screenshot={screenshot}
+                        anchor={menu?.path === screenshot.filePath ? menu.anchor : null}
+                        onOpen={() => setMenu({ path: screenshot.filePath, anchor: 'button' })}
+                        onClose={closeMenu}
+                        onRename={() => setRenamingPath(screenshot.filePath)}
+                      />
+                    </div>
+                  </div>
+                  <div className="text-sm text-gray-200">
+                    <LibraryMediaMetadata
+                      game={screenshot.game}
+                      gameIcon={screenshot.game ? gamesByName.get(screenshot.game)?.icon : null}
+                      fileSize={screenshot.fileSize}
+                      createdAt={screenshot.createdAt}
                     />
                   </div>
                 </div>
-                <div className="text-sm text-gray-200">
-                  <LibraryMediaMetadata
-                    game={screenshot.game}
-                    gameIcon={screenshot.game ? gamesByName.get(screenshot.game)?.icon : null}
-                    fileSize={screenshot.fileSize}
-                    createdAt={screenshot.createdAt}
-                  />
-                </div>
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
       )}
       {marqueeRect && (
@@ -304,20 +275,12 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
           style={{ ...marqueeRect, margin: 0 }}
         />
       )}
-      {selectedKeys.size > 0 && (
-        <div
-          data-marquee-ignore
-          className="fixed bottom-3 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-base-400 bg-base-300 px-4 py-2 shadow-lg"
-        >
-          <span className="text-sm text-gray-300">{selectedKeys.size} Selected</span>
-          <Button variant="danger" size="sm" onClick={deleteSelected}>
-            <Trash2 size={16} /> Delete
-          </Button>
-          <Button size="sm" onClick={() => setSelectedKeys(new Set())}>
-            Cancel
-          </Button>
-        </div>
-      )}
+      <GallerySelectionBar
+        count={selectedKeys.size}
+        dragging={marqueeRect !== null}
+        onDelete={deleteSelected}
+        onCancel={() => setSelectedKeys(new Set())}
+      />
     </div>
   );
 }

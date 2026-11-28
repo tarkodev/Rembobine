@@ -22,6 +22,7 @@ import VideoProcessingAction from './VideoProcessingAction';
 import { useCompression } from '../Context/CompressionContext';
 import { useContentMigration } from '../Context/ContentMigrationContext';
 import Button from './Button';
+import { GallerySelectionCheckbox } from './GallerySelection';
 import InlineRenameInput from './InlineRenameInput';
 import MatchTooltip from './MatchTooltip';
 import LibraryMediaMetadata from './LibraryMediaMetadata';
@@ -585,12 +586,7 @@ export default function ContentCard({
             <span className="align-middle">{manualBookmarkCount}</span>
           </span>
         )}
-        <input
-          type="checkbox"
-          className={`checkbox checkbox-primary checkbox-sm absolute top-2 left-2 [&:not(:checked)]:bg-black/30 transition-opacity duration-200 ${isSelectionMode ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-          checked={isSelected}
-          readOnly
-        />
+        <GallerySelectionCheckbox visible={isSelectionMode} checked={isSelected} />
         {isRecent && (type === 'Session' || type === 'Buffer') && showNewBadgeOnVideos && (
           <span
             className={`absolute top-2 left-2 badge badge-primary badge-sm text-base-300 transition-opacity duration-200 ${isSelectionMode ? 'opacity-0' : 'opacity-90'}`}

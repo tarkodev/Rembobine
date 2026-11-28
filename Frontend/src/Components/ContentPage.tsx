@@ -1,13 +1,13 @@
-import { useGalleryMarquee } from '../Hooks/useGalleryMarquee';
+import { useGallerySelection } from '../Hooks/useGallerySelection';
+import { GallerySelectionBar } from './GallerySelection';
 import { useAppState } from '../Context/AppStateContext';
 import ContentCard from './ContentCard';
 import { useSelectedVideo } from '../Context/SelectedVideoContext';
-import { Content, ContentType } from '../Models/types';
+import type { ContentType } from '../Models/types';
 import { useScroll } from '../Context/ScrollContext';
 import { useLayoutEffect, useRef, useState, useMemo, useEffect, useCallback } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { Merge, Trash2 } from 'lucide-react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { Merge } from 'lucide-react';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import ContentFilters, { ALL_GAMES, matchesGameFilter, SortOption } from './ContentFilters';
 import { useSettings } from '../Context/SettingsContext';
@@ -58,7 +58,6 @@ export default function ContentPage({
   const importSnapshotRef = useRef<Set<string> | null>(null);
 
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
-  const [isCtrlPressed, setIsCtrlPressed] = useState(false);
   const [highlightedContentId, setHighlightedContentId] = useState<string | null>(null);
   const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -142,31 +141,7 @@ export default function ContentPage({
     localStorage.setItem(`${sectionId}-sort`, JSON.stringify(option));
   };
 
-  const handleCardClick = useCallback(
-    (video: Content, event?: React.MouseEvent) => {
-      if (event?.ctrlKey || isCtrlPressed) {
-        setSelectedItems((prev) => {
-          const newSet = new Set(prev);
-          if (newSet.has(video.id)) {
-            newSet.delete(video.id);
-          } else {
-            newSet.add(video.id);
-          }
-          return newSet;
-        });
-      } else {
-        if (selectedItems.size === 0) {
-          setSelectedVideo(
-            video,
-            filteredItems.map((item) => item.id),
-          );
-        } else {
-          setSelectedItems(new Set());
-        }
-      }
-    },
-    [isCtrlPressed, selectedItems.size, setSelectedVideo, filteredItems],
-  );
+  const visibleIds = useMemo(() => filteredItems.map((item) => item.id), [filteredItems]);
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedItems.size === 0) return;
@@ -241,84 +216,6 @@ export default function ContentPage({
       { size: 'lg' },
     );
   };
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (isModalOpen) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-
-      if (e.key === 'Control') {
-        setIsCtrlPressed(true);
-      }
-
-      if (e.ctrlKey && e.key === 'a') {
-        e.preventDefault();
-        if (selectedItems.size === filteredItems.length && filteredItems.length > 0) {
-          setSelectedItems(new Set());
-        } else {
-          setSelectedItems(new Set(filteredItems.map((item) => item.id)));
-        }
-      }
-
-      if (e.key === 'Escape') {
-        setSelectedItems(new Set());
-      }
-
-      if (e.key === 'Delete' && selectedItems.size > 0) {
-        e.preventDefault();
-        handleDeleteSelected();
-      }
-    };
-
-    const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Control') {
-        setIsCtrlPressed(false);
-      }
-    };
-
-    const handleBlur = () => {
-      setIsCtrlPressed(false);
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('keyup', handleKeyUp);
-    window.addEventListener('blur', handleBlur);
-
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', handleBlur);
-    };
-  }, [selectedItems, filteredItems, isModalOpen, handleDeleteSelected]);
-
-  const prevContentIdsRef = useRef<string>('');
-
-  useEffect(() => {
-    const currentKey = contentItems.map((item) => item.id).join(',');
-
-    if (currentKey === prevContentIdsRef.current) return;
-    prevContentIdsRef.current = currentKey;
-
-    const validIds = new Set(contentItems.map((item) => item.id));
-
-    setSelectedItems((prev) => {
-      let hasInvalid = false;
-      prev.forEach((id) => {
-        if (!validIds.has(id)) {
-          hasInvalid = true;
-        }
-      });
-      if (!hasInvalid) return prev; // Return same reference if nothing changed
-
-      const newSet = new Set<string>();
-      prev.forEach((id) => {
-        if (validIds.has(id)) {
-          newSet.add(id);
-        }
-      });
-      return newSet;
-    });
-  }, [contentItems]);
 
   // Detect a single-file import completing and remember the items that existed
   // just before its reloaded content arrives.
@@ -414,11 +311,15 @@ export default function ContentPage({
     }
   };
 
-  const { marqueeRect, handleMarqueeMouseDown } = useGalleryMarquee(
-    containerRef,
-    selectedItems,
-    setSelectedItems,
-  );
+  const { handleCardClick, handleMarqueeMouseDown, marqueeRect, isSelectionMode } =
+    useGallerySelection({
+      containerRef,
+      visibleIds,
+      selectedItems,
+      setSelectedItems,
+      shortcutsEnabled: !isModalOpen,
+      onDelete: handleDeleteSelected,
+    });
 
   const progressValues = Object.values(progressItems);
   const hasProgress = progressValues.length > 0;
@@ -461,10 +362,12 @@ export default function ContentPage({
               key={video.id}
               content={video}
               gameIcon={gamesByName.get(video.game)?.icon}
-              onClick={(v, e) => handleCardClick(v, e)}
+              onClick={(video, event) =>
+                handleCardClick(video.id, event, () => setSelectedVideo(video, visibleIds))
+              }
               type={contentType}
               isSelected={selectedItems.has(video.id)}
-              isSelectionMode={isCtrlPressed || selectedItems.size > 0 || marqueeRect !== null}
+              isSelectionMode={isSelectionMode}
               isHighlighted={video.id === highlightedContentId}
             />
           ))}
@@ -489,47 +392,28 @@ export default function ContentPage({
         />
       )}
 
-      <AnimatePresence>
-        {selectedItems.size > 0 && (
-          <motion.div
-            initial={{ opacity: 0, y: marqueeRect ? 0 : 50 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: marqueeRect ? 0 : 50 }}
-            transition={{ duration: 0.2 }}
-            data-marquee-ignore
-            className="fixed bottom-3 left-1/2 -translate-x-1/2 bg-base-300 border border-base-400 rounded-xl px-4 py-2 flex items-center gap-3 shadow-lg z-50"
+      <GallerySelectionBar
+        count={selectedItems.size}
+        dragging={marqueeRect !== null}
+        onDelete={handleDeleteSelected}
+        onCancel={() => setSelectedItems(new Set())}
+      >
+        <span
+          className={`inline-flex ${mergeHint ? 'tooltip tooltip-top tooltip-primary [&::before]:delay-200 [&::after]:delay-200' : ''}`}
+          data-tip={mergeHint}
+        >
+          <Button
+            variant="primary"
+            size="sm"
+            className="h-8"
+            disabled={isMergeDisabled}
+            onClick={handleMergeSelected}
           >
-            <span className="text-sm text-gray-300">{selectedItems.size} Selected</span>
-            <span
-              className={`inline-flex ${mergeHint ? 'tooltip tooltip-top tooltip-primary [&::before]:delay-200 [&::after]:delay-200' : ''}`}
-              data-tip={mergeHint}
-            >
-              <Button
-                variant="primary"
-                size="sm"
-                className="h-8"
-                disabled={isMergeDisabled}
-                onClick={handleMergeSelected}
-              >
-                <Merge size={16} />
-                {mergeIsFast === false && !isSessionPage ? 'Merge (slow)' : 'Merge'}
-              </Button>
-            </span>
-            <Button variant="danger" size="sm" className="h-8" onClick={handleDeleteSelected}>
-              <Trash2 size={16} />
-              Delete
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              className="h-8"
-              onClick={() => setSelectedItems(new Set())}
-            >
-              Cancel
-            </Button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            <Merge size={16} />
+            {mergeIsFast === false && !isSessionPage ? 'Merge (slow)' : 'Merge'}
+          </Button>
+        </span>
+      </GallerySelectionBar>
     </div>
   );
 }
