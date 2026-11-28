@@ -40,13 +40,13 @@ export default function TimelineNavigator({
       const outward = part === 'start' ? -delta : delta;
       const end = origin + width;
       const minWidth = 1 / maxZoom;
-      if (playhead < origin || playhead > end) {
-        nextWidth = clamp(width + outward, minWidth, 1);
-        nextStart = part === 'start' ? end - nextWidth : origin;
-      } else if (outward > 0) {
-        // Each free edge travels the same distance as the grabbed handle.
+      if (outward > 0) {
+        // Expand around the visible range even when the playhead is offscreen.
         nextStart = Math.max(0, origin - outward);
         nextWidth = Math.min(1, end + outward) - nextStart;
+      } else if (playhead < origin || playhead > end) {
+        nextWidth = clamp(width + outward, minWidth, 1);
+        nextStart = part === 'start' ? end - nextWidth : origin;
       } else {
         // Both handles converge continuously on the most detailed view of the playhead.
         const targetStart = clamp(playhead - minWidth / 2, 0, 1 - minWidth);
