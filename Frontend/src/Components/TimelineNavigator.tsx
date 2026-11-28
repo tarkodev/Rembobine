@@ -1,7 +1,7 @@
 import { useRef, type PointerEvent } from 'react';
 
 type Part = 'start' | 'pan' | 'end';
-const grip = 12;
+const grip = 20;
 const reserved = 2 * grip + 12;
 
 export default function TimelineNavigator({
@@ -50,10 +50,13 @@ export default function TimelineNavigator({
   }
 
   return (
-    <div ref={track} className="relative my-1 h-5 w-full shrink-0 select-none touch-none">
-      <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-base-300" />
+    <div
+      ref={track}
+      className="relative h-[25px] w-full shrink-0 touch-none select-none bg-[#232323]"
+    >
+      <div className="absolute inset-x-0 top-1/2 h-[11px] -translate-y-1/2 bg-[#1d1d1d]" />
       <div
-        className="absolute inset-y-0 flex items-center"
+        className="absolute inset-y-0 flex items-center before:pointer-events-none before:absolute before:inset-x-[10px] before:top-1/2 before:h-[11px] before:-translate-y-1/2 before:bg-[#313131]"
         style={{
           left: `calc(${left * 100}% - ${left * reserved}px)`,
           right: `calc(${(1 - right) * 100}% - ${(1 - right) * reserved}px)`,
@@ -73,8 +76,8 @@ export default function TimelineNavigator({
               aria-label={label}
               className={
                 part === 'pan'
-                  ? 'group flex h-full flex-1 cursor-grab items-center active:cursor-grabbing'
-                  : 'group grid h-full w-3 cursor-ew-resize place-items-center'
+                  ? 'relative h-full flex-1 cursor-grab active:cursor-grabbing'
+                  : 'group relative grid h-full w-5 cursor-ew-resize place-items-center'
               }
               onPointerDown={(e) => begin(e, part)}
               onLostPointerCapture={() => {
@@ -92,13 +95,9 @@ export default function TimelineNavigator({
                 move(part, left, zoom, (e.key === 'ArrowLeft' ? -1 : 1) / (zoom * 10));
               }}
             >
-              <span
-                className={
-                  part === 'pan'
-                    ? 'h-1.5 w-full rounded bg-gray-400 group-hover:bg-accent'
-                    : 'size-3 rounded-full border-2 border-gray-400 bg-base-200 group-hover:border-accent'
-                }
-              />
+              {part !== 'pan' && (
+                <span className="size-[10px] rounded-full border-2 border-[#8a8a8a] bg-[#313131] group-hover:border-[#b0b0b0]" />
+              )}
             </button>
           );
         })}
