@@ -251,6 +251,7 @@ export default function VideoComponent({ video }: { video: Content }) {
   const peaksMaxRef = useRef<number>(128);
   const waveformStateRef = useRef({ pixelsPerSecond: 0, duration: 0 });
   const waveformBufferRef = useRef({ regionLeft: 0, regionRight: 0 });
+  const [waveformPercent, setWaveformPercent] = useState<number | null>(null);
   const [waveformVersion, setWaveformVersion] = useState(0);
 
   // Audio tracks
@@ -1702,17 +1703,23 @@ export default function VideoComponent({ video }: { video: Content }) {
     };
   }, [settings.showAudioWaveformInTimeline, renderWaveformBuffer, waveformVersion, video.id]);
 
-  // Session waveforms are generated after the recording finishes, so refetch once this one is ready
   useEffect(() => {
     const handleMessage = (event: CustomEvent) => {
-      if (event.detail?.method !== 'WaveformCreated') return;
-      if (event.detail?.content?.id !== video.id || peaksRef.current?.length) return;
-      setWaveformVersion((v) => v + 1);
+      const { method, content } = event.detail ?? {};
+      if (content?.id !== video.id || content.type?.toLowerCase() !== video.type.toLowerCase())
+        return;
+      if (method === 'WaveformProgress') setWaveformPercent(content.percent ?? null);
+      if (method === 'WaveformCreated') {
+        setWaveformPercent(null);
+        setWaveformVersion((v) => v + 1);
+      }
     };
 
+    setWaveformPercent(null);
     window.addEventListener('websocket-message', handleMessage as EventListener);
+    sendMessageToBackend('GetWaveformProgress');
     return () => window.removeEventListener('websocket-message', handleMessage as EventListener);
-  }, [video.id]);
+  }, [video.id, video.type]);
 
   // Re-render waveform buffer when zoom changes
   useEffect(() => {
@@ -2820,6 +2827,17 @@ export default function VideoComponent({ video }: { video: Content }) {
               </div>
             </div>
           </div>
+          {settings.showAudioWaveformInTimeline && waveformPercent !== null && (
+            <div className="flex shrink-0 items-center gap-2 px-2 text-xs tabular-nums">
+              <span>Preparing audio waveform {waveformPercent}%</span>
+              <progress
+                aria-label="Preparing audio waveform"
+                className="progress progress-primary w-24"
+                value={waveformPercent}
+                max={100}
+              />
+            </div>
+          )}
           <div
             className="relative w-full mt-auto pt-1 overflow-x-scroll overflow-y-hidden select-none shrink-0 timeline-wrapper"
             ref={scrollContainerRef}

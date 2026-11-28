@@ -381,7 +381,7 @@ namespace Segra.Backend.Media
         /// <summary>
         /// Runs ffmpeg without progress tracking (simple execution)
         /// </summary>
-        public static async Task RunSimple(IEnumerable<string> arguments)
+        public static async Task RunSimple(IEnumerable<string> arguments, Action<string>? onOutput = null)
         {
             if (!FFmpegExists())
             {
@@ -412,7 +412,7 @@ namespace Segra.Backend.Media
                 try
                 {
                     // Attach event handlers before starting
-                    process.OutputDataReceived += (sender, e) => { };
+                    process.OutputDataReceived += (_, e) => { if (e.Data != null) onOutput?.Invoke(e.Data); };
                     process.ErrorDataReceived += (sender, e) =>
                     {
                         if (!string.IsNullOrEmpty(e.Data)) errors.Add(e.Data);
@@ -842,7 +842,7 @@ namespace Segra.Backend.Media
         /// is above 1, mixes that many streams together via amix so the waveform
         /// represents every audio device. Otherwise only the first audio stream is decoded.
         /// </summary>
-        public static async Task ExtractPcmAudio(string inputFilePath, string outputPcmPath, int sampleRate = 11025, int audioStreamCount = 1)
+        public static async Task ExtractPcmAudio(string inputFilePath, string outputPcmPath, int sampleRate, int audioStreamCount, Action<double> reportSeconds)
         {
             var args = new List<string>
             {
@@ -873,7 +873,14 @@ namespace Segra.Backend.Media
                 outputPcmPath
             });
 
-            await RunSimple(args);
+            args.InsertRange(0, new[] { "-progress", "pipe:1", "-nostats" });
+            await RunSimple(args, line =>
+            {
+                const string prefix = "out_time_us=";
+                if (line.StartsWith(prefix, StringComparison.Ordinal) &&
+                    long.TryParse(line.AsSpan(prefix.Length), out var microseconds))
+                    reportSeconds(microseconds / 1_000_000d);
+            });
         }
     }
 }

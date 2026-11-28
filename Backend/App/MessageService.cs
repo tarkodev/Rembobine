@@ -49,6 +49,7 @@ namespace Segra.Backend.App
             "RecordingPreviewState",
             "RecordingPreviewFrame",
             "WaveformCreated",
+            "WaveformProgress",
             "MigrationStatus"
         };
 
@@ -361,6 +362,9 @@ namespace Segra.Backend.App
                         case "RefreshStorageStats":
                             StorageService.UpdateRecordingDriveSpaceInState();
                             break;
+                        case "GetWaveformProgress":
+                            await ContentService.SendActiveWaveforms();
+                            break;
                         case "NewConnection":
                             Log.Information("NewConnection command received.");
                             // A reloaded frontend has no open views
@@ -374,6 +378,8 @@ namespace Segra.Backend.App
                             await SendSettingsToFrontend("New connection");
                             await SendStateToFrontend("New connection");
                             await RecordingPreviewService.SendStateToFrontend();
+
+                            await ContentService.SendActiveWaveforms();
 
                             // Empty until games.json has loaded, which sends the list itself
                             if (GameUtils.GetGameList().Count > 0)

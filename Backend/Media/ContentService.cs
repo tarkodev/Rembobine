@@ -550,8 +550,18 @@ namespace Segra.Backend.Media
             }
         }
 
+        private static readonly ConcurrentDictionary<(Content.ContentType, string), int> WaveformProgress = new();
+
+        internal static async Task SendActiveWaveforms()
+        {
+            foreach (var ((type, id), percent) in WaveformProgress)
+                await MessageService.SendFrontendMessage("WaveformProgress", new { id, type = type.ToString(), percent });
+        }
+
         public static async Task CreateWaveformFile(string videoFilePath, Content.ContentType type, string? id)
         {
+            bool started = false;
+            string? tempPcmPath = null;
             try
             {
                 if (string.IsNullOrEmpty(id))
@@ -576,7 +586,18 @@ namespace Segra.Backend.Media
                     Directory.CreateDirectory(waveformFolderPath);
                 }
 
-                string tempPcmPath = PathUtils.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.pcm");
+                if (!WaveformProgress.TryAdd((type, id), 0)) return;
+                started = true;
+                Task SendProgress(int percent) =>
+                    MessageService.SendFrontendMessage("WaveformProgress", new { id, type = type.ToString(), percent });
+                void Report(int percent)
+                {
+                    if (WaveformProgress[(type, id)] >= percent) return;
+                    WaveformProgress[(type, id)] = percent;
+                    _ = SendProgress(percent);
+                }
+                await SendProgress(0);
+                tempPcmPath = PathUtils.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.pcm");
                 string waveformJsonPathTemp = PathUtils.Combine(waveformFolderPath, $"{id}.peaks.temp.json");
                 string waveformJsonPath = FolderNames.GetWaveformFilePath(type, id);
 
@@ -586,7 +607,13 @@ namespace Segra.Backend.Media
                 int sampleRate = 11025;
                 var audioTrackNames = await Mp4BoxReader.ReadAudioTrackNamesAsync(videoFilePath);
                 int audioStreamCount = audioTrackNames == null || audioTrackNames[0] == "Full Mix" ? 1 : audioTrackNames.Count;
-                await FFmpegService.ExtractPcmAudio(videoFilePath, tempPcmPath, sampleRate, audioStreamCount);
+                var duration = await FFmpegService.GetVideoDuration(videoFilePath, maxRetries: 1);
+                await FFmpegService.ExtractPcmAudio(videoFilePath, tempPcmPath, sampleRate, audioStreamCount, seconds =>
+                {
+                    if (duration.TotalSeconds > 0)
+                        Report((int)(90 * Math.Clamp(seconds / duration.TotalSeconds, 0, 1)));
+                });
+                Report(90);
 
                 if (!File.Exists(tempPcmPath))
                 {
@@ -611,6 +638,7 @@ namespace Segra.Backend.Media
                     };
                     await File.WriteAllTextAsync(waveformJsonPathTemp, JsonSerializer.Serialize(emptyJson));
                     File.Move(waveformJsonPathTemp, waveformJsonPath, true);
+                    await MessageService.SendFrontendMessage("WaveformCreated", new { id, type = type.ToString() });
                     return;
                 }
 
@@ -673,6 +701,7 @@ namespace Segra.Backend.Media
                             Consume(BitConverter.ToInt16(buffer, offset + p * 2));
                         }
 
+                        Report(90 + (int)(9 * samplesRead / totalSamples));
                         if ((read - offset) % 2 == 1)
                         {
                             carry = buffer[read - 1];
@@ -702,12 +731,20 @@ namespace Segra.Backend.Media
                 File.Move(waveformJsonPathTemp, waveformJsonPath, true);
                 Log.Information($"Waveform JSON successfully created at: {waveformJsonPath}");
                 await MessageService.SendFrontendMessage("WaveformCreated", new { id, type = type.ToString() });
-
-                try { File.Delete(tempPcmPath); } catch { /* ignore */ }
             }
             catch (Exception ex)
             {
                 Log.Error($"Error creating waveform JSON: {ex.Message}");
+            }
+            finally
+            {
+                if (started)
+                {
+                    WaveformProgress.TryRemove((type, id!), out _);
+                    await MessageService.SendFrontendMessage("WaveformProgress", new { id, type = type.ToString(), percent = (int?)null });
+                }
+                if (tempPcmPath != null)
+                    try { File.Delete(tempPcmPath); } catch (IOException) { }
             }
         }
 
