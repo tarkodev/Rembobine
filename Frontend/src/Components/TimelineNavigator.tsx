@@ -37,17 +37,23 @@ export default function TimelineNavigator({
     if (part === 'pan') {
       nextStart = clamp(origin + delta, 0, 1 - width);
     } else {
-      nextWidth = clamp(width + (part === 'start' ? -delta : delta), 1 / maxZoom, 1);
-      const addedWidth = nextWidth - width;
-      if (origin <= playhead && playhead <= origin + width) {
-        nextStart = clamp(
-          playhead - nextWidth / 2,
-          Math.min(origin, origin - addedWidth),
-          Math.max(origin, origin - addedWidth),
-        );
+      const outward = part === 'start' ? -delta : delta;
+      const end = origin + width;
+      const minWidth = 1 / maxZoom;
+      if (playhead < origin || playhead > end) {
+        nextWidth = clamp(width + outward, minWidth, 1);
+        nextStart = part === 'start' ? end - nextWidth : origin;
+      } else if (outward > 0) {
+        // Each free edge travels the same distance as the grabbed handle.
+        nextStart = Math.max(0, origin - outward);
+        nextWidth = Math.min(1, end + outward) - nextStart;
       } else {
-        // Resize locally until the playhead enters the visible range again.
-        nextStart = part === 'start' ? origin - addedWidth : origin;
+        // Both handles converge continuously on the most detailed view of the playhead.
+        const targetStart = clamp(playhead - minWidth / 2, 0, 1 - minWidth);
+        const travel = part === 'start' ? targetStart - origin : end - (targetStart + minWidth);
+        const progress = clamp(-outward / Math.max(travel, minWidth), 0, 1);
+        nextStart = origin + (targetStart - origin) * progress;
+        nextWidth = width + (minWidth - width) * progress;
       }
       nextStart = clamp(nextStart, 0, 1 - nextWidth);
     }
