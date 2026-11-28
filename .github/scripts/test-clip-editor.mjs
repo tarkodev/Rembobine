@@ -535,14 +535,17 @@ try {
           line.x2.baseVal.value,
           line.y2.baseVal.value,
         ).matrixTransform(line.getScreenCTM());
+        const svg = line.ownerSVGElement.getBoundingClientRect();
         return {
           left: rect.left,
           start: track.left,
           width: track.width,
           tip: tip.x,
+          tipInsideSvg: tip.x >= svg.left && tip.x <= svg.right,
         };
       });
       const seconds = Number(times[i].split(":").pop());
+      assert.ok(footprint.tipInsideSvg, "The bookmark stem must fit inside its SVG");
       assert.ok(
         Math.abs(
           footprint.tip - footprint.start - (footprint.width * seconds) / 12,

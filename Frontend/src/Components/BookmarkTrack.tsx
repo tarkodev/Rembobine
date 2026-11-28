@@ -208,6 +208,11 @@ export default memo(function BookmarkTrack({
       {positions.map(({ center, row, ordinal }, index) => {
         const marker = markers[index];
         const { bookmark, time } = marker;
+        const timestampX = (time / duration) * width;
+        if (timestampX < timecodeLeft) return null;
+        const stemDelta = timestampX - center;
+        // Include the whole stroke in the SVG's paint bounds as it changes direction.
+        const stemLeft = Math.min(0, stemDelta) - 1;
         const hasPreview = bookmark.type === BookmarkType.ScreenshotSaved;
         const preview =
           hasPreview && hovered?.id === bookmark.id && hovered.width === width ? anchor : undefined;
@@ -250,14 +255,15 @@ export default memo(function BookmarkTrack({
             <Icon size={16} strokeWidth={2.5} />
             <svg
               aria-hidden="true"
-              width="2"
+              width={Math.abs(stemDelta) + 2}
               height={stem}
-              className="absolute top-full left-1/2 -translate-x-1/2 pointer-events-none overflow-visible"
+              className="absolute top-full pointer-events-none overflow-hidden"
+              style={{ left: MARKER_WIDTH / 2 + stemLeft }}
             >
               <line
-                x1="1"
+                x1={-stemLeft}
                 y1="0"
-                x2={1 + (time / duration) * width - center}
+                x2={stemDelta - stemLeft}
                 y2="100%"
                 stroke="#efaf2b"
                 strokeWidth="1.5"
