@@ -45,11 +45,15 @@ function layoutMarkers(
   timecodeWidth: number,
 ) {
   // Pack the bottom row without the timecode interval, then insert that interval back.
-  // The extra icon width keeps a marker straddling the scroll edge clear of the clock.
-  const gap = timecodeWidth > 0 ? timecodeWidth + (timecodeLeft > 0 ? MARKER_WIDTH : 0) : 0;
+  const halfIcon = MARKER_WIDTH / 2;
+  const gapStart = Math.max(0, timecodeLeft - halfIcon);
+  const gap = timecodeWidth > 0 ? timecodeLeft + timecodeWidth - gapStart : 0;
   const capacity = Math.max(
     1,
-    Math.floor((width - gap + MARKER_PITCH - MARKER_WIDTH) / MARKER_PITCH),
+    Math.floor(
+      (width - timecodeWidth - (timecodeWidth ? halfIcon : 0) + MARKER_PITCH - MARKER_WIDTH) /
+        MARKER_PITCH,
+    ),
   );
   const rows = Math.max(1, Math.ceil(markers.length / capacity));
   const positions = new Array<{ center: number; row: number; ordinal?: string }>(markers.length);
@@ -60,8 +64,9 @@ function layoutMarkers(
     const runs: { first: number; count: number; sum: number }[] = [];
     for (let i = 0; i < count; i++) {
       const x = (markers[i * rows + row].time / duration) * width;
-      const packedX = x - Math.max(0, Math.min(reserved, x - timecodeLeft));
-      const run = { first: i, count: 1, sum: packedX - MARKER_WIDTH / 2 - i * MARKER_PITCH };
+      const iconLeft = x - halfIcon;
+      const packedLeft = iconLeft - Math.max(0, Math.min(reserved, iconLeft - gapStart));
+      const run = { first: i, count: 1, sum: packedLeft - i * MARKER_PITCH };
       let previous;
       while (
         (previous = runs[runs.length - 1]) &&
@@ -80,9 +85,11 @@ function layoutMarkers(
         const i = run.first + j;
         const index = i * rows + row;
         const iconLeft = left + i * MARKER_PITCH;
+        // Release the offset gradually as the timestamp leaves the viewport. A hard
+        // switch here makes the stem jump by the entire width of the clock.
+        const offset = Math.min(reserved, Math.max(0, reserved + iconLeft - gapStart));
         positions[index] = {
-          center:
-            iconLeft + MARKER_WIDTH / 2 + (iconLeft + MARKER_WIDTH > timecodeLeft ? reserved : 0),
+          center: iconLeft + halfIcon + offset,
           row,
           ordinal:
             rows > 1
