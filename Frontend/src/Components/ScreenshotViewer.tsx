@@ -124,10 +124,10 @@ export default function ScreenshotViewer({
   }, [isModalOpen, isFullscreen, next, onBack, onSelect, previous, toggleFullscreen]);
 
   return (
-    <section className="flex h-full min-h-0 flex-col overflow-hidden bg-base-200 p-4">
+    <section className="@container flex h-full min-h-0 flex-col overflow-hidden bg-base-200 p-4">
       {!isFullscreen && (
-        <header className="mb-2 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
-          <div className="flex min-w-0 flex-1 basis-80 items-center gap-2">
+        <header className="mb-2 grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 @min-[56rem]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+          <div className="flex min-w-0 items-center gap-2">
             <Button variant="ghost" size="sm" onClick={onBack} aria-label="Back">
               <ArrowLeft size={18} />
             </Button>
@@ -142,17 +142,17 @@ export default function ScreenshotViewer({
                 {screenshot.title}
               </h1>
             )}
-            <div className="shrink-0 whitespace-nowrap text-xs text-gray-300">
-              <LibraryMediaMetadata
-                game={screenshot.game}
-                gameIcon={gameIcon}
-                fileSize={screenshot.fileSize}
-                createdAt={screenshot.createdAt}
-              />
-            </div>
           </div>
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <div className="col-span-2 row-start-2 flex flex-wrap justify-center gap-2 @min-[56rem]:col-span-1 @min-[56rem]:col-start-2 @min-[56rem]:row-start-1">
             <ScreenshotViewerActions screenshot={screenshot} onRename={() => setRenaming(true)} />
+          </div>
+          <div className="col-start-2 row-start-1 justify-self-end whitespace-nowrap text-xs text-gray-300 @min-[56rem]:col-start-3">
+            <LibraryMediaMetadata
+              game={screenshot.game}
+              gameIcon={gameIcon}
+              fileSize={screenshot.fileSize}
+              createdAt={screenshot.createdAt}
+            />
           </div>
         </header>
       )}
