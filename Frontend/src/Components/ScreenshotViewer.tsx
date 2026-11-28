@@ -21,7 +21,7 @@ import { sendMessageToBackend } from '../Utils/MessageUtils';
 import OpenFullSessionButton from './OpenFullSessionButton';
 import Button from './Button';
 import LibraryMediaMetadata from './LibraryMediaMetadata';
-import { ScreenshotViewerActions } from './ScreenshotActions';
+import { ScreenshotRenameInput, ScreenshotViewerActions } from './ScreenshotActions';
 
 interface ScreenshotViewerProps {
   screenshot: Screenshot;
@@ -52,6 +52,7 @@ export default function ScreenshotViewer({
   );
   const { previous, next, onSelect } = navigation ?? {};
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const fullscreenRef = useRef(false);
   const [imageFailed, setImageFailed] = useState(false);
   const imageKey = screenshot.selectionId ?? screenshot.filePath;
@@ -70,6 +71,7 @@ export default function ScreenshotViewer({
   } = useScreenshotViewport(imageKey);
 
   useLayoutEffect(() => {
+    setRenaming(false);
     setImageFailed(false);
   }, [screenshot.filePath]);
 
@@ -129,9 +131,17 @@ export default function ScreenshotViewer({
             <Button variant="ghost" size="sm" onClick={onBack} aria-label="Back">
               <ArrowLeft size={18} />
             </Button>
-            <h1 className="min-w-0 truncate font-semibold" title={screenshot.title}>
-              {screenshot.title}
-            </h1>
+            {renaming ? (
+              <ScreenshotRenameInput
+                screenshot={screenshot}
+                inViewer
+                onClose={() => setRenaming(false)}
+              />
+            ) : (
+              <h1 className="min-w-0 truncate font-semibold" title={screenshot.title}>
+                {screenshot.title}
+              </h1>
+            )}
             <div className="shrink-0 whitespace-nowrap text-xs text-gray-300">
               <LibraryMediaMetadata
                 game={screenshot.game}
@@ -142,7 +152,7 @@ export default function ScreenshotViewer({
             </div>
           </div>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-            <ScreenshotViewerActions key={imageKey} screenshot={screenshot} />
+            <ScreenshotViewerActions screenshot={screenshot} onRename={() => setRenaming(true)} />
           </div>
         </header>
       )}

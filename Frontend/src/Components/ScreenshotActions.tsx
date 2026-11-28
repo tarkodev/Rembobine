@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, Ellipsis, FolderOpen, PenLine, Trash2 } from 'lucide-react';
 import { useDeleteConfirmation } from '../Hooks/useDeleteConfirmation';
@@ -22,7 +22,7 @@ export function ScreenshotRenameInput({ screenshot, onClose, inViewer }: Screens
       label="Rename screenshot"
       initialValue={screenshot.hasCustomTitle === false ? '' : screenshot.title}
       placeholder={screenshot.game || 'Screenshot'}
-      className={inViewer ? 'input input-sm h-10 w-48 max-w-full' : undefined}
+      className={inViewer ? 'input input-sm h-10 w-48 min-w-0 max-w-full' : undefined}
       onSave={(title) =>
         sendMessageToBackend('RenameScreenshot', { FilePath: screenshot.filePath, Title: title })
       }
@@ -31,23 +31,20 @@ export function ScreenshotRenameInput({ screenshot, onClose, inViewer }: Screens
   );
 }
 
-export function ScreenshotViewerActions({ screenshot }: { screenshot: Screenshot }) {
-  const [renaming, setRenaming] = useState(false);
+export function ScreenshotViewerActions({
+  screenshot,
+  onRename,
+}: {
+  screenshot: Screenshot;
+  onRename: () => void;
+}) {
   return (
     <>
       <CopyFileButton filePath={screenshot.filePath} />
-      {renaming ? (
-        <ScreenshotRenameInput
-          screenshot={screenshot}
-          inViewer
-          onClose={() => setRenaming(false)}
-        />
-      ) : (
-        <Button size="sm" className="h-10 hover:text-accent" onClick={() => setRenaming(true)}>
-          <PenLine size={20} />
-          Rename
-        </Button>
-      )}
+      <Button size="sm" className="h-10 hover:text-accent" onClick={onRename}>
+        <PenLine size={20} />
+        Rename
+      </Button>
       <Button
         size="sm"
         className="h-10 hover:text-accent"
