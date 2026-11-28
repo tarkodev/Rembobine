@@ -17,6 +17,8 @@ interface BookmarkTrackProps {
   onDelete?: (id: number) => void;
   fullscreen?: boolean;
   rulerWidth?: number;
+  timecodeLeft?: number;
+  timecodeWidth?: number;
 }
 
 interface Marker {
@@ -35,17 +37,31 @@ const PREVIEW_WIDTH = 160;
 
 // Fit the icons near their timestamps with a fixed gap. Adjacent runs slide together
 // continuously as zoom changes. Additional rows are needed only when one row is full.
-function layoutMarkers(markers: Marker[], width: number, duration: number) {
-  const capacity = Math.max(1, Math.floor((width + MARKER_PITCH - MARKER_WIDTH) / MARKER_PITCH));
+function layoutMarkers(
+  markers: Marker[],
+  width: number,
+  duration: number,
+  timecodeLeft: number,
+  timecodeWidth: number,
+) {
+  // Pack the bottom row without the timecode interval, then insert that interval back.
+  // The extra icon width keeps a marker straddling the scroll edge clear of the clock.
+  const gap = timecodeWidth > 0 ? timecodeWidth + (timecodeLeft > 0 ? MARKER_WIDTH : 0) : 0;
+  const capacity = Math.max(
+    1,
+    Math.floor((width - gap + MARKER_PITCH - MARKER_WIDTH) / MARKER_PITCH),
+  );
   const rows = Math.max(1, Math.ceil(markers.length / capacity));
   const positions = new Array<{ center: number; row: number; ordinal?: string }>(markers.length);
   for (let row = 0; row < rows; row++) {
     const count = Math.ceil((markers.length - row) / rows);
-    const maxLeft = Math.max(0, width - MARKER_WIDTH - (count - 1) * MARKER_PITCH);
+    const reserved = row === 0 ? gap : 0;
+    const maxLeft = Math.max(0, width - reserved - MARKER_WIDTH - (count - 1) * MARKER_PITCH);
     const runs: { first: number; count: number; sum: number }[] = [];
     for (let i = 0; i < count; i++) {
       const x = (markers[i * rows + row].time / duration) * width;
-      const run = { first: i, count: 1, sum: x - MARKER_WIDTH / 2 - i * MARKER_PITCH };
+      const packedX = x - Math.max(0, Math.min(reserved, x - timecodeLeft));
+      const run = { first: i, count: 1, sum: packedX - MARKER_WIDTH / 2 - i * MARKER_PITCH };
       let previous;
       while (
         (previous = runs[runs.length - 1]) &&
@@ -63,8 +79,10 @@ function layoutMarkers(markers: Marker[], width: number, duration: number) {
       for (let j = 0; j < run.count; j++) {
         const i = run.first + j;
         const index = i * rows + row;
+        const iconLeft = left + i * MARKER_PITCH;
         positions[index] = {
-          center: left + i * MARKER_PITCH + MARKER_WIDTH / 2,
+          center:
+            iconLeft + MARKER_WIDTH / 2 + (iconLeft + MARKER_WIDTH > timecodeLeft ? reserved : 0),
           row,
           ordinal:
             rows > 1
@@ -91,6 +109,8 @@ export default memo(function BookmarkTrack({
   onDelete,
   fullscreen = false,
   rulerWidth,
+  timecodeLeft = 0,
+  timecodeWidth = 0,
 }: BookmarkTrackProps) {
   const track = useRef<HTMLDivElement>(null);
   const previewId = useId();
@@ -139,9 +159,9 @@ export default memo(function BookmarkTrack({
   const { positions, rows } = useMemo(
     () =>
       width > 0 && duration > 0
-        ? layoutMarkers(markers, width, duration)
+        ? layoutMarkers(markers, width, duration, timecodeLeft, timecodeWidth)
         : { positions: [], rows: 1 },
-    [markers, width, duration],
+    [markers, width, duration, timecodeLeft, timecodeWidth],
   );
 
   const markerDescription = (marker: Marker) => {
