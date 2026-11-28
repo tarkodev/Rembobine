@@ -177,6 +177,7 @@ export default function ScreenshotViewer({
         >
           <div
             ref={viewportRef}
+            data-cursor-hidden={controlsVisible ? undefined : ''}
             className={`absolute inset-0 overflow-hidden ${view.scale > 1 ? `touch-none ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}` : ''}`}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
