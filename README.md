@@ -11,12 +11,25 @@ focused on gameplay screenshots and more control over recording and playback.
   library with its title and bookmarks, including links from source sessions. Empty the trash to free disk space.
 - [ ] Add **Albums** so users can group videos and screenshots into named collections.
 - [ ] Add **Favorites** so users can mark videos and screenshots as favorites and browse them together.
-- [ ] Track videos and screenshots renamed or moved within the library in File Explorer. Preserve custom titles,
-  bookmarks, and links to and from Full Sessions.
-- [ ] Automatically update the library when videos or screenshots are added or deleted in File Explorer,
-  including when several files change at once.
+- [ ] Import local Medal clips with their game, title, and recording date when available.
+- [ ] Import an existing Segra library in place, including sessions, replays, clips, highlights, and bookmarks.
+  Show which items are already present before importing.
+- [ ] Give each gameplay event a shared bookmark across its session, replays, clips, and highlights.
+  Keep a timestamp for each video. Editing or deleting the shared bookmark should update the corresponding MP4 chapters.
+- [ ] Preserve screenshot titles and Full Session links when a screenshot is renamed or moved in File Explorer.
 - [ ] Refresh thumbnails when a video or screenshot is edited in place by another app. Update the displayed
   duration when a video is trimmed.
+
+### Library and screenshots
+
+- [x] Show the Rembobine name and yellow rewind icon in the app and Windows taskbar, with a red dot while recording.
+- [x] Add **Open folder** to all five galleries. With a game filter selected, open that game's folder when it exists.
+- [x] Refresh the library when files are added or deleted in File Explorer, including batches of changes.
+  A copied MP4 appears when the copy finishes.
+- [x] Keep a video's title and bookmarks when it is renamed or moved within the library. Moving it from Clips
+  to Highlights moves its card to that gallery. Copying it creates a second card.
+- [x] Show the game icon, file size, and local creation time on video cards. Organize screenshots by game,
+  use replay-style filenames for captures, and migrate existing captures to the new layout.
 - [x] Reuse the open File Explorer window for **Open Folder** and **Open File Location** on Windows.
   Opening a file location selects the requested file in its folder.
 - [x] Add `Rembobine.exe --quit` on Windows for local updates. It requests the same shutdown as **Quit Rembobine**
@@ -26,17 +39,45 @@ focused on gameplay screenshots and more control over recording and playback.
 - [x] Add **Save Frame as Screenshot** to the paused video player. Both capture methods save to the same gallery
   and play a shutter sound at the configured **Sound Effects Volume**.
 - [x] Add image import, game filters, sorting, and a dedicated screenshot viewer with navigation, zoom, and fullscreen.
+- [x] Show **Copy**, **Rename**, **Open File Location**, and **Delete** at the top right of the screenshot viewer.
+  The same actions are available in each screenshot’s **⋯** menu in the gallery.
+- [x] Rename the screenshot file inline and keep the image and zoom level in view after renaming.
+- [x] Highlight the current library section in the sidebar while viewing a video or screenshot.
 - [x] Add **Show Import in Clips and Highlights** under **Settings → Preferences → Interface**. It is off by default.
   When enabled, the **Import** button on each page adds MP4 files to that library.
 - [x] Rename the replay library to **Replay Buffers** in the sidebar, page heading, and menu customization.
+
+### Playback, bookmarks, and clips
+
+- [x] Pan the timeline by dragging the zoom bar and adjust the visible interval with either handle.
+  Zoom around the playhead when it is visible. Show a frame timecode alongside the bookmark rows.
+- [x] Display the audio waveform preparation percentage while the waveform is being generated.
+- [x] Show overlapping bookmarks individually. Hover to preview the saved replay, clip, or kill/goal highlight range.
+  Click to select a range and jump to its start. Seeking keeps it selected, and hovering another range previews it temporarily.
+- [x] Jump to the exact timestamp of a manual or screenshot bookmark. Preserve playback or pause when seeking
+  or navigating between media. Click the video or press Space to resume.
+- [x] Carry gameplay bookmarks into exported clips and highlights at their positions in the finished video.
+- [x] Add **Date Clips by the End of the Selected Footage** (off by default). Use the recorded end time for
+  clip sorting, automatic filenames, and Windows file dates when the source time is available.
 - [x] Add **Replay Saved** and **Screenshot Saved** bookmarks to the current **Full Session** after each successful
   save. The bookmark menu opens the media, and **Back** returns to the same playback position in the session.
-- [x] Add **Open Full Session** next to **Copy** in the replay player and screenshot viewer. It opens the session
-  at the saved replay or screenshot bookmark. **Back** returns to the replay or screenshot. The button is disabled
-  when there is no linked session in the library.
+- [x] Add **Open Full Session** next to **Copy** in the replay player and screenshot viewer, including while
+  the session is still recording. A screenshot opens the session at its exact frame. **Back** returns to the
+  replay or screenshot. The button is disabled when there is no linked session in the library.
 - [x] Add a **Clip Saved** bookmark at the end of each exported segment. **Open Clip** plays that
   excerpt from its start in the finished clip. In the clip player, **Open Full Session** opens the source session
   for the current excerpt when a link is available.
+- [x] Remove the linked bookmarks from the source **Full Sessions** when a replay, clip, or screenshot is deleted.
+- [x] Confirm or cancel deletion directly in the player for saved videos and in the screenshot viewer.
+- [x] Handle Escape one level at a time in the player.
+- [x] Toggle playback once on a single or double click. Use the fullscreen button to enter fullscreen.
+
+### Recording, storage, and online settings
+
+- [x] Offer **Display Game** above **Display Capture** when an eligible game is running and the recorder is idle.
+  After a manual stop, automatic recording stays paused until the game exits. **Display Game** can restart it sooner.
+- [x] Create recording folders when media is first written.
+- [x] Control online game artwork separately from account sign-in, uploads, and sharing.
 - [x] Add **Recording Start Sound** under **Settings → Preferences → App**, below **Sound Effects Volume**.
   **Off** mutes the start beep. **Manual Only** (default) plays it when you start a recording yourself.
   **Manual & Automatic** also plays it when Rembobine starts a recording automatically. Saving a replay
@@ -45,7 +86,6 @@ focused on gameplay screenshots and more control over recording and playback.
   and **Manual & Automatic**.
 - [x] Add **Enable Recording Preview** and **Disable Recording Preview** to the **⋯** menu on the active
   recording card. The menu shows the action for the current preview state.
-- [x] Disable double-click fullscreen in the clip player. Keep the fullscreen button.
 - [x] Add **Exclude Replay Buffer From Storage Limit** under **Settings → Storage**, above
   **Exclude Clips and Highlights From Storage Limit**. It is on by default. While on, saved replays
   are excluded from the storage quota and the cleanup it triggers. With a quota set, **Storage Usage** shows their size
