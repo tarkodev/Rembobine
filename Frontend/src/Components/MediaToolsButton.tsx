@@ -1,19 +1,20 @@
 import { useId, useRef, type ReactNode } from 'react';
 import { ChevronDown, FolderOpen, Toolbox } from 'lucide-react';
-import type { Content } from '../Models/types';
+import type { Content, Screenshot } from '../Models/types';
 import { openFileLocation } from '../Utils/FileUtils';
 import Button from './Button';
 import VideoProcessingAction from './VideoProcessingAction';
 
-export default function VideoToolsButton({
-  video,
+export default function MediaToolsButton({
+  media,
   children,
 }: {
-  video: Content;
+  media: Content | Screenshot;
   children?: ReactNode;
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
+  const isVideo = 'type' in media;
   return (
     <>
       <Button
@@ -30,7 +31,7 @@ export default function VideoToolsButton({
         id={id}
         popover="auto"
         role="group"
-        aria-label="Video tools"
+        aria-label={isVideo ? 'Video tools' : 'Screenshot tools'}
         data-player-button
         className="fixed inset-auto m-0 w-52 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-base-400 bg-base-300 p-1 text-sm shadow-lg"
         onBeforeToggle={(event) => {
@@ -39,8 +40,9 @@ export default function VideoToolsButton({
           const rect = button.getBoundingClientRect();
           const menu = event.currentTarget;
           menu.style.right = `clamp(8px, ${window.innerWidth - rect.right}px, calc(100vw - 13rem - 8px))`;
-          menu.style.bottom = `${window.innerHeight - rect.top + 4}px`;
-          menu.style.maxHeight = `${Math.max(0, rect.top - 12)}px`;
+          menu.style.top = isVideo ? 'auto' : `${rect.bottom + 4}px`;
+          menu.style.bottom = isVideo ? `${window.innerHeight - rect.top + 4}px` : 'auto';
+          menu.style.maxHeight = `${Math.max(0, (isVideo ? rect.top : window.innerHeight - rect.bottom) - 12)}px`;
         }}
         onToggle={(event) => {
           if (event.currentTarget.matches(':popover-open'))
@@ -69,8 +71,8 @@ export default function VideoToolsButton({
         }}
       >
         {children}
-        <VideoProcessingAction video={video} />
-        <Button variant="menu" onClick={() => openFileLocation(video.filePath)}>
+        {isVideo && <VideoProcessingAction video={media} />}
+        <Button variant="menu" onClick={() => openFileLocation(media.filePath)}>
           <FolderOpen size={20} /> Open File Location
         </Button>
       </div>

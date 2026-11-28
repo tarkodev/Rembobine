@@ -14,11 +14,9 @@ import { getContentGameIcon } from '../Utils/GameIconUtils';
 import { consumeEscape } from '../Utils/KeyboardUtils';
 import { useModal } from '../Context/ModalContext';
 import { MAX_SCREENSHOT_ZOOM, useScreenshotViewport } from '../Hooks/useScreenshotViewport';
-import { BookmarkType, type Screenshot } from '../Models/types';
+import type { Screenshot } from '../Models/types';
 import { getContentFileUrl } from '../Utils/FileUtils';
-import { getScreenshotMediaId } from '../Utils/ScreenshotUtils';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
-import OpenFullSessionButton from './OpenFullSessionButton';
 import Button from './Button';
 import LibraryMediaMetadata from './LibraryMediaMetadata';
 import { ScreenshotRenameInput, ScreenshotViewerActions } from './ScreenshotActions';
@@ -228,38 +226,30 @@ export default function ScreenshotViewer({
           </div>
         </div>
       </div>
-      {!isFullscreen && (
+      {!isFullscreen && navigation && (
         <div className="flex shrink-0 flex-wrap items-center gap-3 pt-2">
-          {navigation && (
-            <div className="join flex items-center rounded-lg border border-base-400 bg-base-300">
-              <button
-                type="button"
-                className={navigationButtonClass}
-                disabled={!previous}
-                onClick={() => previous && navigation.onSelect(previous)}
-                aria-label="Previous screenshot"
-                title="Previous screenshot (←)"
-              >
-                <SkipBack className="h-5 w-5" />
-              </button>
-              <button
-                type="button"
-                className={navigationButtonClass}
-                disabled={!next}
-                onClick={() => next && navigation.onSelect(next)}
-                aria-label="Next screenshot"
-                title="Next screenshot (→)"
-              >
-                <SkipForward className="h-5 w-5" />
-              </button>
-            </div>
-          )}
-          <OpenFullSessionButton
-            key={imageKey}
-            bookmarkType={BookmarkType.ScreenshotSaved}
-            mediaId={getScreenshotMediaId(screenshot)}
-            previewUrl={getContentFileUrl(screenshot.filePath)}
-          />
+          <div className="join flex items-center rounded-lg border border-base-400 bg-base-300">
+            <button
+              type="button"
+              className={navigationButtonClass}
+              disabled={!previous}
+              onClick={() => previous && navigation.onSelect(previous)}
+              aria-label="Previous screenshot"
+              title="Previous screenshot (←)"
+            >
+              <SkipBack className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              className={navigationButtonClass}
+              disabled={!next}
+              onClick={() => next && navigation.onSelect(next)}
+              aria-label="Next screenshot"
+              title="Next screenshot (→)"
+            >
+              <SkipForward className="h-5 w-5" />
+            </button>
+          </div>
         </div>
       )}
     </section>

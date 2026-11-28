@@ -2,12 +2,15 @@ import { useId, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, Ellipsis, FolderOpen, PenLine, Trash2 } from 'lucide-react';
 import { useDeleteConfirmation } from '../Hooks/useDeleteConfirmation';
-import type { Screenshot } from '../Models/types';
-import { openFileLocation } from '../Utils/FileUtils';
+import { BookmarkType, type Screenshot } from '../Models/types';
+import { getContentFileUrl, openFileLocation } from '../Utils/FileUtils';
+import { getScreenshotMediaId } from '../Utils/ScreenshotUtils';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import Button from './Button';
 import CopyFileButton from './CopyFileButton';
 import DeleteMediaButton from './DeleteMediaButton';
+import MediaToolsButton from './MediaToolsButton';
+import OpenFullSessionButton from './OpenFullSessionButton';
 import InlineRenameInput from './InlineRenameInput';
 
 interface ScreenshotRenameProps {
@@ -43,15 +46,15 @@ export function ScreenshotViewerActions({
         <PenLine size={20} />
         Rename
       </Button>
-      <Button
-        size="sm"
-        className="h-10 hover:text-accent"
-        onClick={() => openFileLocation(screenshot.filePath)}
-      >
-        <FolderOpen size={20} />
-        Open File Location
-      </Button>
       <DeleteMediaButton media={screenshot} />
+      <MediaToolsButton media={screenshot} key={screenshot.selectionId ?? screenshot.filePath}>
+        <OpenFullSessionButton
+          presentation="tools"
+          bookmarkType={BookmarkType.ScreenshotSaved}
+          mediaId={getScreenshotMediaId(screenshot)}
+          previewUrl={getContentFileUrl(screenshot.filePath)}
+        />
+      </MediaToolsButton>
     </>
   );
 }

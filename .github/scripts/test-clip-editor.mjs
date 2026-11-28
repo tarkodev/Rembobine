@@ -444,6 +444,41 @@ try {
       ),
     ),
   );
+  await button("Screenshot Saved at 00:00:04.000, 1 of 2").first().click();
+  await button("Open Screenshot").click();
+  const header = page.locator("header").filter({ has: button("Rename") });
+  const screenshotTools = header.getByRole("button", { name: "Tools" });
+  const screenshotMenu = page.getByRole("group", { name: "Screenshot tools" });
+  assert.ok(
+    (await screenshotTools.boundingBox()).x >
+      (await header.getByRole("button", { name: "Delete" }).boundingBox()).x,
+  );
+  await screenshotTools.click();
+  assert.ok(
+    (await screenshotMenu.boundingBox()).y >=
+      (await screenshotTools.boundingBox()).y +
+        (await screenshotTools.boundingBox()).height,
+  );
+  await screenshotMenu
+    .getByRole("button", { name: "Open File Location" })
+    .click();
+  assert.ok(
+    await page.evaluate(() =>
+      window.testMessages.some(
+        (m) =>
+          m.Method === "OpenFileLocation" &&
+          m.Parameters.FilePath === "X:/2.png",
+      ),
+    ),
+  );
+  await screenshotTools.click();
+  await page.keyboard.press("Escape");
+  await screenshotMenu.waitFor({ state: "hidden" });
+  await screenshotTools.click();
+  await screenshotMenu
+    .getByRole("button", { name: "Open Full Session" })
+    .click();
+  await isPlayingFile("X:/source.mp4");
   // Wheel events can arrive several times before React paints. Check both the
   // cursor time and the marker's actual line tip throughout each zoom burst.
   const zoomError = await page.evaluate(async () => {

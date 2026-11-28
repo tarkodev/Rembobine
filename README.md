@@ -39,8 +39,8 @@ focused on gameplay screenshots and more control over recording and playback.
 - [x] Add **Save Frame as Screenshot** to the paused video player. Both capture methods save to the same gallery
   and play a shutter sound at the configured **Sound Effects Volume**.
 - [x] Add image import, game filters, sorting, and a dedicated screenshot viewer with navigation, zoom, and fullscreen.
-- [x] Show **Copy**, **Rename**, **Open File Location**, and **Delete** at the top right of the screenshot viewer.
-  The same actions are available in each screenshot’s **⋯** menu in the gallery.
+- [x] Show **Copy**, **Rename**, **Delete**, and **Tools** in the screenshot header. **Tools** opens
+  the file location or the linked Full Session. The gallery also offers file actions in each screenshot’s **⋯** menu.
 - [x] Rename the screenshot file inline and keep the image and zoom level in view after renaming.
 - [x] Highlight the current library section in the sidebar while viewing a video or screenshot.
 - [x] Add **Show Import in Clips and Highlights** under **Settings → Preferences → Interface**. It is off by default.
@@ -63,7 +63,7 @@ focused on gameplay screenshots and more control over recording and playback.
   save. The bookmark menu opens the media, and **Back** returns to the same playback position in the session.
 - [x] Add **Tools** to the right of **Delete** in the video player. Open the file location, compress a clip
   or highlight, or create a highlight from an eligible Full Session.
-- [x] Open a linked Full Session from **Tools** in the replay player or directly from the screenshot viewer,
+- [x] Open a linked Full Session from **Tools** in the replay player or screenshot viewer,
   including while the session is still recording. A screenshot opens the session at its exact frame.
   **Back** returns to the replay or screenshot.
 - [x] Add a **Clip Saved** bookmark at the end of each exported segment. **Open Clip** plays that
