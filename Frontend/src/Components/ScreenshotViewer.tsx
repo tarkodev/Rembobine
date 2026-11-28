@@ -76,6 +76,7 @@ export default function ScreenshotViewer({
     onPointerMove,
     endPan,
   } = useScreenshotViewport(imageKey);
+  const hasImage = imageFitted && !imageFailed;
 
   useLayoutEffect(() => {
     setRenaming(false);
@@ -162,9 +163,7 @@ export default function ScreenshotViewer({
       )}
       <div
         ref={stageRef}
-        className={`flex items-center justify-center overflow-hidden ${
-          isFullscreen ? 'fixed inset-0 z-50 bg-base-200' : 'min-h-0 flex-1'
-        }`}
+        className={`flex items-center justify-center overflow-hidden ${isFullscreen ? 'fixed inset-0 z-50' : 'min-h-0 flex-1'} ${hasImage ? 'bg-base-200' : 'bg-base-300'}`}
       >
         <div
           className={`relative shrink-0 overflow-hidden ${isFullscreen ? '' : 'rounded-lg'}`}
@@ -210,7 +209,9 @@ export default function ScreenshotViewer({
           <div
             className={`pointer-events-none absolute inset-x-0 bottom-0 isolate flex flex-wrap items-center px-3 pb-2 select-none transition-opacity duration-200 has-[:focus-visible]:opacity-100 [@media(hover:none)]:opacity-100 ${controlsVisible ? 'opacity-100' : 'opacity-0'}`}
           >
-            <div className="absolute inset-x-0 bottom-0 -z-10 h-24 bg-linear-to-t from-black/80 via-black/35 to-transparent" />
+            {hasImage && (
+              <div className="absolute inset-x-0 bottom-0 -z-10 h-24 bg-linear-to-t from-black/80 via-black/35 to-transparent" />
+            )}
             {navigation && (
               <div className={controlGroupClass}>
                 <button
