@@ -57,23 +57,16 @@ export default function TimelineNavigator({
     const end = origin + width;
     const minWidth = 1 / maxZoom;
     const outward = part === 'start' ? -delta : delta;
-    if (reveal && outward > 0) {
-      // Both ends open equally up to the instant at which the playhead becomes visible.
-      const entry = Math.min(outward, Math.max(origin - playhead, playhead - end, 0));
-      let start = Math.max(0, origin - entry);
-      let stop = Math.min(1, end + entry);
-      const rest = outward - entry;
-      const offset = start + stop - 2 * playhead;
-      // Keep the grabbed end under the pointer. Bias the other end until the midpoint catches up.
-      if (part === 'end') {
-        stop = Math.min(1, stop + rest);
-        start = Math.max(0, start - rest - clamp(offset, (-2 * rest) / 3, 2 * rest));
-      } else {
-        start = Math.max(0, start - rest);
-        stop = Math.min(1, stop + rest - clamp(offset, -2 * rest, (2 * rest) / 3));
+    if (reveal) {
+      const nextWidth = clamp(width + 2 * outward, minWidth, 1);
+      const localStart = clamp(origin + (width - nextWidth) / 2, 0, 1 - nextWidth);
+      if (playhead < origin || playhead > end) revealing.current = null;
+      const reachesPlayhead = playhead >= localStart && playhead <= localStart + nextWidth;
+      if (revealing.current !== null || (outward > 0 && reachesPlayhead)) {
+        revealing.current = playhead;
+        return update(clamp(playhead - nextWidth / 2, 0, 1 - nextWidth), 1 / nextWidth);
       }
-      revealing.current = playhead;
-      return update(start, 1 / (stop - start));
+      return update(localStart, 1 / nextWidth);
     }
     if (outward < 0) revealing.current = null;
     const targetStart = clamp(anchor - minWidth / 2, 0, 1 - minWidth);
