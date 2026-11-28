@@ -18,7 +18,7 @@ interface View extends Point {
 const FITTED_VIEW: View = { scale: 1, x: 0, y: 0 };
 export const MAX_SCREENSHOT_ZOOM = 4;
 
-export function useScreenshotViewport(imageKey: string) {
+export function useScreenshotViewport(imageKey: string, previewRatio?: number) {
   const stageRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
@@ -27,12 +27,11 @@ export function useScreenshotViewport(imageKey: string) {
   const [imageRatio, setImageRatio] = useState<number | null>(null);
   const [view, setView] = useState(FITTED_VIEW);
   const [isPanning, setIsPanning] = useState(false);
-  const fittedWidth =
-    imageRatio === null ? 0 : Math.min(stageSize.width, stageSize.height * imageRatio);
-  const viewportSize =
-    imageRatio === null
-      ? { width: '100%', height: '100%' }
-      : { width: fittedWidth, height: fittedWidth / imageRatio };
+  const frameRatio = imageRatio ?? previewRatio;
+  const fittedWidth = frameRatio ? Math.min(stageSize.width, stageSize.height * frameRatio) : 0;
+  const viewportSize = frameRatio
+    ? { width: fittedWidth, height: fittedWidth / frameRatio }
+    : { width: '100%', height: '100%' };
 
   const updateView = useCallback((update: (previous: View) => View) => {
     const viewport = viewportRef.current;
@@ -154,6 +153,7 @@ export function useScreenshotViewport(imageKey: string) {
     stageRef,
     viewportRef,
     viewportSize,
+    frameFitted: fittedWidth > 0,
     imageFitted: imageRatio !== null && fittedWidth > 0,
     imageRef,
     onImageLoad,

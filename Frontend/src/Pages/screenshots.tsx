@@ -19,7 +19,11 @@ import { useAppState } from '../Context/AppStateContext';
 import { useScroll } from '../Context/ScrollContext';
 import { useLibraryGames } from '../Hooks/useLibraryGames';
 import type { Screenshot } from '../Models/types';
-import { resolveScreenshot, screenshotKey } from '../Utils/ScreenshotUtils';
+import {
+  rememberScreenshotRatio,
+  resolveScreenshot,
+  screenshotKey,
+} from '../Utils/ScreenshotUtils';
 import { getContentFileUrl } from '../Utils/FileUtils';
 
 const SECTION_ID = 'screenshots';
@@ -237,6 +241,7 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
                 <img
                   className="absolute inset-0 h-full w-full select-none object-contain"
                   src={getContentFileUrl(screenshot.filePath)}
+                  onLoad={(event) => rememberScreenshotRatio(screenshot, event.currentTarget)}
                   alt=""
                   draggable={false}
                   loading="lazy"

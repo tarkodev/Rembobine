@@ -16,6 +16,7 @@ import { useModal } from '../Context/ModalContext';
 import { MAX_SCREENSHOT_ZOOM, useScreenshotViewport } from '../Hooks/useScreenshotViewport';
 import type { Screenshot } from '../Models/types';
 import { getContentFileUrl } from '../Utils/FileUtils';
+import { getScreenshotRatio, rememberScreenshotRatio } from '../Utils/ScreenshotUtils';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import Button from './Button';
 import LibraryMediaMetadata from './LibraryMediaMetadata';
@@ -66,6 +67,7 @@ export default function ScreenshotViewer({
     stageRef,
     viewportRef,
     viewportSize,
+    frameFitted,
     imageFitted,
     imageRef,
     onImageLoad,
@@ -75,7 +77,7 @@ export default function ScreenshotViewer({
     onPointerDown,
     onPointerMove,
     endPan,
-  } = useScreenshotViewport(imageKey);
+  } = useScreenshotViewport(imageKey, getScreenshotRatio(screenshot));
   const hasImage = imageFitted && !imageFailed;
 
   useLayoutEffect(() => {
@@ -133,7 +135,9 @@ export default function ScreenshotViewer({
   }, [isModalOpen, isFullscreen, next, onBack, onSelect, previous, toggleFullscreen]);
 
   return (
-    <section className="@container flex h-full min-h-0 flex-col overflow-hidden bg-base-200 p-4">
+    <section
+      className={`@container flex h-full min-h-0 flex-col overflow-hidden p-4 ${frameFitted ? 'bg-base-200' : 'bg-base-300'}`}
+    >
       {!isFullscreen && (
         <header className="mb-2 grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 @min-[56rem]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
           <div className="flex min-w-0 items-center gap-2">
@@ -163,10 +167,10 @@ export default function ScreenshotViewer({
       )}
       <div
         ref={stageRef}
-        className={`flex items-center justify-center overflow-hidden ${isFullscreen ? 'fixed inset-0 z-50' : 'min-h-0 flex-1'} ${hasImage ? 'bg-base-200' : 'bg-base-300'}`}
+        className={`flex items-center justify-center overflow-hidden bg-inherit ${isFullscreen ? 'fixed inset-0 z-50' : 'min-h-0 flex-1'}`}
       >
         <div
-          className={`relative shrink-0 overflow-hidden ${isFullscreen ? '' : 'rounded-lg'}`}
+          className={`relative shrink-0 overflow-hidden ${hasImage ? '' : 'bg-base-300'} ${isFullscreen ? '' : 'rounded-lg'}`}
           style={viewportSize}
           onPointerEnter={showControls}
           onPointerMove={showControls}
@@ -201,7 +205,10 @@ export default function ScreenshotViewer({
                 draggable={false}
                 src={getContentFileUrl(screenshot.filePath)}
                 alt={screenshot.title}
-                onLoad={onImageLoad}
+                onLoad={(event) => {
+                  rememberScreenshotRatio(screenshot, event.currentTarget);
+                  onImageLoad(event);
+                }}
                 onError={() => setImageFailed(true)}
               />
             )}

@@ -3,6 +3,16 @@ import type { Screenshot } from '../Models/types';
 export const screenshotKey = (screenshot: Screenshot) =>
   screenshot.selectionId ?? screenshot.filePath;
 
+// The gallery and viewer share library entries. Keep their intrinsic proportions without retaining old entries.
+const imageRatios = new WeakMap<Screenshot, number>();
+
+export function rememberScreenshotRatio(screenshot: Screenshot, image: HTMLImageElement) {
+  if (image.naturalWidth && image.naturalHeight)
+    imageRatios.set(screenshot, image.naturalWidth / image.naturalHeight);
+}
+
+export const getScreenshotRatio = (screenshot: Screenshot) => imageRatios.get(screenshot);
+
 // The old backend saved the complete native PNG filename in Full Session bookmarks.
 const legacyCaptureName = /^.+ - \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}\.\d{3} - [0-9a-f]{8}\.png$/i;
 
