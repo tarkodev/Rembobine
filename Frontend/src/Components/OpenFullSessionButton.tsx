@@ -134,7 +134,6 @@ export default function OpenFullSessionButton({
       </Button>
     );
   }
-  if (presentation === 'tools' && !canOpenSession) return null;
   return (
     <Button
       variant={presentation === 'tools' ? 'menu' : 'primary'}

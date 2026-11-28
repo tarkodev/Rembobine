@@ -66,6 +66,7 @@ import CopyFileButton from '../Components/CopyFileButton';
 import OpenFullSessionButton from '../Components/OpenFullSessionButton';
 import DeleteMediaButton from '../Components/DeleteMediaButton';
 import MediaToolsButton from '../Components/MediaToolsButton';
+import OpenFileLocationButton from '../Components/OpenFileLocationButton';
 import MediaInfoBar from '../Components/MediaInfoBar';
 import { getContentGameIcon } from '../Utils/GameIconUtils';
 import BookmarkMediaMenu from '../Components/BookmarkMediaMenu';
@@ -3251,6 +3252,7 @@ export default function VideoComponent({ video }: { video: Content }) {
               )}
               {!video.id.startsWith('live-') && (
                 <>
+                  <OpenFileLocationButton filePath={video.filePath} />
                   <DeleteMediaButton media={video} />
                   <MediaToolsButton media={video}>
                     {video.type !== 'Session' && (

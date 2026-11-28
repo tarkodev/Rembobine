@@ -10,6 +10,7 @@ import Button from './Button';
 import CopyFileButton from './CopyFileButton';
 import DeleteMediaButton from './DeleteMediaButton';
 import MediaToolsButton from './MediaToolsButton';
+import OpenFileLocationButton from './OpenFileLocationButton';
 import OpenFullSessionButton from './OpenFullSessionButton';
 import InlineRenameInput from './InlineRenameInput';
 
@@ -46,6 +47,7 @@ export function ScreenshotViewerActions({
         <PenLine size={20} />
         Rename
       </Button>
+      <OpenFileLocationButton filePath={screenshot.filePath} />
       <DeleteMediaButton media={screenshot} />
       <MediaToolsButton media={screenshot} key={screenshot.selectionId ?? screenshot.filePath}>
         <OpenFullSessionButton

@@ -1,7 +1,7 @@
 import { useId, useRef, type ReactNode } from 'react';
-import { ChevronDown, FolderOpen, Toolbox } from 'lucide-react';
+import { ChevronDown, Toolbox } from 'lucide-react';
+import { useSettings } from '../Context/SettingsContext';
 import type { Content, Screenshot } from '../Models/types';
-import { openFileLocation } from '../Utils/FileUtils';
 import Button from './Button';
 import VideoProcessingAction from './VideoProcessingAction';
 
@@ -15,12 +15,14 @@ export default function MediaToolsButton({
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const isVideo = 'type' in media;
+  const { enableAi } = useSettings();
   return (
     <>
       <Button
         ref={trigger}
         type="button"
         popoverTarget={id}
+        disabled={isVideo && media.type === 'Session' && !enableAi}
         data-player-button
         size="sm"
         className="h-10 hover:text-accent"
@@ -31,6 +33,7 @@ export default function MediaToolsButton({
         id={id}
         popover="auto"
         role="group"
+        tabIndex={-1}
         aria-label={isVideo ? 'Video tools' : 'Screenshot tools'}
         data-player-button
         className="fixed inset-auto m-0 w-52 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-base-400 bg-base-300 p-1 text-sm shadow-lg"
@@ -45,10 +48,11 @@ export default function MediaToolsButton({
           menu.style.maxHeight = `${Math.max(0, (isVideo ? rect.top : window.innerHeight - rect.bottom) - 12)}px`;
         }}
         onToggle={(event) => {
-          if (event.currentTarget.matches(':popover-open'))
-            event.currentTarget
-              .querySelector<HTMLButtonElement>('button:enabled')
-              ?.focus({ preventScroll: true });
+          const menu = event.currentTarget;
+          if (menu.matches(':popover-open'))
+            (menu.querySelector<HTMLButtonElement>('button:enabled') ?? menu).focus({
+              preventScroll: true,
+            });
         }}
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return;
@@ -72,9 +76,6 @@ export default function MediaToolsButton({
       >
         {children}
         {isVideo && <VideoProcessingAction video={media} />}
-        <Button variant="menu" onClick={() => openFileLocation(media.filePath)}>
-          <FolderOpen size={20} /> Open File Location
-        </Button>
       </div>
     </>
   );

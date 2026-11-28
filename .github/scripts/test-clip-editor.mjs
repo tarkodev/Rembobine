@@ -459,9 +459,10 @@ try {
       (await screenshotTools.boundingBox()).y +
         (await screenshotTools.boundingBox()).height,
   );
-  await screenshotMenu
-    .getByRole("button", { name: "Open File Location" })
-    .click();
+  assert.deepEqual(await screenshotMenu.getByRole("button").allTextContents(), [
+    "Open Full Session",
+  ]);
+  await header.getByRole("button", { name: "Open File Location" }).click();
   assert.ok(
     await page.evaluate(() =>
       window.testMessages.some(
@@ -785,7 +786,8 @@ try {
       await button("Tools").click();
       assert.ok(await toolAction("Open Full Session").isEnabled());
       assert.equal(await toolAction("Compress").count(), 0);
-      await toolAction("Open File Location").click();
+      assert.equal(await toolAction("Open File Location").count(), 0);
+      await button("Open File Location").click();
       assert.ok(
         await page.evaluate(() =>
           window.testMessages.some(
