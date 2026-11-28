@@ -61,7 +61,7 @@ import { useNativeElementAudio } from '../Hooks/useNativeElementAudio';
 import { motion } from 'framer-motion';
 import Button from '../Components/Button';
 import CopyFileButton from '../Components/CopyFileButton';
-import OpenFullSessionButton from '../Components/OpenFullSessionButton';
+import SourceMediaActions from '../Components/SourceMediaActions';
 import MediaViewerActions from '../Components/MediaViewerActions';
 import InlineRenameInput from '../Components/InlineRenameInput';
 import MediaInfoBar from '../Components/MediaInfoBar';
@@ -2473,8 +2473,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                 copyButton={copyButtons}
               >
                 {video.type !== 'Session' && (
-                  <OpenFullSessionButton
-                    presentation="tools"
+                  <SourceMediaActions
                     bookmarkType={
                       video.type === 'Buffer' ? BookmarkType.ReplaySaved : BookmarkType.ClipSaved
                     }
@@ -3261,16 +3260,6 @@ export default function VideoComponent({ video }: { video: Content }) {
                     <span>Add Segment</span>
                   </Button>
                 </>
-              )}
-              {video.type !== 'Session' && video.type !== 'Buffer' && (
-                <OpenFullSessionButton
-                  presentation="adjust"
-                  bookmarkType={BookmarkType.ClipSaved}
-                  mediaId={video.id}
-                  videoRef={videoRef}
-                  clipTime={currentTime}
-                  duration={duration}
-                />
               )}
             </div>
 

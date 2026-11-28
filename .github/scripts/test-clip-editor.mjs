@@ -294,7 +294,13 @@ try {
   assert.equal(await button("View created clip").count(), 0);
   await seek(4.5);
   await button("Open Clip").click();
+  assert.equal(await button("Adjust cut").count(), 0);
   await button("Tools").click();
+  assert.deepEqual(
+    (await toolsMenu.getByRole("button").allTextContents()).slice(0, 2),
+    ["Open Full Session", "Adjust cut"],
+  );
+  assert.ok(await toolAction("Adjust cut").isEnabled());
   assert.ok(await toolAction("Compress").isEnabled());
   const menuBounds = await toolsMenu.boundingBox();
   const toolsBounds = await button("Tools").boundingBox();
@@ -1030,6 +1036,14 @@ try {
   await button("Replay Saved at 00:00:04").click();
   await expectPausedAt(3);
   await page.keyboard.press("Escape");
+  await seek(4);
+  assert.equal(await button("Adjust cut").count(), 0);
+  await button("Tools").click();
+  await toolAction("Adjust cut").click();
+  await isPlayingFile("X:/source.mp4");
+  await expectPausedAt(1);
+  await page.keyboard.press("Escape");
+  await isPlayingFile("X:/highlight.mp4");
   await seek(1.25);
   await button("Tools").click();
   await toolAction("Open Full Session").click();

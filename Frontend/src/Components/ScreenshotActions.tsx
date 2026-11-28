@@ -7,7 +7,7 @@ import { getContentFileUrl, openFileLocation } from '../Utils/FileUtils';
 import { getScreenshotMediaId } from '../Utils/ScreenshotUtils';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import Button from './Button';
-import OpenFullSessionButton from './OpenFullSessionButton';
+import SourceMediaActions from './SourceMediaActions';
 import MediaViewerActions from './MediaViewerActions';
 import InlineRenameInput from './InlineRenameInput';
 
@@ -44,8 +44,7 @@ export function ScreenshotViewerActions({
         onRename={onRename}
         key={screenshot.selectionId ?? screenshot.filePath}
       >
-        <OpenFullSessionButton
-          presentation="tools"
+        <SourceMediaActions
           bookmarkType={BookmarkType.ScreenshotSaved}
           mediaId={getScreenshotMediaId(screenshot)}
           previewUrl={getContentFileUrl(screenshot.filePath)}

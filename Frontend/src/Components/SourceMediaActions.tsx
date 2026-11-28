@@ -13,25 +13,23 @@ import {
 } from '../Utils/BookmarkUtils';
 import Button from './Button';
 
-interface OpenFullSessionButtonProps {
+interface SourceMediaActionsProps {
   bookmarkType: BookmarkType.ReplaySaved | BookmarkType.ScreenshotSaved | BookmarkType.ClipSaved;
   mediaId?: string;
   previewUrl?: string;
   videoRef?: RefObject<HTMLVideoElement | null>;
   clipTime?: number;
   duration?: number;
-  presentation?: 'button' | 'tools' | 'adjust';
 }
 
-export default function OpenFullSessionButton({
+export default function SourceMediaActions({
   bookmarkType,
   mediaId,
   previewUrl,
   videoRef,
   clipTime,
   duration = Infinity,
-  presentation = 'button',
-}: OpenFullSessionButtonProps) {
+}: SourceMediaActionsProps) {
   const { content, recording } = useAppState();
   const settings = useSettings();
   const { opening, openSnapshot } = useRecordingSnapshot();
@@ -115,36 +113,32 @@ export default function OpenFullSessionButton({
 
   const canOpenSession = !!excerptAt(clipTime, true);
   const canAdjust = isClip && !!excerptAt(clipTime, false);
-  const multipleExcerpts = isClip && links.some((link) => (link.offset ?? 0) > 0);
-  if (presentation === 'adjust') {
-    return (
-      <Button
-        size="sm"
-        className="h-10 hover:text-accent"
-        title={
-          canAdjust
-            ? 'Adjust this excerpt in its source and save a new clip'
-            : 'The source for this excerpt is unavailable'
-        }
-        disabled={!canAdjust || opening}
-        onClick={() => openSource(true)}
-      >
-        <Scissors className="w-5 h-5" />
-        {multipleExcerpts ? 'Adjust this excerpt' : 'Adjust cut'}
-      </Button>
-    );
-  }
   return (
-    <Button
-      variant={presentation === 'tools' ? 'menu' : 'primary'}
-      size={presentation === 'tools' ? 'md' : 'sm'}
-      className={presentation === 'button' ? 'h-10 hover:text-accent' : undefined}
-      title={canOpenSession ? undefined : 'No linked Full Session'}
-      disabled={!canOpenSession || opening}
-      onClick={() => openSource(false)}
-    >
-      <Film size={20} />
-      {opening ? 'Opening…' : 'Open Full Session'}
-    </Button>
+    <>
+      <Button
+        variant="menu"
+        title={canOpenSession ? undefined : 'No linked Full Session'}
+        disabled={!canOpenSession || opening}
+        onClick={() => openSource(false)}
+      >
+        <Film size={20} />
+        {opening ? 'Opening…' : 'Open Full Session'}
+      </Button>
+      {isClip && (
+        <Button
+          variant="menu"
+          title={
+            canAdjust
+              ? 'Adjust this excerpt in its source and save a new clip'
+              : 'The source for this excerpt is unavailable'
+          }
+          disabled={!canAdjust || opening}
+          onClick={() => openSource(true)}
+        >
+          <Scissors size={20} />
+          Adjust cut
+        </Button>
+      )}
+    </>
   );
 }
