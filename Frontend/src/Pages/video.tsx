@@ -3109,6 +3109,7 @@ export default function VideoComponent({ video }: { video: Content }) {
             start={containerWidth ? timelineScroll / (containerWidth * zoom) : 0}
             zoom={zoom}
             maxZoom={maxTimelineZoom}
+            playhead={duration > 0 ? currentTime / duration : 0}
             onChange={changeTimelineWindow}
           />
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-1 shrink-0">

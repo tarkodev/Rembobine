@@ -8,11 +8,13 @@ export default function TimelineNavigator({
   start,
   zoom,
   maxZoom,
+  playhead,
   onChange,
 }: {
   start: number;
   zoom: number;
   maxZoom: number;
+  playhead: number;
   onChange: (start: number, zoom: number) => void;
 }) {
   const track = useRef<HTMLDivElement>(null);
@@ -23,22 +25,20 @@ export default function TimelineNavigator({
     start: number;
     zoom: number;
     part: Part;
+    anchor: number;
   } | null>(null);
   const left = Math.max(0, Math.min(start, 1 - 1 / zoom));
   const right = left + 1 / zoom;
 
-  function move(part: Part, origin: number, scale: number, delta: number) {
+  function move(part: Part, origin: number, scale: number, delta: number, anchor: number) {
     const width = 1 / scale;
     const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
     if (part === 'pan') {
       onChange(clamp(origin + delta, 0, 1 - width), scale);
-    } else if (part === 'start') {
-      const end = origin + width;
-      const next = clamp(origin + delta, 0, end - 1 / maxZoom);
-      onChange(next, 1 / (end - next));
     } else {
-      const end = clamp(origin + width + delta, origin + 1 / maxZoom, 1);
-      onChange(origin, 1 / (end - origin));
+      const widthDelta = part === 'start' ? -2 * delta : 2 * delta;
+      const nextWidth = clamp(width + widthDelta, 1 / maxZoom, 1);
+      onChange(clamp(anchor - nextWidth / 2, 0, 1 - nextWidth), 1 / nextWidth);
     }
   }
 
@@ -46,7 +46,15 @@ export default function TimelineNavigator({
     const pixels = (track.current?.clientWidth ?? 0) - reserved;
     if (e.button !== 0 || drag.current || pixels <= 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { id: e.pointerId, x: e.clientX, pixels, start: left, zoom, part };
+    drag.current = {
+      id: e.pointerId,
+      x: e.clientX,
+      pixels,
+      start: left,
+      zoom,
+      part,
+      anchor: playhead,
+    };
   }
 
   return (
@@ -56,7 +64,7 @@ export default function TimelineNavigator({
     >
       <div className="absolute inset-x-0 top-1/2 h-[11px] -translate-y-1/2 bg-base-300" />
       <div
-        className="absolute inset-y-0 flex items-center before:pointer-events-none before:absolute before:inset-x-[10px] before:top-1/2 before:h-[11px] before:-translate-y-1/2 before:bg-info"
+        className="absolute inset-y-0 flex items-center before:pointer-events-none before:absolute before:inset-x-[10px] before:top-1/2 before:h-[11px] before:-translate-y-1/2 before:bg-base-200"
         style={{
           left: `calc(${left * 100}% - ${left * reserved}px)`,
           right: `calc(${(1 - right) * 100}% - ${(1 - right) * reserved}px)`,
@@ -86,13 +94,13 @@ export default function TimelineNavigator({
               onPointerMove={(e) => {
                 const d = drag.current;
                 if (d?.id === e.pointerId && d.part === part)
-                  move(part, d.start, d.zoom, (e.clientX - d.x) / d.pixels);
+                  move(part, d.start, d.zoom, (e.clientX - d.x) / d.pixels, d.anchor);
               }}
               onKeyDown={(e) => {
                 if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
                 e.preventDefault();
                 e.stopPropagation();
-                move(part, left, zoom, (e.key === 'ArrowLeft' ? -1 : 1) / (zoom * 10));
+                move(part, left, zoom, (e.key === 'ArrowLeft' ? -1 : 1) / (zoom * 10), playhead);
               }}
             >
               {part !== 'pan' && (
