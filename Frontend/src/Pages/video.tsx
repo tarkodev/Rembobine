@@ -1,5 +1,6 @@
 import TimelineNavigator from '../Components/TimelineNavigator';
 import React, { useRef, useState, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
+import { flushSync } from 'react-dom';
 import { Content, BookmarkType, Segment, Bookmark } from '../Models/types';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import { useSettings, useSettingsUpdater } from '../Context/SettingsContext';
@@ -1112,9 +1113,12 @@ export default function VideoComponent({ video }: { video: Content }) {
     if (nextZoom === zoom) {
       pendingScrollRef.current = null;
       container.scrollLeft = offset;
-    } else {
-      pendingScrollRef.current = offset;
+      // Paint the pinned bookmarks at the same offset as the moving ruler.
+      // Waiting for the scroll event exposes their old positions for a frame.
+      flushSync(() => setTimelineScroll(container.scrollLeft));
+      return;
     }
+    pendingScrollRef.current = offset;
     setZoom(nextZoom);
   };
 
@@ -2809,7 +2813,10 @@ export default function VideoComponent({ video }: { video: Content }) {
           <div
             className="relative mt-auto w-full pt-1 overflow-x-auto [scrollbar-width:none] overflow-y-hidden select-none shrink-0 timeline-wrapper"
             ref={scrollContainerRef}
-            onScroll={(e) => setTimelineScroll(e.currentTarget.scrollLeft)}
+            onScroll={(e) => {
+              const left = e.currentTarget.scrollLeft;
+              if (left !== timelineScroll) flushSync(() => setTimelineScroll(left));
+            }}
             onMouseMove={(e) => {
               handleSegmentDrag(e);
               handleSegmentResize(e);

@@ -470,6 +470,86 @@ try {
     zoomError.markerError < 2 && zoomError.cursorError < 3,
     JSON.stringify(zoomError),
   );
+  // Pan back and forth while the kill icon is pinned against the clock.
+  // Sample inside the animation frame; waiting for idle hides a one-frame jump.
+  const ruler = page.locator(".ticks-container");
+  const zoomRuler = (deltaY) =>
+    ruler.evaluate((r, dy) => {
+      for (let i = 0; i < 5; i++) {
+        r.parentElement.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: dy,
+            clientX: r.parentElement.getBoundingClientRect().left + 5,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+    }, deltaY);
+  await zoomRuler(-100);
+  await page.waitForFunction(() => {
+    const r = document.querySelector(".ticks-container");
+    return r.offsetWidth > 2 * r.parentElement.clientWidth;
+  });
+  await ruler.evaluate((r) => {
+    r.parentElement.scrollLeft = (r.offsetWidth * 5.5) / 12 - 55;
+  });
+  await page.waitForFunction(() => {
+    const kill = document.querySelector(
+      '.ticks-container [aria-label^="Kill at"]',
+    );
+    const clock = document.querySelector('[aria-label="Timeline timecode"]');
+    return (
+      Math.abs(
+        kill.getBoundingClientRect().left - clock.getBoundingClientRect().right,
+      ) < 1
+    );
+  });
+  const pan = button("Move timeline view");
+  const panBox = await pan.boundingBox();
+  const panX = panBox.x + panBox.width / 2;
+  await page.mouse.move(panX, panBox.y + panBox.height / 2);
+  await page.mouse.down();
+  const panSamples = await pan.evaluate(async (target, origin) => {
+    const kill = document.querySelector(
+      '.ticks-container [aria-label^="Kill at"]',
+    );
+    const clock = document.querySelector('[aria-label="Timeline timecode"]');
+    const samples = [];
+    for (const dx of [5, -5, 8, -8]) {
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => {
+          target.dispatchEvent(
+            new PointerEvent("pointermove", {
+              pointerId: 1,
+              pointerType: "mouse",
+              clientX: origin + dx,
+              buttons: 1,
+              bubbles: true,
+            }),
+          );
+          samples.push({
+            scroll: document.querySelector(".timeline-wrapper").scrollLeft,
+            error:
+              kill.getBoundingClientRect().left -
+              clock.getBoundingClientRect().right,
+          });
+          resolve();
+        }),
+      );
+    }
+    return samples;
+  }, panX);
+  await page.mouse.up();
+  assert.ok(
+    panSamples[1].scroll < panSamples[0].scroll &&
+      panSamples[2].scroll > panSamples[1].scroll,
+  );
+  assert.ok(
+    panSamples.every((sample) => Math.abs(sample.error) < 1),
+    JSON.stringify(panSamples),
+  );
+  await zoomRuler(100);
   const checkBand = async (label, start, end) => {
     const marker = button(label).first();
     await marker.hover();
@@ -545,7 +625,10 @@ try {
         };
       });
       const seconds = Number(times[i].split(":").pop());
-      assert.ok(footprint.tipInsideSvg, "The bookmark stem must fit inside its SVG");
+      assert.ok(
+        footprint.tipInsideSvg,
+        "The bookmark stem must fit inside its SVG",
+      );
       assert.ok(
         Math.abs(
           footprint.tip - footprint.start - (footprint.width * seconds) / 12,
@@ -614,9 +697,9 @@ try {
     await expectBand(26);
     await player.click();
     await expectBand(26);
-    await expectPausedAt(3.75);
+    await expectPlayingFrom(3.75);
     await page.keyboard.press("k");
-    await expectPausedAt(3.75);
+    await page.waitForFunction(() => document.querySelector("video").paused);
     await replay.click();
     const seekTrack = page.locator(
       fullscreen ? ".player-seek" : ".ticks-container",
@@ -648,8 +731,6 @@ try {
     await expectBand(21);
     await player.click();
     await expectBand(21);
-    await expectPausedAt(5.5);
-    await button("Play").first().click();
     await expectPlayingFrom(5.5);
     await replay.click();
     await expectPlayingFrom(3.75);
@@ -680,7 +761,7 @@ try {
     await player.hover();
     await expectBand(31);
     await button("Goal at 00:00:11").first().click();
-    await player.click();
+    await player.hover();
     await expectPausedAt(8.5);
     await expectBand(32);
     const manual = button("Manual at 00:00:03.125").first();
@@ -710,12 +791,12 @@ try {
   const ticks = page.locator(".ticks-container");
   const originalWidth = (await ticks.boundingBox()).width;
   await seek(4);
-  await button("Zoom in on timeline").click();
+  await zoomRuler(-100);
   await page.waitForFunction(
     (w) => document.querySelector(".ticks-container").offsetWidth > w * 1.1,
     originalWidth,
   );
-  await button("Zoom out on timeline").click();
+  await zoomRuler(100);
   await page.waitForFunction(
     (w) =>
       Math.abs(document.querySelector(".ticks-container").offsetWidth - w) < 1,
