@@ -33,19 +33,19 @@ export default function TimelineNavigator({
   function move(part: Part, origin: number, scale: number, delta: number, anchor: number) {
     const width = 1 / scale;
     const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-    let nextStart = origin;
+    let nextStart: number;
     let nextWidth = width;
     if (part === 'pan') {
       nextStart = clamp(origin + delta, 0, 1 - width);
     } else {
       nextWidth = clamp(width + (part === 'start' ? -delta : delta), 1 / maxZoom, 1);
       const addedWidth = nextWidth - width;
-      if (addedWidth > 0) {
-        // Expand toward the playhead without dropping any of the previously visible time.
-        nextStart = clamp(anchor - nextWidth / 2, origin - addedWidth, origin);
-      } else if (part === 'start') {
-        nextStart = origin - addedWidth;
-      }
+      // Move toward the playhead as the range changes, without jumping at drag start.
+      nextStart = clamp(
+        anchor - nextWidth / 2,
+        Math.min(origin, origin - addedWidth),
+        Math.max(origin, origin - addedWidth),
+      );
       nextStart = clamp(nextStart, 0, 1 - nextWidth);
     }
     const nextZoom = nextWidth === width ? scale : 1 / nextWidth;
@@ -75,7 +75,7 @@ export default function TimelineNavigator({
     >
       <div className="absolute inset-x-0 top-1/2 h-[11px] -translate-y-1/2 bg-base-300" />
       <div
-        className="absolute inset-y-0 flex items-center before:pointer-events-none before:absolute before:inset-x-[10px] before:top-1/2 before:h-[11px] before:-translate-y-1/2 before:bg-[#497fa6]"
+        className="absolute inset-y-0 flex items-center before:pointer-events-none before:absolute before:inset-x-[10px] before:top-1/2 before:h-[11px] before:-translate-y-1/2 before:bg-[#075687]"
         style={{
           left: `calc(${left * 100}% - ${left * reserved}px)`,
           right: `calc(${(1 - right) * 100}% - ${(1 - right) * reserved}px)`,
