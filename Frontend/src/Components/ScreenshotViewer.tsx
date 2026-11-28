@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Maximize, Minimize, SkipBack, SkipForward, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  ArrowLeft,
+  Maximize,
+  Minimize,
+  SkipBack,
+  SkipForward,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { useAppState } from '../Context/AppStateContext';
 import { useSettings } from '../Context/SettingsContext';
 import { getContentGameIcon } from '../Utils/GameIconUtils';
@@ -11,7 +19,8 @@ import { getContentFileUrl } from '../Utils/FileUtils';
 import { getScreenshotMediaId } from '../Utils/ScreenshotUtils';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import OpenFullSessionButton from './OpenFullSessionButton';
-import MediaInfoBar from './MediaInfoBar';
+import Button from './Button';
+import LibraryMediaMetadata from './LibraryMediaMetadata';
 import { ScreenshotViewerActions } from './ScreenshotActions';
 
 interface ScreenshotViewerProps {
@@ -114,18 +123,24 @@ export default function ScreenshotViewer({
 
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden bg-base-200 p-4">
-      <h1 className="sr-only">{screenshot.title}</h1>
       {!isFullscreen && (
         <header className="mb-2 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
-          <MediaInfoBar
-            className="min-w-0 flex-1 basis-80"
-            createdAt={screenshot.createdAt}
-            fileSize={screenshot.fileSize ?? '—'}
-            filePath={screenshot.filePath}
-            game={screenshot.game ?? undefined}
-            gameIcon={gameIcon}
-            onBack={onBack}
-          />
+          <div className="flex min-w-0 flex-1 basis-80 items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={onBack} aria-label="Back">
+              <ArrowLeft size={18} />
+            </Button>
+            <h1 className="min-w-0 truncate font-semibold" title={screenshot.title}>
+              {screenshot.title}
+            </h1>
+            <div className="shrink-0 whitespace-nowrap text-xs text-gray-300">
+              <LibraryMediaMetadata
+                game={screenshot.game}
+                gameIcon={gameIcon}
+                fileSize={screenshot.fileSize}
+                createdAt={screenshot.createdAt}
+              />
+            </div>
+          </div>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <ScreenshotViewerActions key={imageKey} screenshot={screenshot} />
           </div>
