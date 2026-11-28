@@ -33,13 +33,24 @@ export default function TimelineNavigator({
   function move(part: Part, origin: number, scale: number, delta: number, anchor: number) {
     const width = 1 / scale;
     const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+    let nextStart = origin;
+    let nextWidth = width;
     if (part === 'pan') {
-      onChange(clamp(origin + delta, 0, 1 - width), scale);
+      nextStart = clamp(origin + delta, 0, 1 - width);
     } else {
-      const widthDelta = part === 'start' ? -2 * delta : 2 * delta;
-      const nextWidth = clamp(width + widthDelta, 1 / maxZoom, 1);
-      onChange(clamp(anchor - nextWidth / 2, 0, 1 - nextWidth), 1 / nextWidth);
+      nextWidth = clamp(width + (part === 'start' ? -delta : delta), 1 / maxZoom, 1);
+      const addedWidth = nextWidth - width;
+      if (addedWidth > 0) {
+        // Expand toward the playhead without dropping any of the previously visible time.
+        nextStart = clamp(anchor - nextWidth / 2, origin - addedWidth, origin);
+      } else if (part === 'start') {
+        nextStart = origin - addedWidth;
+      }
+      nextStart = clamp(nextStart, 0, 1 - nextWidth);
     }
+    const nextZoom = nextWidth === width ? scale : 1 / nextWidth;
+    onChange(nextStart, nextZoom);
+    return { start: nextStart, zoom: nextZoom };
   }
 
   function begin(e: PointerEvent<HTMLButtonElement>, part: Part) {
@@ -93,8 +104,9 @@ export default function TimelineNavigator({
               }}
               onPointerMove={(e) => {
                 const d = drag.current;
-                if (d?.id === e.pointerId && d.part === part)
-                  move(part, d.start, d.zoom, (e.clientX - d.x) / d.pixels, d.anchor);
+                if (d?.id !== e.pointerId || d.part !== part || e.clientX === d.x) return;
+                const next = move(part, d.start, d.zoom, (e.clientX - d.x) / d.pixels, d.anchor);
+                Object.assign(d, next, { x: e.clientX });
               }}
               onKeyDown={(e) => {
                 if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
