@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useAppState } from '../Context/AppStateContext';
 import { BookmarkType, type Bookmark, type Screenshot } from '../Models/types';
+import { getFileName } from '../Utils/FileUtils';
 import { getScreenshotMediaId } from '../Utils/ScreenshotUtils';
 
 export function useScreenshotTooltip() {
@@ -15,12 +16,12 @@ export function useScreenshotTooltip() {
       }
     }
     for (const video of content) {
-      const name = video.filePath.split(/[\\/]/).pop();
+      const name = getFileName(video.filePath);
       if (!name) continue;
       videos.set(video.id, name);
       if (video.type === 'Session') indexBookmarks(video.bookmarks ?? [], name);
     }
-    const liveName = recording?.filePath?.split(/[\\/]/).pop();
+    const liveName = recording?.filePath && getFileName(recording.filePath);
     if (liveName) indexBookmarks(recording?.bookmarks ?? [], liveName);
     return (screenshot: Screenshot) =>
       videos.get(screenshot.sourceVideoId ?? '') ??

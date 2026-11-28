@@ -2444,6 +2444,7 @@ export default function VideoComponent({ video }: { video: Content }) {
       <div className="flex w-full h-full overflow-hidden bg-base-200" ref={containerRef}>
         <div className="flex flex-col flex-1 w-full h-full p-4 pb-3 overflow-hidden lg:w-3/4">
           <MediaInfoBar
+            title={video.title || video.game || 'Untitled'}
             createdAt={video.createdAt}
             recordedEnd={video.type === 'Clip' && !!video.exportedAt}
             fileSize={video.fileSize}
@@ -2451,7 +2452,14 @@ export default function VideoComponent({ video }: { video: Content }) {
             game={video.game}
             gameIcon={gameIcon}
             onBack={goBack}
-          />
+          >
+            {!video.id.startsWith('live-') && (
+              <>
+                <OpenFileLocationButton filePath={video.filePath} />
+                <DeleteMediaButton media={video} />
+              </>
+            )}
+          </MediaInfoBar>
           <div className="flex justify-center w-full mb-px aspect-video shrink min-h-0">
             <div
               className={`${isFullscreen ? 'fixed inset-0 z-50 w-screen h-screen overflow-hidden bg-black' : 'relative h-full max-w-full aspect-video overflow-hidden rounded-lg'}`}
@@ -3262,8 +3270,6 @@ export default function VideoComponent({ video }: { video: Content }) {
               )}
               {!video.id.startsWith('live-') && (
                 <>
-                  <OpenFileLocationButton filePath={video.filePath} />
-                  <DeleteMediaButton media={video} />
                   <MediaToolsButton media={video}>
                     {video.type !== 'Session' && (
                       <OpenFullSessionButton

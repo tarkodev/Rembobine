@@ -3,7 +3,7 @@ import { useSettings } from '../Context/SettingsContext';
 import { useAppState, usePatchContent } from '../Context/AppStateContext';
 import { BookmarkType, Content } from '../Models/types';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
-import { openFileLocation, contentTypeToFolderName } from '../Utils/FileUtils';
+import { getFileName, openFileLocation, contentTypeToFolderName } from '../Utils/FileUtils';
 import { useModal } from '../Context/ModalContext';
 import UploadModal from './UploadModal';
 import {
@@ -643,7 +643,7 @@ export default function ContentCard({
               onClose={() => setIsRenaming(false)}
             />
           ) : (
-            <h2 className="card-title !block truncate">
+            <h2 className="card-title !block truncate" title={getFileName(content!.filePath)}>
               {content!.title || content!.game || 'Untitled'}
             </h2>
           )}

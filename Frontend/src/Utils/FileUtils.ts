@@ -1,6 +1,8 @@
 import { sendMessageToBackend } from './MessageUtils';
 import { ContentType } from '../Models/types';
 
+export const getFileName = (path: string) => path.split(/[\\/]/).pop();
+
 export const getContentFileUrl = (filePath: string) =>
   'http://localhost:2222/api/content?input=' + encodeURIComponent(filePath);
 

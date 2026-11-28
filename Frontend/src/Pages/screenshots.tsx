@@ -252,7 +252,6 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
                 <button
                   type="button"
                   className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
-                  title={screenshotTooltip(screenshot)}
                   aria-label={`View screenshot ${screenshot.title}`}
                   aria-pressed={selectedKeys.has(screenshotKey(screenshot))}
                 />
