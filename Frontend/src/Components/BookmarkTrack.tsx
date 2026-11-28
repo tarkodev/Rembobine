@@ -179,7 +179,13 @@ export default memo(function BookmarkTrack({
     <div
       ref={track}
       className={`z-20 pointer-events-none ${fullscreen ? 'absolute inset-x-[6px] bottom-[calc(50%+2px)]' : 'relative w-full'}`}
-      style={{ height: (fullscreen ? 31 : markers.length ? 52 : 42) + (rows - 1) * MARKER_PITCH }}
+      style={{
+        height: (fullscreen ? 31 : markers.length ? 52 : 42) + (rows - 1) * MARKER_PITCH,
+        // Keep diagonal stems clear of the transparent clock on the lowest row.
+        clipPath: timecodeWidth
+          ? `polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 calc(100% - 12px), ${timecodeLeft + timecodeWidth}px calc(100% - 12px), ${timecodeLeft + timecodeWidth}px calc(100% - 34px), 0 calc(100% - 34px))`
+          : undefined,
+      }}
     >
       {activeMarker?.range && activeMarker.range.end > activeMarker.range.start && (
         <span
