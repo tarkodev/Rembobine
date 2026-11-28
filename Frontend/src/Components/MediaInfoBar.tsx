@@ -8,6 +8,7 @@ interface MediaInfoBarProps {
   className?: string;
   createdAt: string;
   title: string;
+  titleEditor?: ReactNode;
   children?: ReactNode;
   recordedEnd?: boolean;
   fileSize: string;
@@ -21,6 +22,7 @@ export default function MediaInfoBar({
   className = 'mb-2 shrink-0',
   createdAt,
   title,
+  titleEditor,
   children,
   recordedEnd,
   fileSize,
@@ -30,23 +32,26 @@ export default function MediaInfoBar({
   onBack,
 }: MediaInfoBarProps) {
   return (
-    <div
-      className={`flex flex-wrap items-center gap-2 px-2 py-1 text-xs leading-tight text-gray-300 border rounded-lg bg-base-300 border-base-400 ${className}`}
+    <header
+      className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 @min-[56rem]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] ${className}`}
     >
-      <Button
-        variant="ghost"
-        size="xs"
-        className="h-6 min-h-0 px-1"
-        onClick={onBack}
-        aria-label="Back"
+      <div className="flex min-w-0 items-center gap-2">
+        <Button variant="ghost" size="sm" onClick={onBack} aria-label="Back">
+          <ArrowLeft className="w-4 h-4" />
+        </Button>
+        {titleEditor ?? (
+          <h1 className="card-title min-w-0 truncate" title={getFileName(filePath)}>
+            {title}
+          </h1>
+        )}
+      </div>
+      <div className="col-span-2 row-start-2 flex flex-wrap justify-center gap-2 @min-[56rem]:col-span-1 @min-[56rem]:col-start-2 @min-[56rem]:row-start-1">
+        {children}
+      </div>
+      <div
+        className="col-start-2 row-start-1 justify-self-end text-xs text-gray-300 @min-[56rem]:col-start-3"
+        aria-label={recordedEnd ? 'Selection ended' : 'Created'}
       >
-        <ArrowLeft className="w-4 h-4" />
-      </Button>
-      <h1 className="card-title min-w-0 truncate" title={getFileName(filePath)}>
-        {title}
-      </h1>
-      <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">{children}</div>
-      <div className="ml-auto" aria-label={recordedEnd ? 'Selection ended' : 'Created'}>
         <LibraryMediaMetadata
           game={game ?? null}
           gameIcon={gameIcon}
@@ -54,6 +59,6 @@ export default function MediaInfoBar({
           createdAt={createdAt}
         />
       </div>
-    </div>
+    </header>
   );
 }

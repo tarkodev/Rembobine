@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom';
 import { Content, BookmarkType, Segment, Bookmark } from '../Models/types';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import { useSettings, useSettingsUpdater } from '../Context/SettingsContext';
-import { useAppState } from '../Context/AppStateContext';
+import { useAppState, usePatchContent } from '../Context/AppStateContext';
 import { contentTypeToFolderName, getContentFileUrl } from '../Utils/FileUtils';
 import { getScreenshotMediaId, screenshotKey } from '../Utils/ScreenshotUtils';
 import {
@@ -64,9 +64,8 @@ import { motion } from 'framer-motion';
 import Button from '../Components/Button';
 import CopyFileButton from '../Components/CopyFileButton';
 import OpenFullSessionButton from '../Components/OpenFullSessionButton';
-import DeleteMediaButton from '../Components/DeleteMediaButton';
-import MediaToolsButton from '../Components/MediaToolsButton';
-import OpenFileLocationButton from '../Components/OpenFileLocationButton';
+import MediaViewerActions from '../Components/MediaViewerActions';
+import InlineRenameInput from '../Components/InlineRenameInput';
 import MediaInfoBar from '../Components/MediaInfoBar';
 import { getContentGameIcon } from '../Utils/GameIconUtils';
 import BookmarkMediaMenu from '../Components/BookmarkMediaMenu';
@@ -184,6 +183,8 @@ export default function VideoComponent({ video }: { video: Content }) {
   // Context hooks
   const settings = useSettings();
   const appState = useAppState();
+  const patchContent = usePatchContent();
+  const [renaming, setRenaming] = useState(false);
   const gameIcon = useMemo(
     () => getContentGameIcon(video, appState.gameList, settings.games, settings.loadGameArtwork),
     [video.game, video.igdbId, appState.gameList, settings.games, settings.loadGameArtwork],
@@ -1998,7 +1999,7 @@ export default function VideoComponent({ video }: { video: Content }) {
       {copySizeOptions.length > 0 && (
         <div
           ref={copyMenuRef}
-          className={`dropdown dropdown-top dropdown-end ${copyMenuOpen ? 'dropdown-open' : ''}`}
+          className={`dropdown dropdown-bottom dropdown-end ${copyMenuOpen ? 'dropdown-open' : ''}`}
         >
           <Button
             variant="primary"
@@ -2035,7 +2036,7 @@ export default function VideoComponent({ video }: { video: Content }) {
           </Button>
           <ul
             tabIndex={0}
-            className="dropdown-content menu bg-base-300 border border-base-400 rounded-lg z-[100] w-28 p-1 mb-1 shadow"
+            className="dropdown-content menu bg-base-300 border border-base-400 rounded-lg z-[100] w-28 p-1 mt-1 shadow"
           >
             {copySizeOptions.map((mb) => (
               <li key={mb}>
@@ -2442,8 +2443,22 @@ export default function VideoComponent({ video }: { video: Content }) {
         />
       )}
       <div className="flex w-full h-full overflow-hidden bg-base-200" ref={containerRef}>
-        <div className="flex flex-col flex-1 w-full h-full p-4 pb-3 overflow-hidden lg:w-3/4">
+        <div className="@container flex flex-col flex-1 w-full h-full p-4 pb-3 overflow-hidden lg:w-3/4">
           <MediaInfoBar
+            titleEditor={
+              renaming ? (
+                <InlineRenameInput
+                  label={`Rename ${video.type.toLowerCase()}`}
+                  initialValue={video.title || ''}
+                  placeholder={video.game || 'Untitled'}
+                  onSave={(title) => {
+                    sendMessageToBackend('RenameContent', { Id: video.id, Title: title });
+                    patchContent(video.id, { title });
+                  }}
+                  onClose={() => setRenaming(false)}
+                />
+              ) : undefined
+            }
             title={video.title || video.game || 'Untitled'}
             createdAt={video.createdAt}
             recordedEnd={video.type === 'Clip' && !!video.exportedAt}
@@ -2454,10 +2469,24 @@ export default function VideoComponent({ video }: { video: Content }) {
             onBack={goBack}
           >
             {!video.id.startsWith('live-') && (
-              <>
-                <OpenFileLocationButton filePath={video.filePath} />
-                <DeleteMediaButton media={video} />
-              </>
+              <MediaViewerActions
+                media={video}
+                onRename={() => setRenaming(true)}
+                copyButton={copyButtons}
+              >
+                {video.type !== 'Session' && (
+                  <OpenFullSessionButton
+                    presentation="tools"
+                    bookmarkType={
+                      video.type === 'Buffer' ? BookmarkType.ReplaySaved : BookmarkType.ClipSaved
+                    }
+                    mediaId={video.id}
+                    videoRef={videoRef}
+                    clipTime={video.type === 'Buffer' ? undefined : currentTime}
+                    duration={duration}
+                  />
+                )}
+              </MediaViewerActions>
             )}
           </MediaInfoBar>
           <div className="flex justify-center w-full mb-px aspect-video shrink min-h-0">
@@ -3253,40 +3282,15 @@ export default function VideoComponent({ video }: { video: Content }) {
                   </Button>
                 </>
               )}
-              {video.type !== 'Session' && (
-                <div className="flex flex-wrap items-center gap-3">
-                  {copyButtons}
-                  {video.type !== 'Buffer' && (
-                    <OpenFullSessionButton
-                      presentation="adjust"
-                      bookmarkType={BookmarkType.ClipSaved}
-                      mediaId={video.id}
-                      videoRef={videoRef}
-                      clipTime={currentTime}
-                      duration={duration}
-                    />
-                  )}
-                </div>
-              )}
-              {!video.id.startsWith('live-') && (
-                <>
-                  <MediaToolsButton media={video}>
-                    {video.type !== 'Session' && (
-                      <OpenFullSessionButton
-                        presentation="tools"
-                        bookmarkType={
-                          video.type === 'Buffer'
-                            ? BookmarkType.ReplaySaved
-                            : BookmarkType.ClipSaved
-                        }
-                        mediaId={video.id}
-                        videoRef={videoRef}
-                        clipTime={video.type === 'Buffer' ? undefined : currentTime}
-                        duration={duration}
-                      />
-                    )}
-                  </MediaToolsButton>
-                </>
+              {video.type !== 'Session' && video.type !== 'Buffer' && (
+                <OpenFullSessionButton
+                  presentation="adjust"
+                  bookmarkType={BookmarkType.ClipSaved}
+                  mediaId={video.id}
+                  videoRef={videoRef}
+                  clipTime={currentTime}
+                  duration={duration}
+                />
               )}
             </div>
 

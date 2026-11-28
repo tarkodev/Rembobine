@@ -43,9 +43,8 @@ export default function MediaToolsButton({
           const rect = button.getBoundingClientRect();
           const menu = event.currentTarget;
           menu.style.right = `clamp(8px, ${window.innerWidth - rect.right}px, calc(100vw - 13rem - 8px))`;
-          menu.style.top = isVideo ? 'auto' : `${rect.bottom + 4}px`;
-          menu.style.bottom = isVideo ? `${window.innerHeight - rect.top + 4}px` : 'auto';
-          menu.style.maxHeight = `${Math.max(0, (isVideo ? rect.top : window.innerHeight - rect.bottom) - 12)}px`;
+          menu.style.top = `${rect.bottom + 4}px`;
+          menu.style.maxHeight = `${Math.max(0, window.innerHeight - rect.bottom - 12)}px`;
         }}
         onToggle={(event) => {
           const menu = event.currentTarget;
