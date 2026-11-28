@@ -383,6 +383,8 @@ try {
         type: "ScreenshotSaved",
         mediaId: id === 3 ? undefined : String(id),
       }));
+      // The session can receive markers out of chronological order.
+      bookmarks.unshift(...bookmarks.splice(4, 1));
       bookmarks.push(
         {
           id: 31,
@@ -444,7 +446,40 @@ try {
       ),
     ),
   );
-  await button("Screenshot Saved at 00:00:04.000, 1 of 2").first().click();
+  await seek(1);
+  const openCapture = button(
+    "Screenshot Saved at 00:00:04.000, 1 of 2",
+  ).first();
+  await openCapture.click();
+  await expectPausedAt(4);
+  await button("Open Screenshot").click();
+  await page.getByRole("img", { name: "Capture 2", exact: true }).hover();
+  await button("Next screenshot").click();
+  await page.getByRole("img", { name: "Capture 4", exact: true }).hover();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.getByRole("img", { name: "Capture 1", exact: true }).waitFor();
+  await button("Back").click();
+  await expectPausedAt(4);
+  await player.evaluate((video) => video.play());
+  await openCapture.click();
+  const openScreenshot = button("Open Screenshot");
+  await openScreenshot.evaluate((action) => {
+    action.addEventListener("click", () => {
+      window.captureOpenedAt = document.querySelector("video").currentTime;
+    }, { capture: true, once: true });
+  });
+  await openScreenshot.click();
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("img", { name: "Capture 4", exact: true }).waitFor();
+  await button("Back").click();
+  await page.waitForFunction(() => {
+    const video = document.querySelector("video");
+    return video && !video.paused && !video.seeking &&
+      Math.abs(video.currentTime - window.captureOpenedAt) < 0.25;
+  }, null, { timeout: 3000 });
+  await seek(4);
+  await openCapture.click();
   await button("Open Screenshot").click();
   const header = page.locator("header").filter({ has: button("Rename") });
   const screenshotTools = header.getByRole("button", { name: "Tools" });
@@ -1003,9 +1038,53 @@ try {
   await page.waitForFunction(
     () => Math.abs(document.querySelector("video").currentTime - 6.25) < 0.25,
   );
+  await button("Screenshots").click();
+  const firstCapture = button("View screenshot Capture 0");
+  const secondCapture = button("View screenshot Capture 1");
+  await page.keyboard.down("Control");
+  await firstCapture.click();
+  await secondCapture.click();
+  await page.keyboard.up("Control");
+  await page.getByText("2 Selected", { exact: true }).waitFor();
+  await page.keyboard.press("Delete");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Cancel" })
+    .click();
+  await page.locator("dialog .modal-header").waitFor({ state: "detached" });
+  assert.equal(
+    await page.evaluate(
+      () =>
+        window.testMessages.filter(
+          (m) => m.Method === "DeleteMultipleScreenshots",
+        ).length,
+    ),
+    0,
+  );
+  await page.keyboard.press("Escape");
+  const firstBox = await firstCapture.boundingBox();
+  const secondBox = await secondCapture.boundingBox();
+  await page.mouse.move(firstBox.x - 5, firstBox.y + 4);
+  await page.mouse.down();
+  await page.mouse.move(secondBox.x + 10, secondBox.y + 20, { steps: 5 });
+  await page.mouse.up();
+  await page.getByText("2 Selected", { exact: true }).waitFor();
+  await page.keyboard.press("Delete");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Delete" })
+    .click();
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.testMessages
+        .filter((m) => m.Method === "DeleteMultipleScreenshots")
+        .map((m) => m.Parameters.Keys.sort()),
+    ),
+    [["X:/0.png", "X:/1.png"]],
+  );
   assert.deepEqual(errors, []);
   console.log(
-    "Clip editor, bookmark ranges, Space playback and pause-preserving navigation passed.",
+    "Clip editor, bookmarks, playback, screenshot navigation and batch selection passed.",
   );
 } finally {
   await browser?.close();

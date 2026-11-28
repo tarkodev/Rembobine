@@ -66,6 +66,7 @@ export default function ScreenshotViewer({
     stageRef,
     viewportRef,
     viewportSize,
+    imageFitted,
     imageRef,
     onImageLoad,
     view,
@@ -196,7 +197,7 @@ export default function ScreenshotViewer({
               <img
                 key={imageKey}
                 ref={imageRef}
-                className="block h-full w-full select-none object-contain"
+                className={`block h-full w-full select-none object-contain ${imageFitted ? '' : 'invisible'}`}
                 style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
                 draggable={false}
                 src={getContentFileUrl(screenshot.filePath)}

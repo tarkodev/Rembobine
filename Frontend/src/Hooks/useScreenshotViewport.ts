@@ -154,6 +154,7 @@ export function useScreenshotViewport(imageKey: string) {
     stageRef,
     viewportRef,
     viewportSize,
+    imageFitted: imageRatio !== null && fittedWidth > 0,
     imageRef,
     onImageLoad,
     view,

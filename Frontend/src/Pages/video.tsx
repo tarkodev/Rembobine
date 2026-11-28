@@ -6,7 +6,7 @@ import { sendMessageToBackend } from '../Utils/MessageUtils';
 import { useSettings, useSettingsUpdater } from '../Context/SettingsContext';
 import { useAppState } from '../Context/AppStateContext';
 import { contentTypeToFolderName, getContentFileUrl } from '../Utils/FileUtils';
-import { getScreenshotMediaId } from '../Utils/ScreenshotUtils';
+import { getScreenshotMediaId, screenshotKey } from '../Utils/ScreenshotUtils';
 import {
   findSourceExcerpts,
   getBookmarkPlaybackStart,
@@ -2239,6 +2239,16 @@ export default function VideoComponent({ video }: { video: Content }) {
     const player = videoRef.current;
     if (!player) return;
 
+    if (media.type === 'screenshot' && video.type === 'Session') {
+      const orderedKeys = timelineBookmarks
+        .filter((b) => b.type === BookmarkType.ScreenshotSaved)
+        .sort((a, b) => timeStringToSeconds(a.time) - timeStringToSeconds(b.time))
+        .flatMap((b) => {
+          const item = getBookmarkMedia(b);
+          return item?.type === 'screenshot' ? [screenshotKey(item.screenshot)] : [];
+        });
+      media = { ...media, playlist: [...new Set(orderedKeys)] };
+    }
     openLinkedMedia(media, { time: player.currentTime, paused: player.paused }, startTime);
     closeBookmarkMenu();
   };

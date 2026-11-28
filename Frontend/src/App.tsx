@@ -7,7 +7,7 @@ import ReplayBuffer from './Pages/replay-buffer';
 import Highlights from './Pages/highlights';
 import Screenshots from './Pages/screenshots';
 import ScreenshotViewer from './Components/ScreenshotViewer';
-import { resolveScreenshot } from './Utils/ScreenshotUtils';
+import { resolveScreenshot, screenshotKey } from './Utils/ScreenshotUtils';
 import { SettingsProvider } from './Context/SettingsContext';
 import { AppStateProvider } from './Context/AppStateContext';
 import Video from './Pages/video';
@@ -61,7 +61,14 @@ function App() {
   const { session, signOut } = useAuth();
   const { data: profile } = useProfile();
 
-  const { selectedVideo, linkedScreenshot, setSelectedVideo, goBack } = useSelectedVideo();
+  const {
+    selectedVideo,
+    linkedScreenshot,
+    playlist,
+    selectLinkedScreenshot,
+    setSelectedVideo,
+    goBack,
+  } = useSelectedVideo();
   const { selectedMenu, setSelectedMenu } = useSelectedMenu();
   const mediaMenu = linkedScreenshot
     ? 'Screenshots'
@@ -123,7 +130,24 @@ function App() {
   const renderContent = () => {
     if (linkedScreenshot) {
       if (!savedScreenshot) return null;
-      return <ScreenshotViewer screenshot={savedScreenshot} onBack={goBack} />;
+      const byKey = new Map(appState.screenshots.map((item) => [screenshotKey(item), item]));
+      const ordered = playlist.flatMap((key) => byKey.get(key) ?? []);
+      const index = ordered.indexOf(savedScreenshot);
+      return (
+        <ScreenshotViewer
+          screenshot={savedScreenshot}
+          onBack={goBack}
+          navigation={
+            index < 0
+              ? undefined
+              : {
+                  previous: ordered[index - 1],
+                  next: ordered[index + 1],
+                  onSelect: selectLinkedScreenshot,
+                }
+          }
+        />
+      );
     }
 
     if (selectedVideo) {

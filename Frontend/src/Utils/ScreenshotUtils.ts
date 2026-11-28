@@ -1,5 +1,8 @@
 import type { Screenshot } from '../Models/types';
 
+export const screenshotKey = (screenshot: Screenshot) =>
+  screenshot.selectionId ?? screenshot.filePath;
+
 // The old backend saved the complete native PNG filename in Full Session bookmarks.
 const legacyCaptureName = /^.+ - \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}\.\d{3} - [0-9a-f]{8}\.png$/i;
 

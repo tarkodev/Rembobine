@@ -771,58 +771,93 @@ namespace Segra.Backend.Media
         {
             bool captured;
             lock (_libraryLock)
-            {
-                string directory = Path.GetFullPath(DirectoryPath);
-                if (!Path.IsPathFullyQualified(path) || GetScreenshotContentType(path, directory) == null)
-                    throw new InvalidDataException("Not a library screenshot");
+                captured = DeleteFile(path);
+            await RefreshAfterDeleteAsync(captured);
+        }
 
-                var titles = ReadMap<string>(directory, TitlesFileName);
-                var captures = ReadMap<Capture>(directory, CapturesFileName);
-                RecoverMoves(directory, captures, titles);
-                // A stale UI path may have been reorganized while the viewer was open.
-                if (!File.Exists(path))
-                    throw new FileNotFoundException("The screenshot is no longer at this location.", path);
-                string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
-                string key = FileKey(directory, path);
-                string name = Path.GetFileName(path);
-                bool imported = string.Equals(folder, Path.Combine(directory, ImportedFolderName), PathComparison);
-                string? mediaId = imported ? null : captures.GetValueOrDefault(key)?.MediaId;
-                if (mediaId == null && !imported && ImageType(name) == "image/png" && _captureName.IsMatch(Path.GetFileNameWithoutExtension(name)))
-                    mediaId = name;
-                File.Delete(path);
-                captured = mediaId != null;
-                bool wasIndexed = captures.Remove(key);
-                bool lastCapture = captured && !EnumerateImages(directory).Any(other =>
-                    !string.Equals(other.DirectoryName, Path.Combine(directory, ImportedFolderName), PathComparison) &&
-                    string.Equals(captures.GetValueOrDefault(FileKey(directory, other.FullName))?.MediaId ?? other.Name,
-                        mediaId, PathComparison));
-                if (lastCapture)
-                    ContentService.RemoveBookmarksForDeletedMedia(BookmarkType.ScreenshotSaved, mediaId!);
-                try
+        internal static async Task<int> DeleteSelectedAsync(string[] keys)
+        {
+            var selected = keys.ToHashSet(StringComparer.Ordinal);
+            int failed = 0;
+            bool captured = false;
+            lock (_libraryLock)
+            {
+                foreach (var item in AppState.Instance.Screenshots)
                 {
-                    if (wasIndexed)
-                        WriteMap(directory, CapturesFileName, captures);
-                    if (titles.Remove(key))
-                        WriteMap(directory, TitlesFileName, titles);
-                    if (lastCapture)
+                    if (!selected.Contains(item.SelectionId?.ToString() ?? item.FilePath) &&
+                        !selected.Contains(item.FilePath)) continue;
+                    try
                     {
-                        var games = ReadMap<string>(directory, GamesFileName);
-                        if (games.Remove(mediaId!))
-                            WriteMap(directory, GamesFileName, games);
+                        captured |= DeleteFile(item.FilePath);
                     }
-                    if (captured)
-                        RemoveEmptyGameFolder(folder, directory);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-                {
-                    Log.Warning(ex, "Could not clean up the deleted screenshot's metadata or folder");
+                    catch (Exception ex)
+                    {
+                        failed++;
+                        Log.Warning(ex, "Could not delete selected screenshot {File}", item.FilePath);
+                    }
                 }
             }
+            await RefreshAfterDeleteAsync(captured);
+            return failed;
+        }
 
+        private static async Task RefreshAfterDeleteAsync(bool captured)
+        {
             if (captured)
                 await SettingsService.LoadContentFromFolderIntoState();
             else
                 RefreshAfterFileChange();
+        }
+
+        // Caller holds _libraryLock through file removal and bookmark cleanup.
+        private static bool DeleteFile(string path)
+        {
+            string directory = Path.GetFullPath(DirectoryPath);
+            if (!Path.IsPathFullyQualified(path) || GetScreenshotContentType(path, directory) == null)
+                throw new InvalidDataException("Not a library screenshot");
+
+            var titles = ReadMap<string>(directory, TitlesFileName);
+            var captures = ReadMap<Capture>(directory, CapturesFileName);
+            RecoverMoves(directory, captures, titles);
+            // A stale UI path may have been reorganized while the viewer was open.
+            if (!File.Exists(path))
+                throw new FileNotFoundException("The screenshot is no longer at this location.", path);
+            string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
+            string key = FileKey(directory, path);
+            string name = Path.GetFileName(path);
+            bool imported = string.Equals(folder, Path.Combine(directory, ImportedFolderName), PathComparison);
+            string? mediaId = imported ? null : captures.GetValueOrDefault(key)?.MediaId;
+            if (mediaId == null && !imported && ImageType(name) == "image/png" && _captureName.IsMatch(Path.GetFileNameWithoutExtension(name)))
+                mediaId = name;
+            File.Delete(path);
+            bool captured = mediaId != null;
+            bool wasIndexed = captures.Remove(key);
+            bool lastCapture = captured && !EnumerateImages(directory).Any(other =>
+                !string.Equals(other.DirectoryName, Path.Combine(directory, ImportedFolderName), PathComparison) &&
+                string.Equals(captures.GetValueOrDefault(FileKey(directory, other.FullName))?.MediaId ?? other.Name,
+                    mediaId, PathComparison));
+            if (lastCapture)
+                ContentService.RemoveBookmarksForDeletedMedia(BookmarkType.ScreenshotSaved, mediaId!);
+            try
+            {
+                if (wasIndexed)
+                    WriteMap(directory, CapturesFileName, captures);
+                if (titles.Remove(key))
+                    WriteMap(directory, TitlesFileName, titles);
+                if (lastCapture)
+                {
+                    var games = ReadMap<string>(directory, GamesFileName);
+                    if (games.Remove(mediaId!))
+                        WriteMap(directory, GamesFileName, games);
+                }
+                if (captured)
+                    RemoveEmptyGameFolder(folder, directory);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Log.Warning(ex, "Could not clean up the deleted screenshot's metadata or folder");
+            }
+            return captured;
         }
 
         private static Dictionary<string, T>? TryReadMap<T>(string directory, string fileName)

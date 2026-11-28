@@ -84,7 +84,8 @@ export const ModalProvider: React.FC<{ children: ReactNode }> = ({ children }) =
         ref={modalRef}
         className="modal modal-bottom sm:modal-middle"
         onClose={() => {
-          if (!modalRef.current?.open) runDismiss();
+          if (modalRef.current?.open) return;
+          runDismiss();
           scheduleContentClear();
         }}
         onMouseDown={(e) => {

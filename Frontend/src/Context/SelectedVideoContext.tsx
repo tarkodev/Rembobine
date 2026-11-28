@@ -17,7 +17,7 @@ export type LinkedMedia =
       startPaused?: boolean;
       playlist?: string[];
     }
-  | { type: 'screenshot'; screenshot: Screenshot };
+  | { type: 'screenshot'; screenshot: Screenshot; playlist?: string[] };
 
 export interface PlaybackPosition {
   time: number;
@@ -36,7 +36,8 @@ interface SelectedVideoContextProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   selectedVideo: Content | null;
   linkedScreenshot: Screenshot | null;
-  // Ids of the list the video was opened from, for previous/next navigation
+  selectLinkedScreenshot: (screenshot: Screenshot) => void;
+  // Library keys in navigation order for the current video or screenshot.
   playlist: string[];
   resumePlayback?: VideoSelection['resume'];
   setSelectedVideo: (video: Content | null, playlist?: string[]) => void;
@@ -65,7 +66,7 @@ export const SelectedVideoProvider = ({ children }: { children: ReactNode }) => 
       setSelection((current) => ({
         video: media.type === 'video' ? media.video : null,
         screenshot: media.type === 'screenshot' ? media.screenshot : undefined,
-        playlist: media.type === 'video' ? (media.playlist ?? []) : [],
+        playlist: media.playlist ?? [],
         resume:
           media.type === 'video'
             ? {
@@ -92,12 +93,17 @@ export const SelectedVideoProvider = ({ children }: { children: ReactNode }) => 
     });
   }, []);
 
+  const selectLinkedScreenshot = useCallback((screenshot: Screenshot) => {
+    setSelection((current) => (current.screenshot ? { ...current, screenshot } : current));
+  }, []);
+
   return (
     <SelectedVideoContext.Provider
       value={{
         videoRef,
         selectedVideo: selection.video,
         linkedScreenshot: selection.screenshot ?? null,
+        selectLinkedScreenshot,
         playlist: selection.playlist,
         resumePlayback: selection.resume,
         previousVideoId: selection.previous?.video?.id,

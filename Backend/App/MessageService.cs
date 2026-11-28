@@ -201,6 +201,24 @@ namespace Segra.Backend.App
                             root.TryGetProperty("Parameters", out JsonElement deleteContentParameterElement);
                             _ = Task.Run(() => HandleDeleteContent(deleteContentParameterElement));
                             break;
+                        case "DeleteMultipleScreenshots":
+                            var keys = root.GetProperty("Parameters").GetProperty("Keys").Deserialize<string[]>();
+                            if (keys is { Length: > 0 })
+                                _ = Task.Run(async () =>
+                                {
+                                    try
+                                    {
+                                        int failed = await ScreenshotService.DeleteSelectedAsync(keys);
+                                        if (failed > 0)
+                                            await ShowModal("Could not delete all screenshots", $"{failed} could not be deleted. Check file access and try again.", "error");
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        Log.Warning(ex, "Could not finish screenshot deletion");
+                                        await ShowModal("Could not finish screenshot deletion", "Check the gallery and try again.", "error");
+                                    }
+                                });
+                            break;
                         case "DeleteScreenshot":
                             if (root.TryGetProperty("Parameters", out var screenshotParameters) &&
                                 screenshotParameters.TryGetProperty("FilePath", out var screenshotFile) &&

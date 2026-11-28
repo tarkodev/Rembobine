@@ -39,6 +39,9 @@ focused on gameplay screenshots and more control over recording and playback.
 - [x] Add **Save Frame as Screenshot** to the paused video player. Both capture methods save to the same gallery
   and play a shutter sound at the configured **Sound Effects Volume**.
 - [x] Add image import, game filters, sorting, and a dedicated screenshot viewer with navigation, zoom, and fullscreen.
+- [x] Browse a Full Session's screenshot bookmarks in chronological order. **Back** restores the original
+  video position and playback state after browsing.
+- [x] Select screenshots in the gallery with **Ctrl + click** or a drag rectangle, then delete the selection together.
 - [x] Show **Copy**, **Rename**, **Open File Location**, **Delete**, and **Tools** in the screenshot header.
   **Tools → Open Full Session** opens the recording at the captured frame when a session is linked.
 - [x] Rename the screenshot file inline and keep the image and zoom level in view after renaming.
