@@ -24,6 +24,8 @@ namespace Segra.Backend.Media
         string Title, string? Game, long FileSizeBytes, bool IsImported, string? MediaId)
     {
         public string FileSize => ContentService.FormatFileSize(FileSizeBytes);
+        public string? SourceVideoId { get; init; }
+        public string? SourceVideoFileName { get; init; }
         public bool HasCustomTitle { get; init; }
         public Guid? SelectionId { get; init; }
     }
@@ -43,7 +45,7 @@ namespace Segra.Backend.Media
         private const string CapturesFileName = ".captures.json";
         // The key is the current relative path. During a move, keep both paths and the title until the rename commits.
         private sealed record Capture(string? MediaId, string? Game, string? PendingPath = null, string? PendingTitle = null,
-            bool Named = false, bool RenamePending = false, bool ResetNamePending = false);
+            bool Named = false, bool RenamePending = false, bool ResetNamePending = false, string? SourceVideoId = null, string? SourceVideoFileName = null);
 
         private static string DirectoryPath => Path.Combine(Settings.Instance.ContentFolder, FolderNames.Screenshots);
         internal const string ImportedFolderName = "Imported";
@@ -108,7 +110,7 @@ namespace Segra.Backend.Media
             SaveAsync(game, path => EncodePngAsync(frame, path));
 
         internal static async Task SavePlayerFrameAsync(Stream png, long length, string? game, CancellationToken cancellationToken,
-            string? replayId = null, double? frameTime = null)
+            string? sourceVideoId = null, double? frameTime = null)
         {
             byte[] header = new byte[PngHeaderBytes];
             await png.ReadExactlyAsync(header, cancellationToken);
@@ -120,6 +122,8 @@ namespace Segra.Backend.Media
                 throw new InvalidDataException("Invalid screenshot PNG.");
             }
 
+            var library = AppState.Instance.Content;
+            var source = library.FirstOrDefault(c => c.Id == sourceVideoId);
             Task<string> SaveImage() => SaveAsync(game, async path =>
             {
                 await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
@@ -127,10 +131,9 @@ namespace Segra.Backend.Media
                 await png.CopyToAsync(file, cancellationToken);
                 if (file.Length != length)
                     throw new EndOfStreamException("Screenshot upload was incomplete.");
-            });
+            }, source);
 
-            var library = AppState.Instance.Content;
-            var replay = replayId == null ? null : library.FirstOrDefault(c => c.Type == Content.ContentType.Buffer && c.Id == replayId);
+            var replay = source?.Type == Content.ContentType.Buffer ? source : null;
             if (replay == null || frameTime is not double seconds || !double.IsFinite(seconds) || seconds < 0 || seconds > replay.Duration.TotalSeconds)
             {
                 await SaveImage();
@@ -164,13 +167,14 @@ namespace Segra.Backend.Media
             }
         }
 
-        private static async Task<string> SaveAsync(string? game, Func<string, Task> writePng)
+        private static async Task<string> SaveAsync(string? game, Func<string, Task> writePng, Content? source = null)
         {
             using var work = BackgroundWork.Begin(writesLibrary: false);
             string directory = Path.GetFullPath(DirectoryPath);
             string id = Guid.NewGuid().ToString("N");
             string stem = DateTime.Now.ToString(CaptureDateFormat, CultureInfo.InvariantCulture);
-            var capture = new Capture(id, string.IsNullOrWhiteSpace(game) ? null : game);
+            var capture = new Capture(id, string.IsNullOrWhiteSpace(game) ? null : game,
+                SourceVideoId: source?.Id, SourceVideoFileName: Path.GetFileName(source?.FilePath));
 
             await WriteImageAsync(directory, writePng, tempPath =>
             {
@@ -538,7 +542,7 @@ namespace Segra.Backend.Media
 
             return new Screenshot(file.Name, file.FullName, file.LastWriteTimeUtc,
                 title, game, file.Length, imported, capture?.MediaId)
-            { HasCustomTitle = hasCustomTitle };
+            { HasCustomTitle = hasCustomTitle, SourceVideoId = capture?.SourceVideoId, SourceVideoFileName = capture?.SourceVideoFileName };
         }
 
         private static string? ReplayStem(string name)

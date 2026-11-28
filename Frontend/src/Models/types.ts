@@ -87,6 +87,8 @@ export interface ContentFolderUsage {
 }
 
 export interface Screenshot {
+  sourceVideoId?: string | null;
+  sourceVideoFileName?: string | null;
   hasCustomTitle?: boolean;
   selectionId?: string | null;
   mediaId?: string | null; // Older cached screenshots predate this field.

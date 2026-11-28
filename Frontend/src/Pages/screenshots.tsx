@@ -15,6 +15,7 @@ import {
   type ScreenshotMenuAnchor,
 } from '../Components/ScreenshotActions';
 import ScreenshotViewer from '../Components/ScreenshotViewer';
+import { useScreenshotTooltip } from '../Hooks/useScreenshotTooltip';
 import { useAppState } from '../Context/AppStateContext';
 import { useScroll } from '../Context/ScrollContext';
 import { useLibraryGames } from '../Hooks/useLibraryGames';
@@ -43,6 +44,7 @@ function readPreference(key: string): unknown {
 }
 
 export default function Screenshots({ selectedScreenshot, onSelect }: ScreenshotsProps) {
+  const screenshotTooltip = useScreenshotTooltip();
   const { screenshots } = useAppState();
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ path: string; anchor: ScreenshotMenuAnchor } | null>(null);
@@ -250,6 +252,7 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
                 <button
                   type="button"
                   className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+                  title={screenshotTooltip(screenshot)}
                   aria-label={`View screenshot ${screenshot.title}`}
                   aria-pressed={selectedKeys.has(screenshotKey(screenshot))}
                 />
@@ -262,7 +265,10 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
                       onClose={() => setRenamingPath(null)}
                     />
                   ) : (
-                    <h2 className="card-title min-w-0 truncate !block" title={screenshot.fileName}>
+                    <h2
+                      className="card-title min-w-0 truncate !block"
+                      title={screenshotTooltip(screenshot)}
+                    >
                       {screenshot.title}
                     </h2>
                   )}

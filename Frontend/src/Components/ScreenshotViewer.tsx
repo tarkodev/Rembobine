@@ -8,6 +8,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { useScreenshotTooltip } from '../Hooks/useScreenshotTooltip';
 import { useAppState } from '../Context/AppStateContext';
 import { useSettings } from '../Context/SettingsContext';
 import { getContentGameIcon } from '../Utils/GameIconUtils';
@@ -41,6 +42,7 @@ export default function ScreenshotViewer({
   onBack,
 }: ScreenshotViewerProps) {
   const { isModalOpen } = useModal();
+  const screenshotTooltip = useScreenshotTooltip();
   const { gameList } = useAppState();
   const { games, loadGameArtwork } = useSettings();
   const gameIcon = useMemo(
@@ -147,7 +149,10 @@ export default function ScreenshotViewer({
             {renaming ? (
               <ScreenshotRenameInput screenshot={screenshot} onClose={() => setRenaming(false)} />
             ) : (
-              <h1 className="card-title min-w-0 truncate !block" title={screenshot.title}>
+              <h1
+                className="card-title min-w-0 truncate !block"
+                title={screenshotTooltip(screenshot)}
+              >
                 {screenshot.title}
               </h1>
             )}

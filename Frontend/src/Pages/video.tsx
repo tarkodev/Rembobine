@@ -1427,8 +1427,8 @@ export default function VideoComponent({ video }: { video: Content }) {
       if (!canvas) throw new Error('No video frame available');
       const url = new URL('http://localhost:2222/api/screenshots');
       url.searchParams.set('game', video.game);
+      url.searchParams.set('sourceVideoId', video.id);
       if (video.type === 'Buffer') {
-        url.searchParams.set('replayId', video.id);
         url.searchParams.set('frameTime', String(v.currentTime));
       }
       const image = await new Promise<Blob | null>((resolve) =>
