@@ -34,6 +34,8 @@ import type { LucideIcon, LucideProps } from 'lucide-react';
 import { Icon } from 'lucide-react';
 import { crosshair2Dot, soccerBall } from '@lucide/lab';
 import {
+  ArrowLeftToLine,
+  ArrowRightToLine,
   Trash2,
   Settings,
   SquarePlus,
@@ -3095,16 +3097,46 @@ export default function VideoComponent({ video }: { video: Content }) {
                           </button>
                         )}
 
-                      <div
-                        className="absolute top-0 -left-[7px] z-20 w-[14px] h-full bg-transparent cursor-col-resize pointer-events-auto"
-                        onMouseDown={(e) => handleResizeMouseDown(e, seg.id, 'start')}
-                        aria-label="Resize segment start"
-                      />
-                      <div
-                        className="absolute top-0 -right-[7px] z-20 w-[14px] h-full bg-transparent cursor-col-resize pointer-events-auto"
-                        onMouseDown={(e) => handleResizeMouseDown(e, seg.id, 'end')}
-                        aria-label="Resize segment end"
-                      />
+                      {(['start', 'end'] as const).map((edge) => {
+                        const atStart = edge === 'start';
+                        const time = atStart ? seg.startTime : seg.endTime;
+                        const viewportX = time * pixelsPerSecond - timelineScroll;
+                        const Icon = atStart ? ArrowLeftToLine : ArrowRightToLine;
+                        const align =
+                          viewportX < 10
+                            ? ''
+                            : viewportX > containerWidth - 10
+                              ? '-translate-x-full'
+                              : '-translate-x-1/2';
+                        // Give both handles a target even when the segment is only a few pixels wide.
+                        const vertical =
+                          width < 22 ? (atStart ? 'top-0 h-1/2' : 'bottom-0 h-1/2') : 'inset-y-0';
+                        return (
+                          <div
+                            key={edge}
+                            className={`group/edge absolute z-20 w-5 cursor-col-resize hover:z-30 focus-within:z-30 ${vertical} ${atStart ? '-left-2.5' : '-right-2.5'}`}
+                            onMouseDown={(e) => handleResizeMouseDown(e, seg.id, edge)}
+                            aria-label={`Resize segment ${edge}`}
+                          >
+                            {!isInteracting && (
+                              <button
+                                type="button"
+                                aria-label={`Go to segment ${edge}`}
+                                title={`Go to segment ${edge}`}
+                                className={`pointer-events-none absolute bottom-px left-1/2 grid size-5 cursor-pointer place-items-center rounded bg-base-300 text-accent opacity-0 shadow-sm ring-1 ring-accent/60 group-hover/edge:pointer-events-auto group-hover/edge:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${align}`}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setActiveSegmentId(seg.id);
+                                  seekToTime(time);
+                                }}
+                              >
+                                <Icon className="size-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   );
                 })}

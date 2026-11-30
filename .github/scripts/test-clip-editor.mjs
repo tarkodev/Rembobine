@@ -176,6 +176,20 @@ try {
       time,
       { timeout: 2000 },
     );
+  const expectPlayingFrom = (start) =>
+    page.waitForFunction(
+      (t) => {
+        const v = document.querySelector("video");
+        return (
+          !v.paused &&
+          !v.seeking &&
+          v.currentTime >= t - 0.01 &&
+          v.currentTime < t + 0.5
+        );
+      },
+      start,
+      { timeout: 2000 },
+    );
   const button = (name) =>
     page.getByRole("button", { name, exact: typeof name === "string" });
   const toolsMenu = page.getByRole("group", { name: "Video tools" });
@@ -234,6 +248,28 @@ try {
   const first = (await lastExport()).Segments[0];
   assert.equal(first.startTime, 1.25);
   assert.ok(first.endTime > first.startTime);
+
+  for (const edge of ["start", "end"]) {
+    const grip = page.getByLabel(`Resize segment ${edge}`, { exact: true });
+    const jump = button(`Go to segment ${edge}`);
+    const opposite = button(`Go to segment ${edge === "start" ? "end" : "start"}`);
+    const opacity = (locator) => locator.evaluate((el) => getComputedStyle(el).opacity);
+    const time = first[`${edge}Time`];
+    await seek(8);
+    await add.hover();
+    assert.equal(await opacity(jump), "0");
+    await grip.hover({ position: { x: 7, y: 5 } });
+    assert.equal(await opacity(jump), "1");
+    assert.equal(await opacity(opposite), "0");
+    await expectPausedAt(8);
+    await jump.click({ position: { x: 3, y: 8 } });
+    await expectPausedAt(time);
+    await seek(8);
+    await player.evaluate((v) => v.play());
+    await jump.click({ position: { x: 3, y: 8 } });
+    await expectPlayingFrom(time);
+  }
+  await seek(8);
 
   const handle = await page
     .getByLabel("Resize segment end", { exact: true })
@@ -695,20 +731,6 @@ try {
       JSON.stringify(edges),
     );
   };
-  const expectPlayingFrom = (start) =>
-    page.waitForFunction(
-      (t) => {
-        const v = document.querySelector("video");
-        return (
-          !v.paused &&
-          !v.seeking &&
-          v.currentTime >= t - 0.01 &&
-          v.currentTime < t + 0.5
-        );
-      },
-      start,
-      { timeout: 2000 },
-    );
   for (const fullscreen of [false, true]) {
     if (fullscreen) {
       await player.hover();
