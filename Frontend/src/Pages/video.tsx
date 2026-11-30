@@ -757,7 +757,7 @@ export default function VideoComponent({ video }: { video: Content }) {
           skipTime(key === 'j' ? -10 : 10);
           return;
         }
-        if ((e.key === ',' || e.key === '.') && vidEl) {
+        if ((e.key === ',' || e.key === '.' || e.key === ';') && vidEl) {
           e.preventDefault();
           vidEl.pause();
           skipTime((e.key === ',' ? -1 : 1) / timelineFrameRate);
