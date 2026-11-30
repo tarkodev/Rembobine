@@ -25,24 +25,15 @@ export default function TimelineNavigator({
     start: number;
     zoom: number;
     part: Part;
-    focus: number;
-    reveal: boolean;
+    direction: number;
+    reversed: boolean;
   } | null>(null);
   const left = Math.max(0, Math.min(start, 1 - 1 / zoom));
   const right = left + 1 / zoom;
 
-  const visible = playhead >= left && playhead <= right;
-  const focus = visible ? playhead : (left + right) / 2;
   const revealing = useRef<number | null>(null);
 
-  function move(
-    part: Part,
-    origin: number,
-    scale: number,
-    delta: number,
-    anchor: number,
-    reveal: boolean,
-  ) {
+  function move(part: Part, origin: number, scale: number, delta: number, reversed = false) {
     function update(start: number, zoom: number) {
       onChange(start, zoom);
       return { start, zoom };
@@ -57,12 +48,27 @@ export default function TimelineNavigator({
     const end = origin + width;
     const minWidth = 1 / maxZoom;
     const outward = part === 'start' ? -delta : delta;
-    if (reveal && outward > 0) {
+    const visible = playhead >= origin && playhead <= end;
+
+    function zoomTowardCenter(start: number, span: number, travel: number) {
+      revealing.current = null;
+      const nextWidth = clamp(span + 2 * travel, minWidth, 1);
+      if (nextWidth === span) return update(start, 1 / span);
+      // Scale the on-screen distance from center by zoom travel, independently of event rate.
+      // A full inward stroke spends all remaining travel and finishes centered.
+      const ratio =
+        nextWidth < span ? (nextWidth - minWidth) / (span - minWidth) : span / nextWidth;
+      const position = 0.5 + ((playhead - start) / span - 0.5) * ratio;
+      return update(clamp(playhead - position * nextWidth, 0, 1 - nextWidth), 1 / nextWidth);
+    }
+    if (visible && reversed) return zoomTowardCenter(origin, width, outward);
+    if ((!visible || revealing.current === playhead) && outward > 0) {
       // Both ends open equally up to the instant at which the playhead becomes visible.
       const entry = Math.min(outward, Math.max(origin - playhead, playhead - end, 0));
       let start = Math.max(0, origin - entry);
       let stop = Math.min(1, end + entry);
       const rest = outward - entry;
+      if (reversed && rest > 0) return zoomTowardCenter(start, stop - start, rest);
       const offset = start + stop - 2 * playhead;
       // Keep the grabbed end under the pointer. Bias the other end until the midpoint catches up.
       if (part === 'end') {
@@ -72,10 +78,11 @@ export default function TimelineNavigator({
         start = Math.max(0, start - rest);
         stop = Math.min(1, stop + rest - clamp(offset, -2 * rest, (2 * rest) / 3));
       }
-      revealing.current = playhead;
+      revealing.current = playhead >= start && playhead <= stop ? playhead : null;
       return update(start, 1 / (stop - start));
     }
     if (outward < 0) revealing.current = null;
+    const anchor = visible ? playhead : origin + width / 2;
     const targetStart = clamp(anchor - minWidth / 2, 0, 1 - minWidth);
     const available = width - minWidth;
     const leftShare = available > 1e-8 ? clamp((targetStart - origin) / available, 0, 1) : 0.5;
@@ -107,8 +114,8 @@ export default function TimelineNavigator({
       start: left,
       zoom,
       part,
-      focus,
-      reveal: !visible || revealing.current === playhead,
+      direction: 0,
+      reversed: false,
     };
   }
 
@@ -150,28 +157,21 @@ export default function TimelineNavigator({
                 const d = drag.current;
                 if (d?.id !== e.pointerId || d.part !== part) return;
                 const delta = (e.clientX - d.x) / d.pixels;
-                if (!delta) return;
-                const next = move(part, d.start, d.zoom, delta, d.focus, d.reveal);
-                if (d.reveal) {
-                  Object.assign(d, next, { x: e.clientX });
-                  const end = next.start + 1 / next.zoom;
-                  d.focus =
-                    playhead >= next.start && playhead <= end ? playhead : (next.start + end) / 2;
-                  d.reveal = revealing.current !== null || playhead < next.start || playhead > end;
+                if (part === 'pan') {
+                  move(part, d.start, d.zoom, delta);
+                  return;
                 }
+                if (!delta) return;
+                const direction = Math.sign(delta);
+                if (d.direction && direction !== d.direction) d.reversed = true;
+                const next = move(part, d.start, d.zoom, delta, d.reversed);
+                Object.assign(d, next, { x: e.clientX, direction });
               }}
               onKeyDown={(e) => {
                 if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
                 e.preventDefault();
                 e.stopPropagation();
-                move(
-                  part,
-                  left,
-                  zoom,
-                  (e.key === 'ArrowLeft' ? -1 : 1) / (zoom * 10),
-                  focus,
-                  !visible || revealing.current === playhead,
-                );
+                move(part, left, zoom, (e.key === 'ArrowLeft' ? -1 : 1) / (zoom * 10));
               }}
             >
               {part !== 'pan' && (
