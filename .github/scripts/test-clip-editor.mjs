@@ -262,13 +262,21 @@ try {
     const time = first[`${edge}Time`];
     await seek(8);
     await add.hover();
-    assert.equal(await opacity(jump), "0");
-    await grip.hover({ position: { x: 7, y: 5 } });
-    assert.equal(await opacity(jump), "1");
-    assert.equal(await opacity(opposite), "0");
     const handle = await grip.boundingBox();
     const triangle = await jump.locator('[aria-hidden="true"]').boundingBox();
     const tipX = triangle.x + triangle.width / 2;
+    await page.mouse.move(tipX, handle.y - 24);
+    assert.equal(await opacity(jump), "0");
+    await page.mouse.move(tipX, triangle.y + 2, { steps: 6 });
+    assert.equal(await opacity(jump), "1", `Approaching segment ${edge} from above`);
+    await expectArrows(1);
+    await expectPausedAt(8);
+    await page.mouse.click(tipX, triangle.y + 2);
+    await expectPausedAt(time);
+    await seek(8);
+    await grip.hover({ position: { x: 7, y: 5 } });
+    assert.equal(await opacity(jump), "1");
+    assert.equal(await opacity(opposite), "0");
     assert.ok(Math.abs(tipX - (handle.x + handle.width / 2)) < 1);
     assert.ok(Math.abs(triangle.y + triangle.height - handle.y) < 1);
     await page.mouse.move(tipX, triangle.y + 2, { steps: 8 });
@@ -430,6 +438,21 @@ try {
     const video = document.querySelector("video");
     return video.paused && Math.abs(video.currentTime - 4.5) < 0.05;
   });
+  // The last 50 ms occupy only a few pixels. Both targets must still accept entry from above.
+  await seek(11.95);
+  await add.click();
+  const shortTrack = await page.locator(".timeline-container").boundingBox();
+  for (const [edge, time] of [["start", 11.95], ["end", 12]]) {
+    await seek(5);
+    const x = shortTrack.x + Math.min(shortTrack.width - 2, shortTrack.width * time / 12);
+    await page.mouse.move(x, shortTrack.y - 24);
+    await page.mouse.move(x, shortTrack.y - 4, { steps: 6 });
+    await expectArrows(1);
+    const jump = button(`Go to segment ${edge}`).last();
+    assert.equal(await jump.evaluate((el) => getComputedStyle(el).opacity), "1");
+    await page.mouse.click(x, shortTrack.y - 4);
+    await expectPausedAt(time);
+  }
   await page.keyboard.press("Escape");
   await page.locator('[data-content-id="session"]').waitFor();
 

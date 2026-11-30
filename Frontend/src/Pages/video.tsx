@@ -3107,19 +3107,35 @@ export default function VideoComponent({ video }: { video: Content }) {
                         const atStart = edge === 'start';
                         const time = atStart ? seg.startTime : seg.endTime;
                         const viewportX = time * pixelsPerSecond - timelineScroll;
+                        const narrow = width < 25;
+                        // Narrow segments share the space above the cut at the midpoint between their tips.
+                        const halfGap = Math.max(0, (width - 1) / 2);
+                        const directHit = narrow
+                          ? 'pointer-events-none before:pointer-events-auto before:absolute before:inset-y-0 before:w-full before:left-[calc(var(--tip)+var(--hit-offset))] group-hover/edge:pointer-events-auto'
+                          : '';
+                        const side = atStart
+                          ? narrow
+                            ? '-left-[12px]'
+                            : '-left-[8.5px]'
+                          : narrow
+                            ? '-right-[9px]'
+                            : '-right-[8.5px]';
                         // Give both handles a target even when the segment is only a few pixels wide.
-                        const vertical =
-                          width < 22 ? (atStart ? 'top-0 h-1/2' : 'bottom-0 h-1/2') : 'inset-y-0';
+                        const vertical = narrow
+                          ? atStart
+                            ? 'top-0 h-1/2'
+                            : 'bottom-0 h-1/2'
+                          : 'inset-y-0';
                         // Bridge the lower grip to its button above the track on very short segments.
                         const aboveGrip =
-                          width < 22 && !atStart
-                            ? 'bottom-[200%] after:absolute after:inset-x-0 after:top-full after:h-6'
+                          narrow && !atStart
+                            ? 'bottom-[200%] after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-6 group-hover/edge:after:pointer-events-auto'
                             : 'bottom-full';
                         return (
                           <div
                             key={edge}
                             data-segment-grip
-                            className={`group/edge absolute z-20 w-5 cursor-col-resize hover:z-30 has-focus-visible:outline ${vertical} ${atStart ? '-left-[8.5px]' : '-right-[8.5px]'}`}
+                            className={`group/edge absolute z-20 w-5 cursor-col-resize hover:z-30 has-focus-visible:outline ${vertical} ${side}`}
                             onMouseDown={(e) => handleResizeMouseDown(e, seg.id, edge)}
                             aria-label={`Resize segment ${edge}`}
                           >
@@ -3128,7 +3144,14 @@ export default function VideoComponent({ video }: { video: Content }) {
                                 label={`Go to segment ${edge}`}
                                 viewportX={viewportX}
                                 viewportWidth={containerWidth}
-                                className={`pointer-events-none left-1/2 h-4 opacity-0 group-hover/edge:pointer-events-auto group-hover/edge:opacity-100 ${aboveGrip}`}
+                                style={
+                                  narrow
+                                    ? ({
+                                        '--hit-offset': `${atStart ? halfGap - 20 : -halfGap}px`,
+                                      } as React.CSSProperties)
+                                    : undefined
+                                }
+                                className={`left-1/2 h-4 opacity-0 group-hover/edge:opacity-100 ${directHit} ${aboveGrip}`}
                                 onJump={() => {
                                   setActiveSegmentId(seg.id);
                                   seekToTime(time);
