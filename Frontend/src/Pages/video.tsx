@@ -74,6 +74,7 @@ import MediaInfoBar from '../Components/MediaInfoBar';
 import { getContentGameIcon } from '../Utils/GameIconUtils';
 import BookmarkMediaMenu from '../Components/BookmarkMediaMenu';
 import BookmarkTrack from '../Components/BookmarkTrack';
+import TimelineJumpButton from '../Components/TimelineJumpButton';
 import { useDeleteConfirmation } from '../Hooks/useDeleteConfirmation';
 import HevcExtensionWarning from '../Components/HevcExtensionWarning';
 import WebcamOverlay from '../Components/WebcamOverlay';
@@ -2288,10 +2289,13 @@ export default function VideoComponent({ video }: { video: Content }) {
     return ranges.length > 1 ? ranges : [];
   }, [video.matches, duration]);
 
-  const seekToTime = (time: number) => {
-    setCurrentTime(time);
-    if (videoRef.current) videoRef.current.currentTime = time;
-  };
+  const seekToTime = useCallback(
+    (time: number) => {
+      setCurrentTime(time);
+      if (videoRef.current) videoRef.current.currentTime = time;
+    },
+    [videoRef],
+  );
 
   // Kept in a ref so the keyboard handler always sees the current bookmarks and filter
   const jumpToAdjacentBookmarkRef = useRef<(direction: 1 | -1) => void>(() => {});
@@ -2507,6 +2511,7 @@ export default function VideoComponent({ video }: { video: Content }) {
             <div
               className={`${isFullscreen ? 'fixed inset-0 z-50 w-screen h-screen overflow-hidden bg-black' : 'relative h-full max-w-full aspect-video overflow-hidden rounded-lg'}`}
               ref={playerContainerRef}
+              data-bookmark-surface
               onMouseMove={handlePlayerMouseMove}
               onMouseDown={settlePointer}
               onMouseLeave={handlePlayerMouseLeave}
@@ -2646,6 +2651,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                       label={bookmarkLabel}
                       screenshotPreviewUrl={screenshotPreviewUrl}
                       onSelect={selectBookmark}
+                      onJump={controlsVisible && !webcamDragging ? seekToTime : undefined}
                       fullscreen
                     />
                   )}
@@ -2907,6 +2913,7 @@ export default function VideoComponent({ video }: { video: Content }) {
           <div
             className="relative mt-auto w-full pt-1 overflow-x-auto [scrollbar-width:none] overflow-y-hidden select-none shrink-0 timeline-wrapper"
             ref={scrollContainerRef}
+            data-bookmark-surface
             onScroll={(e) => {
               const left = e.currentTarget.scrollLeft;
               if (left !== timelineScroll) flushSync(() => setTimelineScroll(left));
@@ -2935,11 +2942,13 @@ export default function VideoComponent({ video }: { video: Content }) {
                   timecodeLeft={timelineScroll}
                   timecodeWidth={timecodeWidth}
                   rulerWidth={duration * pixelsPerSecond}
+                  viewportWidth={containerWidth}
                   duration={duration}
                   icons={bookmarkIcons}
                   label={bookmarkLabel}
                   screenshotPreviewUrl={screenshotPreviewUrl}
                   onSelect={selectBookmark}
+                  onJump={isFullscreen || isInteracting ? undefined : seekToTime}
                   onDelete={handleDeleteBookmark}
                 />
               )}
@@ -3098,12 +3107,6 @@ export default function VideoComponent({ video }: { video: Content }) {
                         const atStart = edge === 'start';
                         const time = atStart ? seg.startTime : seg.endTime;
                         const viewportX = time * pixelsPerSecond - timelineScroll;
-                        const align =
-                          viewportX < 10
-                            ? 'justify-start [--tip:0%]'
-                            : viewportX > containerWidth - 10
-                              ? '-translate-x-full justify-end [--tip:100%]'
-                              : '-translate-x-1/2 justify-center [--tip:50%]';
                         // Give both handles a target even when the segment is only a few pixels wide.
                         const vertical =
                           width < 22 ? (atStart ? 'top-0 h-1/2' : 'bottom-0 h-1/2') : 'inset-y-0';
@@ -3115,28 +3118,22 @@ export default function VideoComponent({ video }: { video: Content }) {
                         return (
                           <div
                             key={edge}
-                            className={`group/edge absolute z-20 w-5 cursor-col-resize hover:z-30 focus-within:z-30 ${vertical} ${atStart ? '-left-[8.5px]' : '-right-[8.5px]'}`}
+                            data-segment-grip
+                            className={`group/edge absolute z-20 w-5 cursor-col-resize hover:z-30 has-focus-visible:outline ${vertical} ${atStart ? '-left-[8.5px]' : '-right-[8.5px]'}`}
                             onMouseDown={(e) => handleResizeMouseDown(e, seg.id, edge)}
                             aria-label={`Resize segment ${edge}`}
                           >
                             {!isInteracting && (
-                              <button
-                                type="button"
-                                aria-label={`Go to segment ${edge}`}
-                                title={`Go to segment ${edge}`}
-                                className={`pointer-events-none absolute left-1/2 flex h-4 w-5 cursor-pointer items-end rounded-sm opacity-0 group-hover/edge:pointer-events-auto group-hover/edge:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${align} ${aboveGrip}`}
-                                onMouseDown={(e) => e.stopPropagation()}
-                                onClick={(e) => {
-                                  e.stopPropagation();
+                              <TimelineJumpButton
+                                label={`Go to segment ${edge}`}
+                                viewportX={viewportX}
+                                viewportWidth={containerWidth}
+                                className={`pointer-events-none left-1/2 h-4 opacity-0 group-hover/edge:pointer-events-auto group-hover/edge:opacity-100 ${aboveGrip}`}
+                                onJump={() => {
                                   setActiveSegmentId(seg.id);
                                   seekToTime(time);
                                 }}
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className="h-2 w-3 bg-accent [clip-path:polygon(0_0,100%_0,var(--tip)_100%)]"
-                                />
-                              </button>
+                              />
                             )}
                           </div>
                         );

@@ -192,6 +192,11 @@ try {
     );
   const button = (name) =>
     page.getByRole("button", { name, exact: typeof name === "string" });
+  const expectArrows = (count) => page.waitForFunction(
+    (n) => [...document.querySelectorAll('[data-timeline-jump]')]
+      .filter((el) => el.checkVisibility({ opacityProperty: true })).length === n,
+    count, { timeout: 2000 },
+  );
   const toolsMenu = page.getByRole("group", { name: "Video tools" });
   const toolAction = (name) =>
     toolsMenu.getByRole("button", { name, exact: true });
@@ -351,6 +356,18 @@ try {
     { session, bookmarks, clip, segments: combined.Segments },
   );
   const marker = button(`Clip Saved at ${bookmarks[0].time}`);
+  // The clip's bookmark and the segment end coincide. Only the hovered control gets an arrow.
+  const endGrip = page.getByLabel("Resize segment end", { exact: true }).first();
+  const endJump = button("Go to segment end").first();
+  await endGrip.hover();
+  await expectArrows(1);
+  assert.equal(await endJump.evaluate((el) => getComputedStyle(el).opacity), "1");
+  await endJump.focus();
+  await marker.hover();
+  await button(`Go to Clip Saved at ${bookmarks[0].time}`).waitFor();
+  await expectArrows(1);
+  await player.hover();
+  await expectArrows(0);
   await marker.click();
   await button("Open Clip").waitFor();
   await page.keyboard.press("Escape");
@@ -743,6 +760,42 @@ try {
       await player.hover();
       await button("Enter Fullscreen").click();
     }
+    for (const [id, seconds, name] of [
+      [31, 5.5, "Kill"], [26, 7, "Replay Saved"], [28, 9, "Clip Saved"], [33, 3.125, "Manual"],
+    ]) {
+      const icon = page.locator(`[data-bookmark-control="${id}"]`).first();
+      const point = await icon.evaluate((el) => {
+        const line = el.querySelector("line");
+        const tip = new DOMPoint(line.x2.baseVal.value, line.y2.baseVal.value).matrixTransform(line.getScreenCTM());
+        return { x: tip.x, y: tip.y };
+      });
+      await seek(1);
+      await page.mouse.move(point.x + 2, point.y + (fullscreen ? 4 : 25));
+      const jump = button(new RegExp(`^Go to ${name} at `));
+      await jump.waitFor();
+      await expectArrows(1);
+      await expectPausedAt(1);
+      const glyph = await jump.locator("span").boundingBox();
+      assert.ok(Math.abs(glyph.x + glyph.width / 2 - point.x) < 1);
+      await jump.click();
+      await expectPausedAt(seconds);
+      assert.equal(await button(/^Open (Clip|Replay)$/).count(), 0);
+      await seek(1);
+      await player.evaluate((v) => v.play());
+      await jump.click();
+      await expectPlayingFrom(seconds);
+      await player.hover();
+      await expectArrows(0);
+    }
+    // These two icons share an instant. Hovering each identifies it without adding a second arrow.
+    for (const [id, name] of [[20, "Screenshot Saved"], [21, "Clip Saved"]]) {
+      const icon = page.locator(`[data-bookmark-control="${id}"]`).first();
+      await icon.hover();
+      await button(`Go to ${name} at 00:00:08`).waitFor();
+      await expectArrows(1);
+    }
+    await player.hover();
+    await expectArrows(0);
     const pairButton = (i) =>
       button(`Screenshot Saved at ${times[i]}, ${(i % 2) + 1} of 2`).first();
     await seek(2);

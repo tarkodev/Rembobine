@@ -4,6 +4,7 @@ import { Skull, type LucideIcon } from 'lucide-react';
 import { BookmarkType, type Bookmark } from '../Models/types';
 import type { BookmarkRange } from '../Utils/BookmarkUtils';
 import { formatTime, formatTimecode, timeStringToSeconds } from '../Utils/NumberUtils';
+import TimelineJumpButton from './TimelineJumpButton';
 
 interface BookmarkTrackProps {
   bookmarks: Bookmark[];
@@ -14,9 +15,11 @@ interface BookmarkTrackProps {
   label: (type: BookmarkType) => string;
   screenshotPreviewUrl: (bookmark: Bookmark) => string;
   onSelect: (bookmark: Bookmark, trigger: HTMLElement) => void;
+  onJump?: (time: number) => void;
   onDelete?: (id: number) => void;
   fullscreen?: boolean;
   rulerWidth?: number;
+  viewportWidth?: number;
   timecodeLeft?: number;
   timecodeWidth?: number;
 }
@@ -34,6 +37,107 @@ function markerTimeLabel({ bookmark, time }: Marker) {
 const MARKER_WIDTH = 22;
 const MARKER_PITCH = MARKER_WIDTH + 4;
 const PREVIEW_WIDTH = 160;
+const stemHeight = (row: number, fullscreen: boolean) => (fullscreen ? 9 : 12) + row * MARKER_PITCH;
+
+function BookmarkJump({
+  markers,
+  positions,
+  width,
+  duration,
+  viewportLeft,
+  viewportWidth,
+  fullscreen,
+  label,
+  onJump,
+}: {
+  markers: Marker[];
+  positions: { center: number; row: number }[];
+  width: number;
+  duration: number;
+  viewportLeft: number;
+  viewportWidth: number;
+  fullscreen: boolean;
+  label: BookmarkTrackProps['label'];
+  onJump: (time: number) => void;
+}) {
+  const layer = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState<Marker | null>(null);
+
+  useEffect(() => {
+    const origin = layer.current!;
+    const surface = origin.closest<HTMLElement>('[data-bookmark-surface]')!;
+    const clear = () => setActive(null);
+    const move = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || event.pointerType === 'touch') return clear();
+      if (origin.contains(target)) return;
+      if (event.buttons || target.closest('[data-segment-grip]')) return clear();
+      const icon = target.closest<HTMLElement>('[data-bookmark-control]');
+      if (!icon && target.closest('button')) return clear();
+      const bounds = origin.getBoundingClientRect();
+      const x = event.clientX - bounds.left;
+      const above = bounds.bottom - event.clientY;
+      if (x < viewportLeft || x > viewportLeft + viewportWidth) return clear();
+      if (!icon && (above > bounds.height || (fullscreen && above < -10))) return clear();
+      let closest: Marker | null = null;
+      let distance = 10;
+      for (let i = 0; i < positions.length; i++) {
+        const marker = markers[i];
+        const tip = (marker.time / duration) * width;
+        if (tip < viewportLeft || tip > viewportLeft + viewportWidth) continue;
+        if (icon) {
+          if (marker.bookmark.id === Number(icon.dataset.bookmarkControl)) {
+            closest = marker;
+            break;
+          }
+          continue;
+        }
+        const { center, row } = positions[i];
+        const height = stemHeight(row, fullscreen);
+        if (above > height) continue;
+        // Follow a displaced icon's diagonal stem, then its timestamp down the timeline.
+        const stemX = tip + (center - tip) * (Math.max(0, above) / height);
+        const delta = Math.abs(stemX - x);
+        if (delta < distance) {
+          distance = delta;
+          closest = marker;
+        }
+      }
+      setActive(closest);
+    };
+    clear();
+    surface.addEventListener('pointermove', move);
+    surface.addEventListener('pointerover', move);
+    surface.addEventListener('pointerleave', clear);
+    surface.addEventListener('pointercancel', clear);
+    surface.addEventListener('scroll', clear);
+    window.addEventListener('blur', clear);
+    return () => {
+      surface.removeEventListener('pointermove', move);
+      surface.removeEventListener('pointerover', move);
+      surface.removeEventListener('pointerleave', clear);
+      surface.removeEventListener('pointercancel', clear);
+      surface.removeEventListener('scroll', clear);
+      window.removeEventListener('blur', clear);
+    };
+  }, [markers, positions, width, duration, viewportLeft, viewportWidth, fullscreen]);
+
+  const x = active ? (active.time / duration) * width : 0;
+  return (
+    <div ref={layer} className="pointer-events-none absolute inset-0 z-20">
+      {active && (
+        <TimelineJumpButton
+          label={`Go to ${label(active.bookmark.type)} at ${active.bookmark.time}`}
+          viewportX={x - viewportLeft}
+          viewportWidth={viewportWidth}
+          className={`pointer-events-auto bottom-0 ${fullscreen ? 'h-[9px]' : 'h-3'}`}
+          style={{ left: x }}
+          onJump={() => onJump(active.time)}
+        />
+      )}
+    </div>
+  );
+}
 
 // Fit the icons near their timestamps with a fixed gap. Adjacent runs slide together
 // continuously as zoom changes. Additional rows are needed only when one row is full.
@@ -113,9 +217,11 @@ export default memo(function BookmarkTrack({
   label,
   screenshotPreviewUrl,
   onSelect,
+  onJump,
   onDelete,
   fullscreen = false,
   rulerWidth,
+  viewportWidth,
   timecodeLeft = 0,
   timecodeWidth = 0,
 }: BookmarkTrackProps) {
@@ -223,12 +329,12 @@ export default memo(function BookmarkTrack({
             anchor: hasPreview ? trigger.getBoundingClientRect() : undefined,
           });
         const Icon = icons[bookmark.type] ?? Skull;
-        const stem = (fullscreen ? 9 : 12) + row * MARKER_PITCH;
+        const stem = stemHeight(row, fullscreen);
         return (
           <button
             key={bookmark.id}
             type="button"
-            data-bookmark-control
+            data-bookmark-control={bookmark.id}
             aria-label={`${label(bookmark.type)} at ${bookmark.time}${ordinal ? `, ${ordinal}` : ''}`}
             title={hasPreview ? undefined : markerDescription(marker)}
             aria-describedby={preview ? previewId : undefined}
@@ -304,6 +410,19 @@ export default memo(function BookmarkTrack({
           </button>
         );
       })}
+      {onJump && positions.length > 0 && (
+        <BookmarkJump
+          markers={markers}
+          positions={positions}
+          width={width}
+          duration={duration}
+          viewportLeft={timecodeLeft}
+          viewportWidth={viewportWidth ?? width}
+          fullscreen={fullscreen}
+          label={label}
+          onJump={onJump}
+        />
+      )}
     </div>
   );
 });
