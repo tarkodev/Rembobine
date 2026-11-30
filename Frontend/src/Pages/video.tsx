@@ -1432,9 +1432,9 @@ export default function VideoComponent({ video }: { video: Content }) {
       const url = new URL('/api/screenshots', mediaOrigin);
       url.searchParams.set('game', video.game);
       url.searchParams.set('sourceVideoId', video.id);
-      if (video.type === 'Buffer') {
-        url.searchParams.set('frameTime', String(v.currentTime));
-      }
+      url.searchParams.set('frameTime', String(v.currentTime));
+      const liveSnapshot = video.id.startsWith('live-');
+      if (liveSnapshot) url.searchParams.set('livePath', video.filePath);
       const image = await new Promise<Blob | null>((resolve) =>
         canvas.toBlob(resolve, 'image/png'),
       );
@@ -1442,6 +1442,11 @@ export default function VideoComponent({ video }: { video: Content }) {
 
       const response = await fetch(url, { method: 'POST', body: image });
       if (!response.ok) throw new Error(`Screenshot save failed (${response.status})`);
+      if (liveSnapshot) {
+        // The back stack retains this snapshot even after its recording finishes or splits.
+        const bookmark: Bookmark | null = await response.json();
+        if (bookmark) video.bookmarks = [...video.bookmarks, bookmark];
+      }
       setScreenshotStatus('saved');
     } catch (error) {
       console.error('Could not save screenshot:', error);
@@ -2116,9 +2121,12 @@ export default function VideoComponent({ video }: { video: Content }) {
     const snapshot = bookmarks.filter(
       (b) => !bookmarkMediaNames[b.type] || !b.mediaId || getBookmarkMedia(b),
     );
-    if (recording?.filePath !== video.filePath) return snapshot;
+    const source =
+      recording?.filePath === video.filePath
+        ? recording
+        : appState.content.find((c) => c.type === 'Session' && c.filePath === video.filePath);
     const ids = new Set(snapshot.map((b) => b.id));
-    const added = recording?.bookmarks?.filter(
+    const added = source?.bookmarks?.filter(
       (b) =>
         (b.type === BookmarkType.ClipSaved ||
           b.type === BookmarkType.ScreenshotSaved ||
@@ -2129,7 +2137,15 @@ export default function VideoComponent({ video }: { video: Content }) {
         timeStringToSeconds(b.time) <= duration,
     );
     return added?.length ? [...snapshot, ...added] : snapshot;
-  }, [video.id, video.filePath, video.bookmarks, appState.recording, getBookmarkMedia, duration]);
+  }, [
+    video.id,
+    video.filePath,
+    video.bookmarks,
+    appState.recording,
+    appState.content,
+    getBookmarkMedia,
+    duration,
+  ]);
 
   const availableBookmarkTypes = useMemo(() => {
     const order = [

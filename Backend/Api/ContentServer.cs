@@ -2,6 +2,7 @@ using Serilog;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using System.Web;
 using Segra.Backend.Auth;
 using Segra.Backend.Media;
@@ -332,9 +333,12 @@ namespace Segra.Backend.Api
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
                 double? frameTime = double.TryParse(request.QueryString["frameTime"], CultureInfo.InvariantCulture, out var seconds) ? seconds : null;
-                await ScreenshotService.SavePlayerFrameAsync(request.InputStream, request.ContentLength64,
-                    request.QueryString["game"], timeout.Token, request.QueryString["sourceVideoId"] ?? request.QueryString["replayId"], frameTime);
+                var bookmark = await ScreenshotService.SavePlayerFrameAsync(request.InputStream, request.ContentLength64,
+                    request.QueryString["game"], timeout.Token, request.QueryString["sourceVideoId"] ?? request.QueryString["replayId"], frameTime,
+                    request.QueryString["livePath"]);
                 response.StatusCode = (int)HttpStatusCode.Created;
+                response.ContentType = "application/json";
+                await JsonSerializer.SerializeAsync(response.OutputStream, bookmark, JsonSerializerOptions.Web);
             }
             catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
             {

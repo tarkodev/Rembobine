@@ -204,9 +204,31 @@ try {
   const create = button(/^Create Clips?$/);
   const add = button("Add Segment");
   const options = button("Segment options");
+  const speed = button("Change playback speed");
+  await seek(0);
+  await player.hover();
+  for (const paused of [true, false]) {
+    await speed.click();
+    assert.equal(await speed.getAttribute("aria-expanded"), "true");
+    await player.click();
+    assert.equal(await speed.getAttribute("aria-expanded"), "false");
+    assert.equal(await player.evaluate((video) => video.paused), paused);
+    await player.click();
+    assert.equal(await player.evaluate((video) => video.paused), !paused);
+  }
   assert.equal(await button(/^Set (start|end) here/i).count(), 0);
   assert.equal(await button(/^Play segment/i).count(), 0);
   await seek(1.25);
+  const [upload] = await Promise.all([
+    page.waitForRequest((request) =>
+      request.method() === "POST" && new URL(request.url()).pathname === "/api/screenshots"
+    ),
+    button("Save Frame as Screenshot").click(),
+  ]);
+  const capture = new URL(upload.url()).searchParams;
+  assert.equal(capture.get("sourceVideoId"), session.id);
+  assert.equal(capture.get("frameTime"), "1.25");
+  assert.equal(upload.postDataBuffer().subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   await add.click();
   await create.click();
   const first = (await lastExport()).Segments[0];
@@ -333,7 +355,6 @@ try {
   await isPlayingFile("X:/clip.mp4");
   await player.hover();
   await button("Enter Fullscreen").click();
-  const speed = button("Change playback speed");
   await speed.click();
   await page.keyboard.press("Escape");
   assert.equal(await speed.getAttribute("aria-expanded"), "false");

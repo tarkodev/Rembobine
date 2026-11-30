@@ -109,8 +109,8 @@ namespace Segra.Backend.Media
         internal static Task<string> SaveOutputFrameAsync(OutputFrame frame, string game) =>
             SaveAsync(game, path => EncodePngAsync(frame, path));
 
-        internal static async Task SavePlayerFrameAsync(Stream png, long length, string? game, CancellationToken cancellationToken,
-            string? sourceVideoId = null, double? frameTime = null)
+        internal static async Task<Bookmark?> SavePlayerFrameAsync(Stream png, long length, string? game, CancellationToken cancellationToken,
+            string? sourceVideoId = null, double? frameTime = null, string? livePath = null)
         {
             byte[] header = new byte[PngHeaderBytes];
             await png.ReadExactlyAsync(header, cancellationToken);
@@ -124,6 +124,13 @@ namespace Segra.Backend.Media
 
             var library = AppState.Instance.Content;
             var source = library.FirstOrDefault(c => c.Id == sourceVideoId);
+            // Snapshot IDs live only in the player. The recording keeps its path when it enters the library.
+            bool liveSource = sourceVideoId?.StartsWith("live-", StringComparison.Ordinal) == true && !string.IsNullOrEmpty(livePath);
+            Content? SavedSession() => AppState.Instance.Content.FirstOrDefault(c =>
+                c.Type == Content.ContentType.Session && string.Equals(c.FilePath, livePath, PathComparison));
+            if (liveSource)
+                source = SavedSession() ?? new Content { Id = sourceVideoId!, FilePath = livePath! };
+
             Task<string> SaveImage() => SaveAsync(game, async path =>
             {
                 await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
@@ -133,30 +140,43 @@ namespace Segra.Backend.Media
                     throw new EndOfStreamException("Screenshot upload was incomplete.");
             }, source);
 
-            var replay = source?.Type == Content.ContentType.Buffer ? source : null;
-            if (replay == null || frameTime is not double seconds || !double.IsFinite(seconds) || seconds < 0 || seconds > replay.Duration.TotalSeconds)
+            if (source == null || frameTime is not double seconds || !double.IsFinite(seconds)
+                || seconds < 0 || seconds >= TimeSpan.MaxValue.TotalSeconds)
             {
                 await SaveImage();
-                return;
+                return null;
             }
 
             var position = TimeSpan.FromSeconds(seconds);
+            var direct = new Bookmark { Type = BookmarkType.ScreenshotSaved, Time = position };
             IEnumerable<Bookmark> FrameBookmarks(IEnumerable<Bookmark> markers, TimeSpan maxTime)
             {
                 foreach (var marker in markers)
                 {
-                    if (replay.GetReplayStart(marker) is not TimeSpan start) continue;
+                    if (source.GetReplayStart(marker) is not TimeSpan start) continue;
                     var time = start + position;
                     if (time >= TimeSpan.Zero && time <= maxTime)
                         yield return new Bookmark { Type = BookmarkType.ScreenshotSaved, Time = time };
                 }
             }
 
+            bool projectReplay = source.Type == Content.ContentType.Buffer && position <= source.Duration;
             var recording = AppState.Instance.Recording;
-            var liveMark = recording == null ? null : FrameBookmarks(recording.GetBookmarks(), TimeSpan.MaxValue).FirstOrDefault();
-            using var pending = liveMark == null ? null : recording!.BeginLinkedBookmark(liveMark);
+            Bookmark? liveMark = null;
+            if (liveSource && string.Equals(recording?.FilePath, livePath, PathComparison))
+                liveMark = direct;
+            else if (projectReplay && recording != null)
+                liveMark = FrameBookmarks(recording.GetBookmarks(), TimeSpan.MaxValue).FirstOrDefault();
+
+            using var pending = liveMark == null ? null : recording?.BeginLinkedBookmark(liveMark);
             string mediaId = await SaveImage();
+            direct.MediaId = mediaId;
             pending?.Complete(mediaId);
+            var target = liveSource ? SavedSession() : source;
+            if (target != null && (!liveSource || pending == null))
+                await ContentService.AddBookmarks(target.Id, [direct]);
+
+            if (!projectReplay) return direct;
             foreach (var session in library.Where(c => c.Type == Content.ContentType.Session))
             {
                 var marks = FrameBookmarks(session.GetBookmarks(), session.Duration).ToList();
@@ -165,6 +185,7 @@ namespace Segra.Backend.Media
                 if (marks.Count > 0)
                     await ContentService.AddBookmarks(session.Id, marks);
             }
+            return direct;
         }
 
         private static async Task<string> SaveAsync(string? game, Func<string, Task> writePng, Content? source = null)
