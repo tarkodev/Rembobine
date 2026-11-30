@@ -317,6 +317,8 @@ export default function VideoComponent({ video }: { video: Content }) {
 
     const handleClickOutside = (event: MouseEvent) => {
       if (!speedDropdownRef.current?.contains(event.target as Node)) {
+        // A click on the video dismisses the menu before it reaches the playback handler.
+        if (event.target === videoRef.current) event.stopPropagation();
         setShowSpeedMenu(false);
         speedButtonRef.current?.blur();
       }
@@ -329,10 +331,10 @@ export default function VideoComponent({ video }: { video: Content }) {
       }
     };
 
-    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('click', handleClickOutside, true);
     document.addEventListener('keydown', handleEscape);
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('click', handleClickOutside, true);
       document.removeEventListener('keydown', handleEscape);
     };
   }, [showSpeedMenu]);
