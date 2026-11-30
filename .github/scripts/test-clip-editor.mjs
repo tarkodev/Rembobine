@@ -261,6 +261,13 @@ try {
     await grip.hover({ position: { x: 7, y: 5 } });
     assert.equal(await opacity(jump), "1");
     assert.equal(await opacity(opposite), "0");
+    const handle = await grip.boundingBox();
+    const triangle = await jump.locator('[aria-hidden="true"]').boundingBox();
+    const tipX = triangle.x + triangle.width / 2;
+    assert.ok(Math.abs(tipX - (handle.x + handle.width / 2)) < 1);
+    assert.ok(Math.abs(triangle.y + triangle.height - handle.y) < 1);
+    await page.mouse.move(tipX, triangle.y + 2, { steps: 8 });
+    assert.equal(await opacity(jump), "1");
     await expectPausedAt(8);
     await jump.click({ position: { x: 3, y: 8 } });
     await expectPausedAt(time);

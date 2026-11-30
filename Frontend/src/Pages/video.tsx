@@ -34,8 +34,6 @@ import type { LucideIcon, LucideProps } from 'lucide-react';
 import { Icon } from 'lucide-react';
 import { crosshair2Dot, soccerBall } from '@lucide/lab';
 import {
-  ArrowLeftToLine,
-  ArrowRightToLine,
   Trash2,
   Settings,
   SquarePlus,
@@ -3004,7 +3002,7 @@ export default function VideoComponent({ video }: { video: Content }) {
               }}
             >
               <div
-                className="timeline-container bg-base-300 border border-base-400 rounded-lg relative h-[50px] w-full overflow-hidden"
+                className="timeline-container bg-base-300 border border-base-400 rounded-lg relative h-[50px] w-full overflow-x-clip"
                 onClick={handleTimelineClick}
                 onMouseDown={(e) => {
                   if (e.button !== 0 || e.target !== e.currentTarget) return;
@@ -3100,20 +3098,24 @@ export default function VideoComponent({ video }: { video: Content }) {
                         const atStart = edge === 'start';
                         const time = atStart ? seg.startTime : seg.endTime;
                         const viewportX = time * pixelsPerSecond - timelineScroll;
-                        const Icon = atStart ? ArrowLeftToLine : ArrowRightToLine;
                         const align =
                           viewportX < 10
-                            ? ''
+                            ? 'justify-start [--tip:0%]'
                             : viewportX > containerWidth - 10
-                              ? '-translate-x-full'
-                              : '-translate-x-1/2';
+                              ? '-translate-x-full justify-end [--tip:100%]'
+                              : '-translate-x-1/2 justify-center [--tip:50%]';
                         // Give both handles a target even when the segment is only a few pixels wide.
                         const vertical =
                           width < 22 ? (atStart ? 'top-0 h-1/2' : 'bottom-0 h-1/2') : 'inset-y-0';
+                        // Bridge the lower grip to its button above the track on very short segments.
+                        const aboveGrip =
+                          width < 22 && !atStart
+                            ? 'bottom-[200%] after:absolute after:inset-x-0 after:top-full after:h-6'
+                            : 'bottom-full';
                         return (
                           <div
                             key={edge}
-                            className={`group/edge absolute z-20 w-5 cursor-col-resize hover:z-30 focus-within:z-30 ${vertical} ${atStart ? '-left-2.5' : '-right-2.5'}`}
+                            className={`group/edge absolute z-20 w-5 cursor-col-resize hover:z-30 focus-within:z-30 ${vertical} ${atStart ? '-left-[8.5px]' : '-right-[8.5px]'}`}
                             onMouseDown={(e) => handleResizeMouseDown(e, seg.id, edge)}
                             aria-label={`Resize segment ${edge}`}
                           >
@@ -3122,7 +3124,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                                 type="button"
                                 aria-label={`Go to segment ${edge}`}
                                 title={`Go to segment ${edge}`}
-                                className={`pointer-events-none absolute bottom-px left-1/2 grid size-5 cursor-pointer place-items-center rounded bg-base-300 text-accent opacity-0 shadow-sm ring-1 ring-accent/60 group-hover/edge:pointer-events-auto group-hover/edge:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${align}`}
+                                className={`pointer-events-none absolute left-1/2 flex h-4 w-5 cursor-pointer items-end rounded-sm opacity-0 group-hover/edge:pointer-events-auto group-hover/edge:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${align} ${aboveGrip}`}
                                 onMouseDown={(e) => e.stopPropagation()}
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -3130,7 +3132,10 @@ export default function VideoComponent({ video }: { video: Content }) {
                                   seekToTime(time);
                                 }}
                               >
-                                <Icon className="size-3.5" />
+                                <span
+                                  aria-hidden="true"
+                                  className="h-2 w-3 bg-accent [clip-path:polygon(0_0,100%_0,var(--tip)_100%)]"
+                                />
                               </button>
                             )}
                           </div>
