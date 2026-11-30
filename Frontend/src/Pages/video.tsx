@@ -747,8 +747,9 @@ export default function VideoComponent({ video }: { video: Content }) {
         const vidEl = videoRef.current;
 
         if (key === 'k') {
+          if (isModalOpen || target.closest?.('dialog')) return;
           e.preventDefault();
-          vidEl?.pause();
+          if (!e.repeat) handlePlayPause();
           return;
         }
         if (key === 'j' || key === 'l') {
