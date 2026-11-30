@@ -3,7 +3,7 @@ import { Reorder } from 'framer-motion';
 import { GripVertical, Merge } from 'lucide-react';
 import { Content, ContentType } from '../Models/types';
 import { useAppState } from '../Context/AppStateContext';
-import { contentTypeToFolderName } from '../Utils/FileUtils';
+import { contentTypeToFolderName, getThumbnailUrl } from '../Utils/FileUtils';
 import Button from './Button';
 
 interface MergeModalProps {
@@ -56,7 +56,7 @@ export default function MergeModal({ items, slow, onMerge, onClose }: MergeModal
 
   const thumbnailUrl = (item: Content) => {
     const thumbnailPath = `${cacheFolder}/thumbnails/${contentTypeToFolderName(item.type)}/${item.id}.jpeg`;
-    return `http://localhost:2222/api/thumbnail?input=${encodeURIComponent(thumbnailPath)}`;
+    return getThumbnailUrl(thumbnailPath);
   };
 
   return (

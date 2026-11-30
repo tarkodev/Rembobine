@@ -1,3 +1,4 @@
+import { getContentFileUrl } from '../Utils/FileUtils';
 import React, { useEffect, useState, useRef, useMemo, memo } from 'react';
 import { AiProgress } from '../Models/types';
 
@@ -93,7 +94,7 @@ const AiContentCard: React.FC<AiContentCardProps> = ({ progress }) => {
 
   // Memoize video URL and kill bookmarks to prevent re-renders
   const videoUrl = useMemo(() => {
-    return `http://localhost:2222/api/content?input=${encodeURIComponent(progress.content.filePath)}&type=${progress.content.type.toLowerCase()}`;
+    return `${getContentFileUrl(progress.content.filePath)}&type=${progress.content.type.toLowerCase()}`;
   }, [progress.content.filePath, progress.content.type]);
 
   // Get all bookmarks

@@ -5,7 +5,12 @@ import { Content, BookmarkType, Segment, Bookmark } from '../Models/types';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import { useSettings, useSettingsUpdater } from '../Context/SettingsContext';
 import { useAppState, usePatchContent } from '../Context/AppStateContext';
-import { contentTypeToFolderName, getContentFileUrl } from '../Utils/FileUtils';
+import {
+  contentTypeToFolderName,
+  getContentFileUrl,
+  getThumbnailUrl,
+  mediaOrigin,
+} from '../Utils/FileUtils';
 import { getScreenshotMediaId, screenshotKey } from '../Utils/ScreenshotUtils';
 import {
   findSourceExcerpts,
@@ -164,7 +169,7 @@ function getIconMapping(igdbId?: number): Record<BookmarkType, LucideIcon> {
 }
 
 const thumbnailAtTimeUrl = (videoPath: string, time: number) =>
-  `http://localhost:2222/api/thumbnail?input=${encodeURIComponent(videoPath)}&time=${time}`;
+  `${getThumbnailUrl(videoPath)}&time=${time}`;
 
 const fetchThumbnailAtTime = async (videoPath: string, timeInSeconds: number): Promise<string> => {
   const response = await fetch(thumbnailAtTimeUrl(videoPath, timeInSeconds));
@@ -1424,7 +1429,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     try {
       const canvas = drawCurrentFrame();
       if (!canvas) throw new Error('No video frame available');
-      const url = new URL('http://localhost:2222/api/screenshots');
+      const url = new URL('/api/screenshots', mediaOrigin);
       url.searchParams.set('game', video.game);
       url.searchParams.set('sourceVideoId', video.id);
       if (video.type === 'Buffer') {
@@ -1823,13 +1828,13 @@ export default function VideoComponent({ video }: { video: Content }) {
     const live = video.id.startsWith('live-') ? `&live=${video.id}` : '';
     // Start decoding at the linked position so a paused player never presents frame zero first.
     const start = requestedTime > 0 && Number.isFinite(requestedTime) ? `#t=${requestedTime}` : '';
-    return `http://localhost:2222/api/content?input=${encodeURIComponent(video.filePath)}&type=${video.type.toLowerCase()}${live}${start}`;
+    return `${getContentFileUrl(video.filePath)}&type=${video.type.toLowerCase()}${live}${start}`;
   };
 
   // Get audio waveform URL - waveforms are stored in AppData
   const getWaveformPath = (): string => {
     const waveformPath = `${appState.cacheFolder}/waveforms/${contentTypeToFolderName(video.type)}/${video.id}.peaks.json`;
-    return `http://localhost:2222/api/content?input=${encodeURIComponent(waveformPath)}&type=${video.type.toLowerCase()}`;
+    return `${getContentFileUrl(waveformPath)}&type=${video.type.toLowerCase()}`;
   };
 
   // Handle video upload operation

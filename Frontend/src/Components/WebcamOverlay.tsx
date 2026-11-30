@@ -1,3 +1,4 @@
+import { getContentFileUrl } from '../Utils/FileUtils';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { WebcamLayer } from '../Models/types';
 import { useWebcamHidden } from './WebcamToggle';
@@ -284,7 +285,7 @@ export default function WebcamOverlay({
     if (drag.moved) onChange(position.x, position.y, position.size);
   };
 
-  const src = `http://localhost:2222/api/content?input=${encodeURIComponent(layer.filePath)}`;
+  const src = getContentFileUrl(layer.filePath);
 
   return (
     <div

@@ -1,3 +1,4 @@
+import { getThumbnailUrl } from '../Utils/FileUtils';
 import { useEffect, useState } from 'react';
 import { Recording } from '../Models/types';
 import { useSelectedVideo } from '../Context/SelectedVideoContext';
@@ -48,9 +49,7 @@ export default function LiveSessionCard({
     const attempt = async () => {
       const time = Math.max(0, Math.floor((Date.now() - startMs) / 1000 - 1));
       try {
-        const response = await fetch(
-          `http://localhost:2222/api/thumbnail?input=${encodeURIComponent(filePath)}&time=${time}&width=960`,
-        );
+        const response = await fetch(`${getThumbnailUrl(filePath)}&time=${time}&width=960`);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const blob = await response.blob();
         if (await isFullyBlack(blob)) throw new Error('Black frame');

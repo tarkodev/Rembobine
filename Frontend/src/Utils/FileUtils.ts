@@ -3,8 +3,18 @@ import { ContentType } from '../Models/types';
 
 export const getFileName = (path: string) => path.split(/[\\/]/).pop();
 
+const requestedPort = Number(new URLSearchParams(window.location.search).get('mediaPort'));
+const mediaPort =
+  Number.isInteger(requestedPort) && requestedPort > 0 && requestedPort <= 65535
+    ? requestedPort
+    : 2222;
+export const mediaOrigin = `http://localhost:${mediaPort}`;
+
+export const getThumbnailUrl = (filePath: string) =>
+  `${mediaOrigin}/api/thumbnail?input=${encodeURIComponent(filePath)}`;
+
 export const getContentFileUrl = (filePath: string) =>
-  'http://localhost:2222/api/content?input=' + encodeURIComponent(filePath);
+  `${mediaOrigin}/api/content?input=${encodeURIComponent(filePath)}`;
 
 export const openFileLocation = (filePath: string) => {
   if (!filePath) return;

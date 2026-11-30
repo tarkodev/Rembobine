@@ -36,7 +36,7 @@ namespace Segra.Backend.Auth
                 _ = ExpirePendingAsync(state, _pendingTimeout.Token);
             }
 
-            string redirect = $"{ContentServer.Prefix.TrimEnd('/')}{CallbackPath}?state={state}";
+            string redirect = $"http://localhost:{ContentServer.Port}{CallbackPath}?state={state}";
             string url = $"{ApiBase}/auth/login/discord?desktop_redirect={Uri.EscapeDataString(redirect)}";
 
             Log.Information("Opening Discord login in the default browser");

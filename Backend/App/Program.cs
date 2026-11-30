@@ -257,10 +257,7 @@ namespace Segra.Backend.App
                     });
                 }
 
-                Task.Run(() =>
-                {
-                    ContentServer.StartServer(ContentServer.Prefix);
-                });
+                ContentServer.StartServer();
 
                 IsFirstRun = !SettingsService.LoadSettings();
                 hasLoadedInitialSettings = true;
@@ -415,7 +412,9 @@ namespace Segra.Backend.App
                 stateInit.ContinueWith(_ => OBSService.InitializeAsync(), TaskScheduler.Default);
 #endif
 
-                appUrl = IsDebugMode ? "http://localhost:2882" : $"{frontendServer.Result}/index.html?v={frontendBuildId}";
+                appUrl = IsDebugMode
+                    ? $"http://localhost:2882/?mediaPort={ContentServer.Port}"
+                    : $"{frontendServer.Result}/index.html?v={frontendBuildId}&mediaPort={ContentServer.Port}";
                 Log.Information("Serving React app at {AppUrl}", appUrl);
 
                 // The message loop outlives every window, so closing to tray can destroy the

@@ -1,3 +1,4 @@
+import { getThumbnailUrl } from '../Utils/FileUtils';
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useUploads, type UploadProgress } from '../Context/UploadContext';
@@ -13,9 +14,7 @@ export default function UploadCard({ upload }: UploadCardProps) {
   const [isCancelling, setIsCancelling] = useState(false);
   const isUploading = upload.status === 'uploading';
 
-  const thumbnailUrl = upload.thumbnailPath
-    ? `http://localhost:2222/api/thumbnail?input=${encodeURIComponent(upload.thumbnailPath)}`
-    : null;
+  const thumbnailUrl = upload.thumbnailPath ? getThumbnailUrl(upload.thumbnailPath) : null;
 
   const handleCancel = () => {
     setIsCancelling(true);

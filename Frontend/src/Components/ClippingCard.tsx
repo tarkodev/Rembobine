@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useClipping } from '../Hooks/useClipping';
 import { useAppState } from '../Context/AppStateContext';
-import { contentTypeToFolderName } from '../Utils/FileUtils';
+import { contentTypeToFolderName, getThumbnailUrl } from '../Utils/FileUtils';
 import { X } from 'lucide-react';
 import CircularProgress from './CircularProgress';
 
@@ -22,7 +22,7 @@ const ClippingCard: React.FC<ClippingCardProps> = ({ clipping }) => {
   const thumbnailUrl = (() => {
     if (!firstSegment?.contentId) return null;
     const thumbnailPath = `${appState.cacheFolder}/thumbnails/${contentTypeToFolderName(firstSegment.type)}/${firstSegment.contentId}.jpeg`;
-    return `http://localhost:2222/api/thumbnail?input=${encodeURIComponent(thumbnailPath)}`;
+    return getThumbnailUrl(thumbnailPath);
   })();
 
   useEffect(() => {

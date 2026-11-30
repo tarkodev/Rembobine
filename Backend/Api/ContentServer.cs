@@ -1,6 +1,7 @@
 using Serilog;
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Web;
 using Segra.Backend.Auth;
 using Segra.Backend.Media;
@@ -11,30 +12,49 @@ namespace Segra.Backend.Api
 {
     internal class ContentServer
     {
-        internal const string Prefix = "http://localhost:2222/";
+        internal static int Port { get; private set; }
 
-        private static readonly HttpListener _httpListener = new();
-        private static CancellationTokenSource? _cancellationTokenSource;
-
-        public static void StartServer(string prefix)
+        public static void StartServer()
         {
-            _httpListener.Prefixes.Add(prefix);
-            _httpListener.Start();
-            Log.Information("Server started at {Prefix}", prefix);
+            // Prefer the historical port for existing clients and desktop sign-in links.
+            // Windows can reserve that entire range even when no process is listening.
+            int port = 2222;
+            for (int attempt = 0; ; attempt++)
+            {
+                var listener = new HttpListener();
+                string prefix = $"http://localhost:{port}/";
+                listener.Prefixes.Add(prefix);
+                try
+                {
+                    listener.Start();
+                }
+                catch (HttpListenerException ex)
+                {
+                    listener.Close();
+                    if (attempt >= 5) throw;
+                    Log.Warning(ex, "Media port {Port} unavailable, selecting a free loopback port", port);
+                    using var probe = new TcpListener(IPAddress.Loopback, 0);
+                    probe.Start();
+                    port = ((IPEndPoint)probe.LocalEndpoint).Port;
+                    continue;
+                }
 
-            _cancellationTokenSource = new();
-            _ = Task.Run(() => AcceptRequestsAsync(_cancellationTokenSource.Token));
+                Port = port;
+                Log.Information("Server started at {Prefix}", prefix);
+                _ = AcceptRequestsAsync(listener);
+                return;
+            }
         }
 
-        private static async Task AcceptRequestsAsync(CancellationToken cancellationToken)
+        private static async Task AcceptRequestsAsync(HttpListener listener)
         {
             Log.Information("ContentServer now accepting requests");
 
-            while (!cancellationToken.IsCancellationRequested && _httpListener.IsListening)
+            while (listener.IsListening)
             {
                 try
                 {
-                    var context = await _httpListener.GetContextAsync();
+                    var context = await listener.GetContextAsync();
                     _ = ProcessRequestAsync(context);
                 }
                 catch (HttpListenerException ex) when (ex.ErrorCode == 995)

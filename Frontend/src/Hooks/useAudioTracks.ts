@@ -1,3 +1,4 @@
+import { getContentFileUrl } from '../Utils/FileUtils';
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import type { ISOFile } from 'mp4box';
 import { Content } from '../Models/types';
@@ -595,7 +596,7 @@ export function useAudioTracks(
       }
 
       const live = video.id.startsWith('live-') ? `&live=${video.id}` : '';
-      const url = `http://localhost:2222/api/content?input=${encodeURIComponent(video.filePath)}${live}`;
+      const url = `${getContentFileUrl(video.filePath)}${live}`;
       fetchUrlRef.current = url;
 
       // Probe file size via a tiny ranged GET. ContentServer exposes Content-Range

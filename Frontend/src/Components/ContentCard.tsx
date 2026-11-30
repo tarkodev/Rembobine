@@ -3,7 +3,12 @@ import { useSettings } from '../Context/SettingsContext';
 import { useAppState, usePatchContent } from '../Context/AppStateContext';
 import { BookmarkType, Content } from '../Models/types';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
-import { getFileName, openFileLocation, contentTypeToFolderName } from '../Utils/FileUtils';
+import {
+  getFileName,
+  openFileLocation,
+  contentTypeToFolderName,
+  getThumbnailUrl,
+} from '../Utils/FileUtils';
 import { useModal } from '../Context/ModalContext';
 import UploadModal from './UploadModal';
 import {
@@ -249,7 +254,7 @@ export default function ContentCard({
 
   const getThumbnailPath = (): string => {
     const thumbnailPath = `${cacheFolder}/thumbnails/${contentTypeToFolderName(type)}/${content?.id}.jpeg`;
-    return `http://localhost:2222/api/thumbnail?input=${encodeURIComponent(thumbnailPath)}`;
+    return getThumbnailUrl(thumbnailPath);
   };
 
   const formatDuration = (duration: string): string => {
