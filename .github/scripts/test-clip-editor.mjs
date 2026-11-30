@@ -935,6 +935,26 @@ try {
     await seek(1);
     await page.keyboard.press("Space");
     await expectPlayingFrom(1);
+    const previousRate = await player.evaluate((v) => v.playbackRate);
+    await player.evaluate((v) => (v.playbackRate = 1.5));
+    await page.waitForFunction(
+      () => localStorage.getItem("segra-playbackRate") === "1.5",
+    );
+    await page.keyboard.down("Space");
+    await page.waitForFunction(
+      () => document.querySelector("video").playbackRate === 2,
+    );
+    assert.ok(await player.evaluate((v) => !v.paused));
+    assert.equal(
+      await page.evaluate(() => localStorage.getItem("segra-playbackRate")),
+      "1.5",
+    );
+    await page.keyboard.up("Space");
+    await page.waitForFunction(
+      () => document.querySelector("video").playbackRate === 1.5,
+    );
+    assert.ok(await player.evaluate((v) => !v.paused));
+    await player.evaluate((v, rate) => (v.playbackRate = rate), previousRate);
     await manual.click();
     await expectPlayingFrom(3.125);
     await expectBand();

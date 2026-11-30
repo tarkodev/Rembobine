@@ -65,6 +65,7 @@ import AudioTrackMixer, { AUDIO_TRACK_MENU_CLASS } from '../Components/AudioTrac
 import { hasCustomAudioMix, toggleTrackInMix } from '../Utils/AudioMixUtils';
 import { useAudioTracks } from '../Hooks/useAudioTracks';
 import { useNativeElementAudio } from '../Hooks/useNativeElementAudio';
+import { useSpacePlayback } from '../Hooks/useSpacePlayback';
 import { motion } from 'framer-motion';
 import Button from '../Components/Button';
 import CopyFileButton from '../Components/CopyFileButton';
@@ -505,6 +506,29 @@ export default function VideoComponent({ video }: { video: Content }) {
     const saved = localStorage.getItem('segra-playbackRate');
     return saved ? parseFloat(saved) : 1;
   });
+  const handlePlayPause = useCallback(() => {
+    const player = videoRef.current;
+    if (!player) return;
+    if (player.paused) void player.play();
+    else player.pause();
+  }, [videoRef]);
+  const spaceBoosted = useSpacePlayback(videoRef, isModalOpen, handlePlayPause);
+
+  useLayoutEffect(() => {
+    const player = videoRef.current;
+    if (!player) return;
+    player.playbackRate = spaceBoosted ? 2 : playbackRate;
+
+    // Native rate changes update the preference. The temporary 2× never does.
+    const onRateChange = () => {
+      if (spaceBoosted || player.playbackRate === playbackRate) return;
+      setPlaybackRate(player.playbackRate);
+      localStorage.setItem('segra-playbackRate', player.playbackRate.toString());
+    };
+    player.addEventListener('ratechange', onRateChange);
+    return () => player.removeEventListener('ratechange', onRateChange);
+  }, [videoRef, spaceBoosted, playbackRate]);
+
   const [controlsVisible, setControlsVisible] = useState(false);
   // The player controls get out of the way while the webcam is dragged or resized
   const [webcamDragging, setWebcamDragging] = useState(false);
@@ -635,8 +659,6 @@ export default function VideoComponent({ video }: { video: Content }) {
       vid.volume = volume;
       vid.muted = isMuted;
     }
-    // Apply saved playback rate
-    vid.playbackRate = playbackRate;
 
     const onLoadedMetadata = () => {
       setDuration(vid.duration);
@@ -663,19 +685,10 @@ export default function VideoComponent({ video }: { video: Content }) {
       }
     };
 
-    const onRateChange = () => {
-      if (vid) {
-        const r = vid.playbackRate || 1;
-        setPlaybackRate(r);
-        localStorage.setItem('segra-playbackRate', r.toString());
-      }
-    };
-
     vid.addEventListener('loadedmetadata', onLoadedMetadata);
     vid.addEventListener('play', onPlay);
     vid.addEventListener('pause', onPause);
     vid.addEventListener('volumechange', onVolumeChange);
-    vid.addEventListener('ratechange', onRateChange);
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
@@ -683,14 +696,6 @@ export default function VideoComponent({ video }: { video: Content }) {
         target.tagName === 'INPUT' ||
         target.tagName === 'TEXTAREA' ||
         (target as any).isContentEditable;
-
-      // Space to toggle play/pause globally (unless typing)
-      if ((e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar') && !isTyping) {
-        if (isModalOpen || target.closest?.('dialog, [data-player-button]')) return;
-        e.preventDefault();
-        if (!e.repeat) handlePlayPause();
-        return;
-      }
 
       // F to toggle fullscreen overlay (unless typing)
       if ((e.key === 'f' || e.key === 'F') && !isTyping) {
@@ -799,7 +804,6 @@ export default function VideoComponent({ video }: { video: Content }) {
       vid.removeEventListener('play', onPlay);
       vid.removeEventListener('pause', onPause);
       vid.removeEventListener('volumechange', onVolumeChange);
-      vid.removeEventListener('ratechange', onRateChange);
       window.removeEventListener('keydown', handleKeyDown, keyOptions as any);
     };
   }, [
@@ -1143,16 +1147,6 @@ export default function VideoComponent({ video }: { video: Content }) {
   }, [zoom]);
 
   // Video control functions
-  const handlePlayPause = () => {
-    if (videoRef.current) {
-      if (videoRef.current.paused) {
-        videoRef.current.play();
-      } else {
-        videoRef.current.pause();
-      }
-    }
-  };
-
   const skipTime = (seconds: number) => {
     if (videoRef.current) {
       const newTime = videoRef.current.currentTime + seconds;
@@ -2448,7 +2442,6 @@ export default function VideoComponent({ video }: { video: Content }) {
 
   const setPlaybackRateForPlayer = (rate: number) => {
     const r = Math.max(0.25, Math.min(2, rate));
-    if (videoRef.current) videoRef.current.playbackRate = r;
     setPlaybackRate(r);
     localStorage.setItem('segra-playbackRate', r.toString());
   };
@@ -2610,6 +2603,12 @@ export default function VideoComponent({ video }: { video: Content }) {
                   <HevcExtensionWarning variant="player" className="absolute inset-0 z-10 p-4" />
                 )}
               </div>
+
+              {spaceBoosted && (
+                <span className="pointer-events-none absolute top-3 left-1/2 z-10 -translate-x-1/2 rounded-full bg-black/75 px-3 py-1 text-sm font-semibold text-white">
+                  2×
+                </span>
+              )}
 
               <div
                 className={`absolute inset-x-0 bottom-0 isolate flex flex-col px-3 pb-2 select-none transition-opacity duration-200 ${controlsVisible && !webcamDragging ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
