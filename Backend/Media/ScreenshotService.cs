@@ -721,7 +721,7 @@ namespace Segra.Backend.Media
                 Directory.Delete(folder);
         }
 
-        private static string? ImageType(string path) =>
+        internal static string? ImageType(string path) =>
             Path.GetExtension(path).ToLowerInvariant() switch
             {
                 ".png" => "image/png",

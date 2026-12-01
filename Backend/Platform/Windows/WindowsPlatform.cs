@@ -5,6 +5,7 @@ using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using Segra.Backend.App;
 using Segra.Backend.Core.Models;
+using Segra.Backend.Media;
 using Segra.Backend.Windows.Audio;
 using Segra.Backend.Windows.Display;
 using Segra.Backend.Windows.Watchers;
@@ -235,6 +236,23 @@ namespace Segra.Backend.Platform.Windows
                 try
                 {
                     var files = new System.Collections.Specialized.StringCollection { filePath };
+                    if (ScreenshotService.ImageType(filePath) is string imageType)
+                    {
+                        try
+                        {
+                            using var source = OpenClipboardImage(filePath, imageType);
+                            using var image = new Bitmap(source);
+                            var data = new DataObject();
+                            data.SetFileDropList(files);
+                            data.SetImage(image);
+                            Clipboard.SetDataObject(data, copy: true);
+                            return;
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Warning(ex, "Could not copy image data for {Path}. Falling back to file copy", filePath);
+                        }
+                    }
                     Clipboard.SetFileDropList(files);
                 }
                 catch (Exception ex)
@@ -244,6 +262,18 @@ namespace Segra.Backend.Platform.Windows
             });
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
+        }
+
+        private static Stream OpenClipboardImage(string filePath, string imageType)
+        {
+            if (imageType != "image/webp")
+                return File.OpenRead(filePath);
+
+            // GDI+ decodes PNG and JPEG directly. Use the bundled FFmpeg for WebP.
+            byte[] png = FFmpegService.RunAndCaptureOutput([
+                "-i", filePath, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"
+            ]).GetAwaiter().GetResult();
+            return new MemoryStream(png, writable: false);
         }
 
         // WinForms dialogs and clipboard require an STA thread.
