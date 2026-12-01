@@ -32,6 +32,7 @@ export default function PreferencesSection({ settings, updateSettings }: Prefere
       | 'showGameBackground'
       | 'showLiveSessionCard'
       | 'showNewBadgeOnVideos'
+      | 'copyScreenshotsToClipboard'
       | 'confirmBeforeDeleting'
       | 'showAudioWaveformInTimeline'
       | 'showClipToolsOnClips'
@@ -68,6 +69,11 @@ export default function PreferencesSection({ settings, updateSettings }: Prefere
           badge.
         </>
       ),
+    },
+    {
+      key: 'copyScreenshotsToClipboard',
+      label: 'Copy New Screenshots to Clipboard',
+      description: 'Applies to in-game screenshots and frames saved from the video player.',
     },
     {
       key: 'confirmBeforeDeleting',

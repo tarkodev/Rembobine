@@ -484,6 +484,7 @@ export interface Settings {
   webcamSize: number; // Percent of the canvas width
   videoQualityPreset: VideoQualityPreset;
   clipQualityPreset: ClipQualityPreset;
+  copyScreenshotsToClipboard: boolean;
   confirmBeforeDeleting: boolean;
   removeOriginalAfterCompression: boolean;
   discardSessionsWithoutBookmarks: boolean;
@@ -606,6 +607,7 @@ export const initialSettings: Settings = {
   webcamSize: 20,
   videoQualityPreset: 'high',
   clipQualityPreset: 'standard',
+  copyScreenshotsToClipboard: true,
   confirmBeforeDeleting: false,
   removeOriginalAfterCompression: false,
   discardSessionsWithoutBookmarks: false,

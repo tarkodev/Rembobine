@@ -537,6 +537,12 @@ namespace Segra.Backend.Core
                 hasChanges = true;
             }
 
+            if (settings.CopyScreenshotsToClipboard != updatedSettings.CopyScreenshotsToClipboard)
+            {
+                settings.CopyScreenshotsToClipboard = updatedSettings.CopyScreenshotsToClipboard;
+                hasChanges = true;
+            }
+
             if (settings.ConfirmBeforeDeleting != updatedSettings.ConfirmBeforeDeleting)
             {
                 Log.Information($"ConfirmBeforeDeleting changed from '{settings.ConfirmBeforeDeleting}' to '{updatedSettings.ConfirmBeforeDeleting}'");

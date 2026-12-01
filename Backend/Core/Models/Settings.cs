@@ -1003,6 +1003,9 @@ namespace Segra.Backend.Core.Models
             }
         }
 
+        [JsonPropertyName("copyScreenshotsToClipboard")]
+        public bool CopyScreenshotsToClipboard { get; set; } = true;
+
         [JsonPropertyName("confirmBeforeDeleting")]
         public bool ConfirmBeforeDeleting
         {
