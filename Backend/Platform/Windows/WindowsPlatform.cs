@@ -229,14 +229,15 @@ namespace Segra.Backend.Platform.Windows
         public void OpenUrl(string url) =>
             Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
 
-        public void CopyFileToClipboard(string filePath)
+        public void CopyFilesToClipboard(params string[] filePaths)
         {
             var thread = new Thread(() =>
             {
                 try
                 {
-                    var files = new System.Collections.Specialized.StringCollection { filePath };
-                    if (ScreenshotService.ImageType(filePath) is string imageType)
+                    var files = new System.Collections.Specialized.StringCollection();
+                    files.AddRange(filePaths);
+                    if (filePaths is [var filePath] && ScreenshotService.ImageType(filePath) is string imageType)
                     {
                         try
                         {

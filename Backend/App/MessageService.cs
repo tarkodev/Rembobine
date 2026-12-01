@@ -295,13 +295,18 @@ namespace Segra.Backend.App
                                 string clipboardFilePath = copyFilePath.GetString()!;
                                 if (File.Exists(clipboardFilePath))
                                 {
-                                    PlatformServices.Dialogs.CopyFileToClipboard(clipboardFilePath);
+                                    PlatformServices.Dialogs.CopyFilesToClipboard(clipboardFilePath);
                                 }
                                 else
                                 {
                                     Log.Warning($"File not found for clipboard copy: {clipboardFilePath}");
                                 }
                             }
+                            break;
+                        case "CopyFilesToClipboard":
+                            var clipboardPaths = root.GetProperty("Parameters").GetProperty("FilePaths").Deserialize<string[]>();
+                            if (clipboardPaths is { Length: > 0 } && clipboardPaths.All(File.Exists))
+                                PlatformServices.Dialogs.CopyFilesToClipboard(clipboardPaths);
                             break;
                         case "CopyCompressedFileToClipboard":
                             root.TryGetProperty("Parameters", out JsonElement copyCompressedParams);

@@ -29,7 +29,7 @@ namespace Segra.Backend.Media
                 if (new FileInfo(filePath).Length <= maxBytes)
                 {
                     Log.Information($"File already under {maxSizeMb}MB, copying original to clipboard: {filePath}");
-                    PlatformServices.Dialogs.CopyFileToClipboard(filePath);
+                    PlatformServices.Dialogs.CopyFilesToClipboard(filePath);
                     await MessageService.SendFrontendMessage("ClipboardCompressionProgress", new { filePath, progress = 100, status = "done" });
                     return;
                 }
@@ -106,7 +106,7 @@ namespace Segra.Backend.Media
                     return;
                 }
 
-                PlatformServices.Dialogs.CopyFileToClipboard(outputPath);
+                PlatformServices.Dialogs.CopyFilesToClipboard(outputPath);
                 await MessageService.SendFrontendMessage("ClipboardCompressionProgress", new { filePath, progress = 100, status = "done" });
             }
             catch (Exception ex)

@@ -246,13 +246,12 @@ namespace Segra.Backend.Platform.Linux
 
         public void OpenUrl(string url) => LinuxProcess.Start("xdg-open", $"\"{url}\"");
 
-        public void CopyFileToClipboard(string filePath)
+        public void CopyFilesToClipboard(params string[] filePaths)
         {
             try
             {
-                // Best-effort: put a file:// URI on the clipboard (works with most GTK/Qt managers).
                 // The clipboard belongs to the session, so run xclip on the host under Flatpak.
-                var uri = "file://" + filePath;
+                var uris = string.Join("\r\n", filePaths.Select(path => new Uri(Path.GetFullPath(path)).AbsoluteUri));
                 const string xclipArgs = "-selection clipboard -t text/uri-list";
                 var psi = FlatpakHost.IsFlatpak
                     ? new ProcessStartInfo("flatpak-spawn", $"--host {FlatpakHost.DirectoryArg} xclip {xclipArgs}")
@@ -262,7 +261,7 @@ namespace Segra.Backend.Platform.Linux
                 using var proc = Process.Start(psi);
                 if (proc != null)
                 {
-                    proc.StandardInput.Write(uri);
+                    proc.StandardInput.Write(uris);
                     proc.StandardInput.Close();
                 }
             }

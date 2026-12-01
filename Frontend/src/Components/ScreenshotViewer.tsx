@@ -9,6 +9,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useScreenshotTooltip } from '../Hooks/useScreenshotTooltip';
+import { useScreenshotCopy } from '../Hooks/useScreenshotCopy';
 import { useAppState } from '../Context/AppStateContext';
 import { useSettings } from '../Context/SettingsContext';
 import { getContentGameIcon } from '../Utils/GameIconUtils';
@@ -52,6 +53,7 @@ export default function ScreenshotViewer({
   const { previous, next, onSelect } = navigation ?? {};
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  useScreenshotCopy(!isModalOpen && !renaming, () => [screenshot]);
   const fullscreenRef = useRef(false);
   const [imageFailed, setImageFailed] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(false);

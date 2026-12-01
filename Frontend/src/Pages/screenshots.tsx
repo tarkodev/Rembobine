@@ -16,6 +16,7 @@ import {
 } from '../Components/ScreenshotActions';
 import ScreenshotViewer from '../Components/ScreenshotViewer';
 import { useScreenshotTooltip } from '../Hooks/useScreenshotTooltip';
+import { useScreenshotCopy } from '../Hooks/useScreenshotCopy';
 import { useAppState } from '../Context/AppStateContext';
 import { useScroll } from '../Context/ScrollContext';
 import { useLibraryGames } from '../Hooks/useLibraryGames';
@@ -94,6 +95,12 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
   const selected = filtered[selectedIndex];
 
   const visibleIds = useMemo(() => filtered.map(screenshotKey), [filtered]);
+  const shortcutsEnabled = !selected && !isModalOpen && !menu && !renamingPath;
+  useScreenshotCopy(shortcutsEnabled, (target) => {
+    if (selectedKeys.size) return filtered.filter((shot) => selectedKeys.has(screenshotKey(shot)));
+    const focusedKey = target?.closest<HTMLElement>('[data-content-id]')?.dataset.contentId;
+    return filtered.filter((shot) => screenshotKey(shot) === focusedKey);
+  });
 
   const deleteSelected = useCallback(() => {
     const keys = [...selectedKeys];
@@ -115,7 +122,7 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
       visibleIds,
       selectedItems: selectedKeys,
       setSelectedItems: setSelectedKeys,
-      shortcutsEnabled: !selected && !isModalOpen && !menu && !renamingPath,
+      shortcutsEnabled,
       onDelete: deleteSelected,
     });
 
