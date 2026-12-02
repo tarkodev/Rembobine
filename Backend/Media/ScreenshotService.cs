@@ -54,7 +54,10 @@ namespace Segra.Backend.Media
         private static StringComparison PathComparison =>
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-        internal sealed record OutputFrame(byte[] Pixels, uint Width, uint Height, bool IsHdr);
+        internal sealed record OutputFrame(byte[] Pixels, uint Width, uint Height, bool IsHdr)
+        {
+            public DateTime CapturedAtUtc { get; } = DateTime.UtcNow;
+        }
 
         internal static async Task<OutputFrame> CaptureOutputFrameAsync(uint width, uint height, bool isHdr)
         {
@@ -107,7 +110,8 @@ namespace Segra.Backend.Media
         }
 
         internal static Task<string> SaveOutputFrameAsync(OutputFrame frame, string game) =>
-            SaveAsync(game, path => EncodePngAsync(frame, path));
+            SaveAsync(game, path => EncodePngAsync(frame, path), frameTimeUtc:
+                Settings.Instance.ClipUseRecordingEndTime ? frame.CapturedAtUtc : null);
 
         internal static async Task<Bookmark?> SavePlayerFrameAsync(Stream png, long length, string? game, CancellationToken cancellationToken,
             string? sourceVideoId = null, double? frameTime = null, string? livePath = null)
@@ -128,17 +132,28 @@ namespace Segra.Backend.Media
             bool liveSource = sourceVideoId?.StartsWith("live-", StringComparison.Ordinal) == true && !string.IsNullOrEmpty(livePath);
             Content? SavedSession() => AppState.Instance.Content.FirstOrDefault(c =>
                 c.Type == Content.ContentType.Session && string.Equals(c.FilePath, livePath, PathComparison));
+            var recording = AppState.Instance.Recording;
             if (liveSource)
-                source = SavedSession() ?? new Content { Id = sourceVideoId!, FilePath = livePath! };
+            {
+                var snapshot = MessageService.LiveContent;
+                source = SavedSession() ?? (snapshot?.Id == sourceVideoId && string.Equals(snapshot?.FilePath, livePath, PathComparison)
+                    ? snapshot : null) ?? new Content
+                    {
+                        Id = sourceVideoId!,
+                        FilePath = livePath!,
+                        RecordingStartedAt = string.Equals(recording?.FilePath, livePath, PathComparison)
+                            ? recording?.StartTime.ToUniversalTime() : null
+                    };
+            }
 
-            Task<string> SaveImage() => SaveAsync(game, async path =>
+            Task<string> SaveImage(DateTime? frameTimeUtc = null) => SaveAsync(game, async path =>
             {
                 await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
                 await file.WriteAsync(header, cancellationToken);
                 await png.CopyToAsync(file, cancellationToken);
                 if (file.Length != length)
                     throw new EndOfStreamException("Screenshot upload was incomplete.");
-            }, source);
+            }, source, frameTimeUtc);
 
             if (source == null || frameTime is not double seconds || !double.IsFinite(seconds)
                 || seconds < 0 || seconds >= TimeSpan.MaxValue.TotalSeconds)
@@ -161,7 +176,6 @@ namespace Segra.Backend.Media
             }
 
             bool projectReplay = source.Type == Content.ContentType.Buffer && position <= source.Duration;
-            var recording = AppState.Instance.Recording;
             Bookmark? liveMark = null;
             if (liveSource && string.Equals(recording?.FilePath, livePath, PathComparison))
                 liveMark = direct;
@@ -169,7 +183,9 @@ namespace Segra.Backend.Media
                 liveMark = FrameBookmarks(recording.GetBookmarks(), TimeSpan.MaxValue).FirstOrDefault();
 
             using var pending = liveMark == null ? null : recording?.BeginLinkedBookmark(liveMark);
-            string mediaId = await SaveImage();
+            var frameTimeUtc = Settings.Instance.ClipUseRecordingEndTime
+                ? RecordedFrameTime.Resolve(source, position, library, recording) : null;
+            string mediaId = await SaveImage(frameTimeUtc);
             direct.MediaId = mediaId;
             pending?.Complete(mediaId);
             var target = liveSource ? SavedSession() : source;
@@ -188,12 +204,13 @@ namespace Segra.Backend.Media
             return direct;
         }
 
-        private static async Task<string> SaveAsync(string? game, Func<string, Task> writePng, Content? source = null)
+        private static async Task<string> SaveAsync(string? game, Func<string, Task> writePng, Content? source = null,
+            DateTime? frameTimeUtc = null)
         {
             using var work = BackgroundWork.Begin(writesLibrary: false);
             string directory = Path.GetFullPath(DirectoryPath);
             string id = Guid.NewGuid().ToString("N");
-            string stem = DateTime.Now.ToString(CaptureDateFormat, CultureInfo.InvariantCulture);
+            string stem = (frameTimeUtc?.ToLocalTime() ?? DateTime.Now).ToString(CaptureDateFormat, CultureInfo.InvariantCulture);
             var capture = new Capture(id, string.IsNullOrWhiteSpace(game) ? null : game,
                 SourceVideoId: source?.Id, SourceVideoFileName: Path.GetFileName(source?.FilePath));
 
@@ -203,6 +220,11 @@ namespace Segra.Backend.Media
                 var captures = ReadMap<Capture>(directory, CapturesFileName);
                 RecoverMoves(directory, captures, titles);
                 var file = new FileInfo(tempPath);
+                if (frameTimeUtc is DateTime recordedAt)
+                {
+                    file.LastWriteTimeUtc = recordedAt;
+                    if (OperatingSystem.IsWindows()) file.CreationTimeUtc = recordedAt;
+                }
                 MoveCapture(file, directory, stem, capture, captures, titles);
                 Log.Information("Screenshot saved: {FileName}", file.Name);
                 if (Settings.Instance.CopyScreenshotsToClipboard)

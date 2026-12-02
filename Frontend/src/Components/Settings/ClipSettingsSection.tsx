@@ -383,10 +383,10 @@ export default function ClipSettingsSection({
           className="checkbox checkbox-primary checkbox-sm"
         />
         <div>
-          <div className="font-semibold">Date Clips by the End of the Selected Footage</div>
+          <div className="font-semibold">Use Recording Time for Clips and Screenshots</div>
           <div className="text-sm opacity-70 mt-0.5">
-            Use the time the selection ended in the original recording for the clip’s file dates,
-            library date and automatic filename.
+            Date clips at the end of the selection and screenshots at the selected frame. This sets
+            the file dates, library date and automatic filename when the recording time is known.
           </div>
         </div>
       </label>
