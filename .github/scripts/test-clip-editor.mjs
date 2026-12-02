@@ -200,12 +200,14 @@ try {
   const toolsMenu = page.getByRole("group", { name: "Video tools" });
   const toolAction = (name) =>
     toolsMenu.getByRole("button", { name, exact: true });
-  const lastExport = () =>
-    page.evaluate(
-      () =>
-        window.testMessages.filter((m) => m.Method === "CreateClip").at(-1)
-          .Parameters,
+  let exportCount = 0;
+  const lastExport = async () => {
+    const message = await page.waitForFunction(
+      (i) => window.testMessages.filter((m) => m.Method === "CreateClip")[i],
+      exportCount++,
     );
+    return (await message.jsonValue()).Parameters;
+  };
   const seek = async (time) => {
     await page.waitForFunction(
       () => document.querySelector("video")?.readyState >= 2,
@@ -253,6 +255,8 @@ try {
   const first = (await lastExport()).Segments[0];
   assert.equal(first.startTime, 1.25);
   assert.ok(first.endTime > first.startTime);
+  assert.ok(Math.abs(first.firstFrameTime - 37 / 30) < 0.000002);
+  assert.ok(Math.abs(first.lastFrameTime - 73 / 30) < 0.000002);
 
   for (const edge of ["start", "end"]) {
     const grip = page.getByLabel(`Resize segment ${edge}`, { exact: true });

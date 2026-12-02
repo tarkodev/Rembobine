@@ -140,7 +140,7 @@ namespace Segra.Backend.Media
                     List<string>? targetLayout = Settings.Instance.ClipKeepSeparateAudioTracks ? unionAudioLayout : null;
                     joinVideoFilters.TryGetValue(inputFilePath, out string? videoFilter);
 
-                    await ExtractClip(id, inputFilePath, tempFileName, segment.StartTime, segment.EndTime, segmentTrackNames, segment.MutedAudioTracks, segment.AudioTrackVolumes, targetLayout, videoFilter, joinsVideos, copyVideo, webcams[segmentIndex], progress =>
+                    await ExtractClip(id, inputFilePath, tempFileName, segment, segmentTrackNames, targetLayout, videoFilter, joinsVideos, copyVideo, webcams[segmentIndex], progress =>
                     {
                         double clampedProgress = Math.Min(progress, 1.0);
                         double currentProgress = (processedDuration + (clampedProgress * clipDuration)) / totalDuration * 95;
@@ -551,10 +551,13 @@ namespace Segra.Backend.Media
             }
         }
 
-        private static async Task ExtractClip(int clipId, string inputFilePath, string outputFilePath, double startTime, double endTime,
-                            List<string>? audioTrackNames, List<int>? mutedAudioTracks, Dictionary<int, double>? audioTrackVolumes, List<string>? targetAudioLayout,
+        private static async Task ExtractClip(int clipId, string inputFilePath, string outputFilePath, Segment segment,
+                            List<string>? audioTrackNames, List<string>? targetAudioLayout,
                             string? videoFilter, bool normalizeAudio, bool copyVideo, WebcamLayer? webcam, Action<double> progressCallback)
         {
+            double startTime = segment.StartTime, endTime = segment.EndTime;
+            var mutedAudioTracks = segment.MutedAudioTracks;
+            var audioTrackVolumes = segment.AudioTrackVolumes;
             double duration = endTime - startTime;
             var settings = Settings.Instance;
 
@@ -674,8 +677,6 @@ namespace Segra.Backend.Media
                 qualityArgs = $"-crf {settings.ClipQualityCpu}";
                 presetArgs = $"-preset {settings.ClipPreset}";
             }
-
-            string fpsArg = settings.ClipFps > 0 && !copyVideo ? $"-r {settings.ClipFps}" : "";
 
             // Build audio mapping, filter, and metadata based on per-segment muted tracks
             string mapArgs = "";
@@ -921,27 +922,49 @@ namespace Segra.Backend.Media
             // mismatched samples at the wrong rate (the reported "shrunken audio").
             // Clips joined from different videos can differ the same way, and in channel count.
             string audioRateArg = normalizeAudio ? "-ar 48000 -ac 2 " : targetAudioLayout != null ? "-ar 48000 " : "";
-            string videoFilterChain = string.Join(",", new[] { videoFilter, hwUploadFilter }.Where(f => !string.IsNullOrEmpty(f)));
-            string videoFilterArgs = videoFilterChain.Length > 0 ? $"-vf \"{videoFilterChain}\" " : "";
-
-            // The webcam is drawn into the video graph, so the video moves from -vf into -filter_complex
-            string webcamInputArgs = "";
-            if (webcam != null && !copyVideo && await BuildWebcamOverlay(webcam, inputFilePath, startTime, duration, 1 + extraInputCount) is { } overlay)
+            string spatialFilters = string.Join(",", new[] { videoFilter, hwUploadFilter }.Where(f => !string.IsNullOrEmpty(f)));
+            string videoFilterArgs = "";
+            string videoTimingArgs = "";
+            string videoInputArgs = "";
+            string audioOnly = "";
+            string hwDecodeArgs = "";
+            if (!copyVideo)
             {
-                webcamInputArgs = overlay.InputArgs;
-                string videoGraph = overlay.Graph + (videoFilterChain.Length > 0 ? $",{videoFilterChain}" : "") + "[vout]";
-                filterArgs = filterArgs.Length > 0
-                    ? filterArgs.Replace("-filter_complex \"", $"-filter_complex \"{videoGraph};")
-                    : $"-filter_complex \"{videoGraph}\" ";
-                mapArgs = mapArgs.Length > 0
-                    ? mapArgs.Replace("-map 0:v:0", "-map \"[vout]\"")
-                    : "-map \"[vout]\" -map 0:a:0? ";
-                videoFilterArgs = "";
+                // Audio starts at the exact cut. Video also needs the preceding decoded frame
+                // when it is still on screen at that instant. Seek the two streams independently.
+                audioOnly = "-vn ";
+                hwDecodeArgs = await BuildHwDecodeArgs(inputFilePath);
+                double seek = Math.Floor(segment.FirstFrameTime is double first && first >= 0 ? Math.Min(startTime, first) : startTime);
+                long offsetUs = (long)Math.Round((startTime - seek) * 1_000_000);
+                long durationUs = (long)Math.Round((endTime - seek) * 1_000_000) - offsetUs;
+                string cut = BuildVideoCutFilter(segment, offsetUs, durationUs, settings.ClipFps);
+                videoInputArgs = FormattableString.Invariant($"-ss {seek} -noaccurate_seek -an -i \"{inputFilePath}\" ");
+                int videoIndex = 1 + extraInputCount;
+                mapArgs = mapArgs.Replace("-map 0:v:0", $"-map {videoIndex}:v:0");
+
+                string suffix = spatialFilters.Length > 0 ? $",{spatialFilters}" : "";
+                if (webcam != null && await BuildWebcamOverlay(webcam, inputFilePath, startTime, duration, videoIndex + 1) is { } overlay)
+                {
+                    videoInputArgs += overlay.InputArgs;
+                    string videoGraph = $"[{videoIndex}:v:0]{cut}[game];{overlay.Graph}{suffix}[vout]";
+                    filterArgs = filterArgs.Length > 0
+                        ? filterArgs.Replace("-filter_complex \"", $"-filter_complex \"{videoGraph};")
+                        : $"-filter_complex \"{videoGraph}\" ";
+                    mapArgs = mapArgs.Length > 0
+                        ? mapArgs.Replace($"-map {videoIndex}:v:0", "-map \"[vout]\"")
+                        : "-map \"[vout]\" -map 0:a:0? ";
+                }
+                else
+                {
+                    videoFilterArgs = $"-vf \"{cut}{suffix}\" ";
+                }
+                // MP4 derives track length from decode timestamps, including reordered B frames.
+                // Hold the final sample through the cut even for a single-frame, silent clip.
+                videoTimingArgs = FormattableString.Invariant($"-fps_mode:v passthrough -enc_time_base:v 1:1000000 -video_track_timescale 1000000 -bsf:v \"setts=pts=PTS:dts=DTS:duration='if(eq(NEXT_DTS,NOPTS),max(1,{durationUs}/1000000/TB-DTS+STARTDTS),DURATION)'\" ");
             }
-            string hwDecodeArgs = copyVideo ? "" : await BuildHwDecodeArgs(inputFilePath);
             string BuildArguments(string decodeArgs) =>
-                             $"-y {decodeArgs}{hwDeviceArgs}-ss {startTime.ToString(CultureInfo.InvariantCulture)} -t {duration.ToString(CultureInfo.InvariantCulture)} " +
-                             $"-i \"{inputFilePath}\" {extraInputArgs}{webcamInputArgs}{filterArgs}{mapArgs}{videoFilterArgs}-c:v {videoCodec} {presetArgs} {qualityArgs} {fpsArg} " +
+                             $"-y {hwDeviceArgs}{audioOnly}-ss {startTime.ToString(CultureInfo.InvariantCulture)} -t {duration.ToString(CultureInfo.InvariantCulture)} " +
+                             $"-i \"{inputFilePath}\" {extraInputArgs}{decodeArgs}{videoInputArgs}{filterArgs}{mapArgs}{videoFilterArgs}-c:v {videoCodec} {presetArgs} {qualityArgs} {videoTimingArgs}" +
                              $"-c:a aac -b:a {settings.ClipAudioQuality} {audioRateArg}{metadataArgs}-map_chapters -1 -t {duration.ToString(CultureInfo.InvariantCulture)} -movflags +faststart \"{outputFilePath}\"";
             string arguments = BuildArguments(hwDecodeArgs);
             Log.Information("Extracting clip");
@@ -982,6 +1005,40 @@ namespace Segra.Backend.Media
                     Log.Information($"[Clip {clipId}] Removed from active processes");
                 }
             }
+        }
+
+        private static string BuildVideoCutFilter(Segment segment, long offsetUs, long durationUs, int fps)
+        {
+            string trim = FormattableString.Invariant($"settb=AVTB,setpts=PTS-{offsetUs}");
+            bool usePresentedFrames = false;
+            if (segment.FirstFrameTime is double first && segment.LastFrameTime is double last &&
+                first >= 0 && first <= segment.StartTime + 0.000002 && last >= first && last <= segment.EndTime + 0.000002)
+            {
+                // The WebView reports decoded presentation timestamps in microseconds. Allow
+                // for demuxer rounding when matching them to the input's native time base.
+                long firstUs = (long)Math.Round((first - segment.StartTime) * 1_000_000);
+                long lastUs = (long)Math.Round((last - segment.StartTime) * 1_000_000);
+                trim += FormattableString.Invariant($",trim=start_pts={firstUs - 2}:end_pts={lastUs + 3},setpts='if(eq(N,0),0,max(1,PTS))'");
+                usePresentedFrames = true;
+            }
+            else
+            {
+                trim += FormattableString.Invariant($",trim=end_pts={durationUs}");
+            }
+            long frames = (long)Math.Round(durationUs * (double)fps / 1_000_000, MidpointRounding.AwayFromZero);
+            if (frames >= 2)
+            {
+                // Sample the frame covering each output timestamp. Collapse the tail onto the
+                // final slot so that even a lower export frame rate keeps the last visible frame.
+                long lastSlotUs = (frames - 1) * 1_000_000 / fps;
+                return trim + FormattableString.Invariant($",setpts='min(PTS,{lastSlotUs})',tpad=stop_mode=clone:stop=-1,fps={fps}:start_time=0:round=up,trim=end_frame={frames}");
+            }
+
+            // Original FPS (or too few slots for both edges): take the frame visible at zero,
+            // then retain all later presentation timestamps, including variable-rate footage.
+            if (usePresentedFrames) return trim;
+            return trim + ",split[head][rest];[head]fps=1:start_time=0:round=up:eof_action=pass,trim=end_frame=1[first];" +
+                   "[rest]trim=start_pts=1[body];[first][body]interleave";
         }
 
         // dav1d ignores -hwaccel, so AV1 sources need ffmpeg's hwaccel-only native decoder forced.
@@ -1267,7 +1324,7 @@ namespace Segra.Backend.Media
             string corners = $"format=yuva420p,geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='if(gt(pow(max(max({r}-X,X-(W-1-{r})),0),2)+pow(max(max({r}-Y,Y-(H-1-{r})),0),2),{r}*{r}),0,255)',";
             string graph = $"[{inputIndex}:v:0]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,{corners}" +
                            $"setpts=PTS-STARTPTS+{delay.ToString(CultureInfo.InvariantCulture)}/TB[cam];" +
-                           $"[0:v:0][cam]overlay={x}:{y}:eof_action=pass:format=auto";
+                           $"[game][cam]overlay={x}:{y}:eof_action=pass:format=auto";
             return (inputArgs, graph);
         }
 

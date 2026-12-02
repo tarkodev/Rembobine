@@ -16,6 +16,7 @@ import { useAppState, usePatchContent } from '../Context/AppStateContext';
 import {
   contentTypeToFolderName,
   getContentFileUrl,
+  getVideoPlaybackUrl,
   getThumbnailUrl,
   mediaOrigin,
 } from '../Utils/FileUtils';
@@ -30,6 +31,7 @@ import {
 } from '../Utils/BookmarkUtils';
 import { consumeEscape } from '../Utils/KeyboardUtils';
 import { formatFrameTimecode, formatTime, timeStringToSeconds } from '../Utils/NumberUtils';
+import { lastSegmentTime, readSegmentFrames } from '../Utils/SegmentFrames';
 import { useSelectedVideo } from '../Context/SelectedVideoContext';
 import type { LinkedMedia } from '../Context/SelectedVideoContext';
 import { DndProvider } from 'react-dnd';
@@ -494,6 +496,7 @@ export default function VideoComponent({ video }: { video: Content }) {
   const resumeAfterScrubRef = useRef(false);
   const scrubCandidateRef = useRef<number | null>(null);
   const [showNoSegmentsIndicator, setShowNoSegmentsIndicator] = useState(false);
+  const [preparingClip, setPreparingClip] = useState(false);
   const [clipOutputMode, setClipOutputMode] = useState<'combined' | 'separate'>(() => {
     const saved = localStorage.getItem('segra-clip-output-mode');
     return saved === 'combined' ? 'combined' : 'separate';
@@ -886,7 +889,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     playbackSegmentId.current = null;
     player.pause();
     // Seek just inside the exclusive cut, independent of the recording's frame rate.
-    player.currentTime = Math.max(segment.startTime, segment.endTime - mediaTimeUnit);
+    player.currentTime = lastSegmentTime(segment);
   });
 
   // Handle video playback time updates using requestAnimationFrame for smooth updates.
@@ -1545,7 +1548,8 @@ export default function VideoComponent({ video }: { video: Content }) {
   };
 
   // Create a clip from current segments
-  const handleCreateClip = () => {
+  const handleCreateClip = async () => {
+    if (preparingClip) return;
     if (segments.length === 0) {
       setShowNoSegmentsIndicator(true);
       setTimeout(() => setShowNoSegmentsIndicator(false), 1300);
@@ -1554,18 +1558,25 @@ export default function VideoComponent({ video }: { video: Content }) {
 
     // A cut reopened from its source saves on its own, including when other videos have drafts.
     const exporting = adjustedCut ? [adjustedCut] : segments;
-    const params = {
-      OutputMode: exporting.length === 1 ? 'combined' : clipOutputMode,
-      Segments: exporting.map((s) => ({
-        id: s.id,
-        contentId: s.contentId,
-        startTime: s.startTime,
-        endTime: s.endTime,
-        mutedAudioTracks: s.mutedAudioTracks,
-        audioTrackVolumes: s.audioTrackVolumes,
-      })),
-    };
-    sendMessageToBackend('CreateClip', params);
+    setPreparingClip(true);
+    try {
+      const frames = await readSegmentFrames(exporting);
+      const params = {
+        OutputMode: exporting.length === 1 ? 'combined' : clipOutputMode,
+        Segments: exporting.map((s) => ({
+          id: s.id,
+          contentId: s.contentId,
+          startTime: s.startTime,
+          endTime: s.endTime,
+          ...frames.get(s.id),
+          mutedAudioTracks: s.mutedAudioTracks,
+          audioTrackVolumes: s.audioTrackVolumes,
+        })),
+      };
+      sendMessageToBackend('CreateClip', params);
+    } finally {
+      setPreparingClip(false);
+    }
   };
 
   const handleSegmentDrag = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1877,11 +1888,9 @@ export default function VideoComponent({ video }: { video: Content }) {
 
   // Get video source URL - use the filePath from metadata
   const getVideoPath = (): string => {
-    // Each live open serves a different length, so it needs its own URL for the media cache
-    const live = video.id.startsWith('live-') ? `&live=${video.id}` : '';
     // Start decoding at the linked position so a paused player never presents frame zero first.
     const start = requestedTime > 0 && Number.isFinite(requestedTime) ? `#t=${requestedTime}` : '';
-    return `${getContentFileUrl(video.filePath)}&type=${video.type.toLowerCase()}${live}${start}`;
+    return getVideoPlaybackUrl(video.filePath, video.type, video.id) + start;
   };
 
   // Get audio waveform URL - waveforms are stored in AppData
@@ -3367,6 +3376,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                     size="sm"
                     className="h-10 hover:text-accent"
                     onClick={handleCreateClip}
+                    disabled={preparingClip}
                   >
                     <Clapperboard className="w-5 h-5" />
                     <span className="grid justify-items-start">

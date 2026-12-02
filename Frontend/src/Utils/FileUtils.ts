@@ -16,6 +16,11 @@ export const getThumbnailUrl = (filePath: string) =>
 export const getContentFileUrl = (filePath: string) =>
   `${mediaOrigin}/api/content?input=${encodeURIComponent(filePath)}`;
 
+export const getVideoPlaybackUrl = (filePath: string, type: ContentType, id: string) => {
+  const live = id.startsWith('live-') ? `&live=${id}` : '';
+  return `${getContentFileUrl(filePath)}&type=${type.toLowerCase()}${live}`;
+};
+
 export const openFileLocation = (filePath: string) => {
   if (!filePath) return;
   sendMessageToBackend('OpenFileLocation', { FilePath: filePath });

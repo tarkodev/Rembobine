@@ -86,7 +86,9 @@ try {
     [Environment]::CurrentDirectory = [IO.Path]::GetDirectoryName($ffmpeg)
     # This headless process has no UI to receive export progress.
     [void]$messageType.GetField('ResentOnConnect', 'Static,NonPublic').GetValue($null).Add('ClipProgress')
-    & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=s=64x64:r=10' -f lavfi -i 'anullsrc=r=48000:cl=stereo' -t 6 -c:v libx264 -c:a aac $sample
+    # Eight vertical bars encode the source frame number so it survives re-encoding.
+    $numberedFrames = "nullsrc=s=64x64:r=60,geq=lum='16+210*mod(floor(N/pow(2,floor(X/8))),2)':cb=128:cr=128"
+    & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i $numberedFrames -f lavfi -i 'anullsrc=r=48000:cl=stereo' -t 6 -c:v libx264 -c:a aac $sample
     if ($LASTEXITCODE -ne 0) { throw 'Could not create sample MP4' }
 
     $sessionStart = [datetime]::new(2025, 4, 4, 23, 59, 57, [DateTimeKind]::Local)
@@ -178,6 +180,36 @@ try {
         throw 'Clip made from a highlight did not project its range to the source session'
     }
     Write-Output 'Highlight export, embedded source range and clipping a highlight passed without a highlight bookmark.'
+
+    $raw = Join-Path $fixture 'numbered-frames.gray'
+    foreach ($fps in 0, 30, 60) {
+        $settings.ClipFps = $fps
+        $cuts = @(
+            @{ id = 6; contentId = $sessionId; startTime = 1.605; endTime = 2.805 },
+            @{ id = 7; contentId = $sessionId; startTime = 0.25; endTime = 1.45 },
+            # At this microsecond the WebView presents frame 64 (PTS 1.066667).
+            @{ id = 8; contentId = $sessionId; startTime = 1.066666; endTime = 2.266666; firstFrameTime = 1.066667; lastFrameTime = 2.25 }
+        )
+        $montage = Invoke-Export $cuts
+        & $ffmpeg -v error -y -i $montage.FilePath -an -vf 'scale=8:1:flags=area,format=gray' -enc_time_base:v demux -fps_mode passthrough -f rawvideo $raw
+        if ($LASTEXITCODE -ne 0) { throw 'Could not decode the exported frame numbers' }
+        $pixels = [IO.File]::ReadAllBytes($raw)
+        $numbers = for ($offset = 0; $offset -lt $pixels.Length; $offset += 8) {
+            $number = 0
+            for ($bit = 0; $bit -lt 8; $bit++) {
+                if ($pixels[$offset + $bit] -gt 128) { $number += 1 -shl $bit }
+            }
+            $number
+        }
+        $join = [array]::IndexOf($numbers, 15)
+        $alignedLength = if ($fps -eq 30) { 36 } else { 72 }
+        $nextJoin = $join + $alignedLength
+        if ($numbers[0] -ne 96 -or $join -lt 1 -or $numbers[$join - 1] -ne 168 -or
+            $numbers[$nextJoin - 1] -ne 86 -or $numbers[$nextJoin] -ne 64 -or $numbers[-1] -ne 135) {
+            throw "Wrong segment boundary frames at export FPS $fps. Found $numbers"
+        }
+    }
+    Write-Output 'Both visible edge frames survived aligned and sub-frame cuts, including the montage join, at original, 30 and 60 fps.'
 } finally {
     [Environment]::CurrentDirectory = $originalDirectory
     $resolved = (Resolve-Path -LiteralPath $fixture).Path

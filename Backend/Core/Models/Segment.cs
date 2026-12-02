@@ -8,6 +8,8 @@ namespace Segra.Backend.Core.Models
         public string? ContentId { get; set; }
         public double StartTime { get; set; }
         public double EndTime { get; set; }
+        public double? FirstFrameTime { get; set; }
+        public double? LastFrameTime { get; set; }
         public required string FileName { get; set; }
         public string? FilePath { get; set; }
         public required string Game { get; set; }

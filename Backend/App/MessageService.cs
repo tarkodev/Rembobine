@@ -1217,6 +1217,8 @@ namespace Segra.Backend.App
                             ContentId = content.Id,
                             StartTime = startTime,
                             EndTime = endTime,
+                            FirstFrameTime = segmentElement.TryGetProperty("firstFrameTime", out var firstFrame) && firstFrame.ValueKind == JsonValueKind.Number ? firstFrame.GetDouble() : null,
+                            LastFrameTime = segmentElement.TryGetProperty("lastFrameTime", out var lastFrame) && lastFrame.ValueKind == JsonValueKind.Number ? lastFrame.GetDouble() : null,
                             FileName = content.FileName,
                             FilePath = content.FilePath,
                             Game = content.Game,
