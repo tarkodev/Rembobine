@@ -13,7 +13,6 @@ export default function Clips() {
         segment,
         title: job.titles?.[segment.id] ?? '',
         progress: job.progress,
-        batchSize: outputs.length,
         rename: (title: string) => renamePendingClip(job.id, segment.id, title),
         cancel: () => cancelClip(job.id),
         contentId: job.outputs?.find((output) => output.segmentId === segment.id)?.contentId,

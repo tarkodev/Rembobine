@@ -512,13 +512,7 @@ export default function ContentCard({
           }}
         >
           {pendingClip ? <X size={20} /> : <Trash2 size={20} />}
-          <span>
-            {pendingClip
-              ? pendingClip.batchSize > 1
-                ? `Cancel creation (${pendingClip.batchSize} clips)`
-                : 'Cancel creation'
-              : 'Delete'}
-          </span>
+          <span>{pendingClip ? 'Cancel' : 'Delete'}</span>
         </Button>
       </li>
     </>

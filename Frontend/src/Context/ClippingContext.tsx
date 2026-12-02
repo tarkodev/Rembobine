@@ -20,7 +20,6 @@ export interface PendingClip {
   segment: Segment;
   progress: number;
   title: string;
-  batchSize: number;
   contentId?: string;
   rename: (title: string) => void;
   cancel: () => void;
