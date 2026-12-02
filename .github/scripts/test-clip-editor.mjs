@@ -26,7 +26,7 @@ try {
     "-f",
     "lavfi",
     "-i",
-    "color=size=128x72:rate=30:duration=12",
+    "color=size=128x72:rate=30:duration=12,drawbox=w=8:h=8:color=white:t=fill:enable='mod(n,2)'",
     "-c:v",
     "libx264",
     "-pix_fmt",
@@ -316,6 +316,54 @@ try {
   assert.equal(separate.Segments.length, 2);
   assert.equal(separate.Segments[0].endTime, resized.endTime);
   assert.equal(separate.Segments[1].startTime, 6);
+
+  // The corner alternates black/white at 30 fps. Check the decoded frame at
+  // both a frame-aligned cut and a cut between two frame timestamps.
+  for (const [segment, resume] of [
+    [separate.Segments[1], () => page.keyboard.press("Space")],
+    [resized, () => page.keyboard.press("k")],
+    [separate.Segments[1], () => button("Play").click()],
+  ]) {
+    const end = segment.endTime;
+    await seek(end - 0.2);
+    await page.keyboard.press("k");
+    await expectPausedAt(end);
+    const white = await player.evaluate((v) => {
+      const ctx = document.createElement("canvas").getContext("2d");
+      ctx.drawImage(v, 0, 0);
+      return ctx.getImageData(4, 4, 1, 1).data[0] > 128;
+    });
+    assert.equal(white, (Math.ceil(end * 30 - 1e-8) - 1) % 2 === 1);
+    await resume();
+    await expectPlayingFrom(end + 0.15);
+  }
+
+  await seek(resized.startTime - 0.1);
+  await page.keyboard.press("k");
+  await player.evaluate((v) => (v.playbackRate = 4));
+  await expectPlayingFrom(resized.endTime + 0.15);
+  await player.evaluate((v) => (v.playbackRate = 1));
+
+  await button("Settings").click();
+  const pauseAtEnd = page.getByRole("checkbox", { name: /Pause at Segment End/ });
+  assert.ok(await pauseAtEnd.isChecked());
+  await pauseAtEnd.uncheck();
+  await page.waitForFunction(() =>
+    window.testMessages.some((m) =>
+      m.Method === "UpdateSettings" && m.Parameters.pauseAtSegmentEnd === false
+    )
+  );
+  await button("Full Sessions").click();
+  await page.locator('[data-content-id="session"]').click();
+  await seek(resized.endTime - 0.2);
+  await page.keyboard.press("k");
+  await expectPlayingFrom(resized.endTime + 0.15);
+  await button("Settings").click();
+  assert.equal(await pauseAtEnd.isChecked(), false);
+  await pauseAtEnd.check();
+  await button("Full Sessions").click();
+  await page.locator('[data-content-id="session"]').click();
+  await seek(8);
 
   await options.click();
   assert.ok(await page.getByRole("radio", { name: "Separate" }).isChecked());

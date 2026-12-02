@@ -38,6 +38,7 @@ export default function PreferencesSection({ settings, updateSettings }: Prefere
       | 'showClipToolsOnClips'
       | 'showImportInClipsAndHighlights'
       | 'showVideoNavigation'
+      | 'pauseAtSegmentEnd'
       | 'showBookmarksInFullscreen';
     label: React.ReactNode;
     description: React.ReactNode;
@@ -84,6 +85,12 @@ export default function PreferencesSection({ settings, updateSettings }: Prefere
       key: 'showAudioWaveformInTimeline',
       label: 'Show Audio Waveform',
       description: 'Draws the audio waveform along the video editor timeline.',
+    },
+    {
+      key: 'pauseAtSegmentEnd',
+      label: 'Pause at Segment End',
+      description:
+        'When playback starts inside a segment, pause on its last frame. Press play again to continue.',
     },
     {
       key: 'showClipToolsOnClips',

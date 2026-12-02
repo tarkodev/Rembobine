@@ -471,6 +471,7 @@ export interface Settings {
   showAudioWaveformInTimeline: boolean; // Show audio waveform in video timeline
   showBookmarksInFullscreen: boolean;
   showVideoNavigation: boolean;
+  pauseAtSegmentEnd: boolean;
   showClipToolsOnClips: boolean;
   showImportInClipsAndHighlights: boolean;
   showLiveSessionCard: boolean;
@@ -594,6 +595,7 @@ export const initialSettings: Settings = {
   showAudioWaveformInTimeline: true,
   showBookmarksInFullscreen: true,
   showVideoNavigation: true,
+  pauseAtSegmentEnd: true,
   showClipToolsOnClips: true,
   showImportInClipsAndHighlights: false,
   showLiveSessionCard: true,

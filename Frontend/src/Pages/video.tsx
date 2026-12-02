@@ -1,5 +1,13 @@
 import TimelineNavigator from '../Components/TimelineNavigator';
-import React, { useRef, useState, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
+import React, {
+  useRef,
+  useState,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useCallback,
+} from 'react';
 import { flushSync } from 'react-dom';
 import { Content, BookmarkType, Segment, Bookmark } from '../Models/types';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
@@ -84,6 +92,7 @@ import { formatMatchStat, getMatchImage, matchResultTextClass } from '../Utils/M
 
 const timecodeWidth = 108;
 const maxTimelineZoom = 1000;
+const mediaTimeUnit = 0.000001; // Media timestamps have microsecond precision.
 
 const Crosshair2Dot = React.forwardRef<SVGSVGElement, LucideProps>((props, ref) => (
   <Icon {...props} ref={ref} iconNode={crosshair2Dot} />
@@ -849,6 +858,37 @@ export default function VideoComponent({ video }: { video: Content }) {
     audioTracks.setVolumeOverride,
   ]);
 
+  const playbackSegmentId = useRef<number | null>(null);
+  const trackSegmentAtPlayhead = useEffectEvent((player: HTMLVideoElement) => {
+    playbackSegmentId.current = null;
+    if (!settings.pauseAtSegmentEnd || player.paused) return;
+
+    const time = player.currentTime;
+    const containing = segments.filter(
+      (s) =>
+        s.contentId === video.id &&
+        s.startTime <= time &&
+        // A new play from the parked frame must be able to cross the cut.
+        time < s.endTime - 2 * mediaTimeUnit,
+    );
+    const segment = containing.find((s) => s.id === activeSegmentId) ?? containing[0];
+    playbackSegmentId.current = segment?.id ?? null;
+  });
+
+  const checkSegmentEnd = useEffectEvent((player: HTMLVideoElement) => {
+    if (playbackSegmentId.current === null || player.seeking) return;
+    const segment = segments.find((s) => s.id === playbackSegmentId.current);
+    if (!segment || !settings.pauseAtSegmentEnd) {
+      playbackSegmentId.current = null;
+      return;
+    }
+    if (player.currentTime < segment.endTime || (player.paused && !player.ended)) return;
+    playbackSegmentId.current = null;
+    player.pause();
+    // Seek just inside the exclusive cut, independent of the recording's frame rate.
+    player.currentTime = Math.max(segment.startTime, segment.endTime - mediaTimeUnit);
+  });
+
   // Handle video playback time updates using requestAnimationFrame for smooth updates.
   // Also checks per-segment audio overrides each frame (cheap: one find + early return).
   useEffect(() => {
@@ -856,6 +896,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     if (!vid) return;
     let rafId = 0;
     const tick = () => {
+      checkSegmentEnd(vid);
       // While resizing a segment the video previews the dragged edge; the
       // playhead must not follow it.
       if (resizeDirectionRef.current == null && (!resumePlayback || initialSeekStarted.current)) {
@@ -890,17 +931,26 @@ export default function VideoComponent({ video }: { video: Content }) {
       }
     };
     const onPlay = () => {
+      trackSegmentAtPlayhead(vid);
+      cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(tick);
     };
     const onPause = () => {
       cancelAnimationFrame(rafId);
     };
+    const onSeeking = () => trackSegmentAtPlayhead(vid);
+    // Also catch the natural media end and playback while the window is hidden.
+    const onTimeUpdate = () => checkSegmentEnd(vid);
     vid.addEventListener('play', onPlay);
     vid.addEventListener('pause', onPause);
+    vid.addEventListener('seeking', onSeeking);
+    vid.addEventListener('timeupdate', onTimeUpdate);
     if (!vid.paused) onPlay();
     return () => {
       vid.removeEventListener('play', onPlay);
       vid.removeEventListener('pause', onPause);
+      vid.removeEventListener('seeking', onSeeking);
+      vid.removeEventListener('timeupdate', onTimeUpdate);
       cancelAnimationFrame(rafId);
     };
   }, []);

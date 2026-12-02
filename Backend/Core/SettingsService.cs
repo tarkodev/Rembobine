@@ -453,6 +453,12 @@ namespace Segra.Backend.Core
                 hasChanges = true;
             }
 
+            if (settings.PauseAtSegmentEnd != updatedSettings.PauseAtSegmentEnd)
+            {
+                settings.PauseAtSegmentEnd = updatedSettings.PauseAtSegmentEnd;
+                hasChanges = true;
+            }
+
             if (settings.ShowClipToolsOnClips != updatedSettings.ShowClipToolsOnClips)
             {
                 Log.Information($"ShowClipToolsOnClips changed from '{settings.ShowClipToolsOnClips}' to '{updatedSettings.ShowClipToolsOnClips}'");
