@@ -1,20 +1,24 @@
 import { Clapperboard } from 'lucide-react';
-import { useClipping } from '../Context/ClippingContext';
+import { pendingClipKey, useClipping, type PendingClip } from '../Context/ClippingContext';
 import ContentPage from '../Components/ContentPage';
-import ContentCard from '../Components/ContentCard';
 
 export default function Clips() {
-  const { clippingProgress } = useClipping();
-  // Merged sessions report through the same progress, but they show up under Sessions
-  const clipProgress = Object.fromEntries(
-    Object.entries(clippingProgress).filter(([, p]) => p.outputType !== 'Session'),
-  );
-
-  // Pre-render the progress card element
-  const progressCardElement =
-    Object.keys(clipProgress).length > 0 ? (
-      <ContentCard key="clipping-progress" type="Clip" isLoading />
-    ) : null;
+  const { clippingProgress, completedClipKeys, renamePendingClip, cancelClip } = useClipping();
+  const pendingClips: PendingClip[] = Object.values(clippingProgress)
+    .filter((job) => job.outputType !== 'Session' && job.progress >= 0)
+    .flatMap((job) => {
+      const outputs = job.separate ? job.segments : job.segments.slice(0, 1);
+      return outputs.map((segment) => ({
+        key: pendingClipKey(job.id, segment.id),
+        segment,
+        title: job.titles?.[segment.id] ?? '',
+        progress: job.progress,
+        batchSize: outputs.length,
+        rename: (title: string) => renamePendingClip(job.id, segment.id, title),
+        cancel: () => cancelClip(job.id),
+        contentId: job.outputs?.find((output) => output.segmentId === segment.id)?.contentId,
+      }));
+    });
 
   return (
     <ContentPage
@@ -22,9 +26,8 @@ export default function Clips() {
       sectionId="clips"
       title="Clips"
       Icon={Clapperboard}
-      progressItems={clipProgress}
-      isProgressVisible={Object.keys(clipProgress).length > 0}
-      progressCardElement={progressCardElement}
+      pendingClips={pendingClips}
+      completedClipKeys={completedClipKeys}
     />
   );
 }

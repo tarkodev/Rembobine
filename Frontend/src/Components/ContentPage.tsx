@@ -3,7 +3,8 @@ import { GallerySelectionBar } from './GallerySelection';
 import { useAppState } from '../Context/AppStateContext';
 import ContentCard from './ContentCard';
 import { useSelectedVideo } from '../Context/SelectedVideoContext';
-import type { ContentType } from '../Models/types';
+import type { PendingClip } from '../Context/ClippingContext';
+import type { Content, ContentType } from '../Models/types';
 import { useScroll } from '../Context/ScrollContext';
 import { useLayoutEffect, useRef, useState, useMemo, useEffect, useCallback } from 'react';
 import type { LucideIcon } from 'lucide-react';
@@ -28,6 +29,8 @@ interface ContentPageProps {
   sectionId: string;
   title: string;
   Icon: LucideIcon;
+  pendingClips?: PendingClip[];
+  completedClipKeys?: Record<string, string>;
   progressItems?: Record<string, any>; // For AI highlights or clipping progress
   isProgressVisible?: boolean;
   progressCardElement?: React.ReactNode; // Direct element instead of component
@@ -38,6 +41,8 @@ export default function ContentPage({
   sectionId,
   title,
   Icon,
+  pendingClips,
+  completedClipKeys,
   progressItems = {},
   isProgressVisible = false,
   progressCardElement,
@@ -90,7 +95,18 @@ export default function ContentPage({
     }
   });
 
-  const { gameOptions, gamesByName } = useLibraryGames(contentItems);
+  const pendingContentIds = new Set(pendingClips?.map((clip) => clip.contentId));
+  const gameItems = pendingClips?.length
+    ? [
+        ...contentItems.filter((item) => !pendingContentIds.has(item.id)),
+        ...pendingClips.map(({ segment }) => ({
+          game: segment.game ?? null,
+          igdbId: segment.igdbId,
+          isImported: false,
+        })),
+      ]
+    : contentItems;
+  const { gameOptions, gamesByName } = useLibraryGames(gameItems);
 
   useEffect(() => {
     if (selectedGame !== ALL_GAMES && !gameOptions.some((g) => g.key === selectedGame)) {
@@ -141,7 +157,13 @@ export default function ContentPage({
     localStorage.setItem(`${sectionId}-sort`, JSON.stringify(option));
   };
 
-  const visibleIds = useMemo(() => filteredItems.map((item) => item.id), [filteredItems]);
+  const visibleIds = useMemo(
+    () =>
+      filteredItems
+        .filter((item) => !pendingClips?.some((clip) => clip.contentId === item.id))
+        .map((item) => item.id),
+    [filteredItems, pendingClips],
+  );
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedItems.size === 0) return;
@@ -321,6 +343,24 @@ export default function ContentPage({
       onDelete: handleDeleteSelected,
     });
 
+  // Keep the same keyed card and DOM input when its finished file enters a different sort position.
+  const [editingClip, setEditingClip] = useState<{ key: string; index: number } | null>(null);
+  const cards: { key: string; video?: Content; pending?: PendingClip }[] = [];
+  for (const clip of pendingClips ?? []) {
+    if (matchesGameFilter({ game: clip.segment.game ?? null, isImported: false }, selectedGame)) {
+      cards.push({ key: clip.key, pending: clip });
+    }
+  }
+  for (const video of filteredItems) {
+    if (!pendingContentIds.has(video.id))
+      cards.push({ key: completedClipKeys?.[video.id] ?? video.id, video });
+  }
+  if (editingClip) {
+    const index = cards.findIndex((card) => card.key === editingClip.key);
+    if (index >= 0 && index !== editingClip.index)
+      cards.splice(editingClip.index, 0, ...cards.splice(index, 1));
+  }
+
   const progressValues = Object.values(progressItems);
   const hasProgress = progressValues.length > 0;
 
@@ -343,7 +383,7 @@ export default function ContentPage({
           />
           <ContentFilters
             games={gameOptions}
-            totalCount={contentItems.length}
+            totalCount={gameItems.length}
             onGameFilterChange={handleGameFilterChange}
             onSortChange={handleSortChange}
             sectionId={sectionId}
@@ -353,22 +393,24 @@ export default function ContentPage({
         </div>
       </div>
 
-      {contentItems.length > 0 || hasProgress ? (
+      {gameItems.length > 0 || hasProgress ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 min-[90rem]:grid-cols-4 min-[112.5rem]:grid-cols-5 gap-4">
           {isProgressVisible && progressCardElement}
 
-          {filteredItems.map((video) => (
+          {cards.map(({ key, video, pending }, index) => (
             <ContentCard
-              key={video.id}
+              key={key}
+              pendingClip={pending}
+              onPendingEditChange={(editing) => setEditingClip(editing ? { key, index } : null)}
               content={video}
-              gameIcon={gamesByName.get(video.game)?.icon}
+              gameIcon={gamesByName.get(video?.game ?? pending?.segment.game ?? '')?.icon}
               onClick={(video, event) =>
                 handleCardClick(video.id, event, () => setSelectedVideo(video, visibleIds))
               }
               type={contentType}
-              isSelected={selectedItems.has(video.id)}
+              isSelected={!!video && selectedItems.has(video.id)}
               isSelectionMode={isSelectionMode}
-              isHighlighted={video.id === highlightedContentId}
+              isHighlighted={video?.id === highlightedContentId}
             />
           ))}
         </div>

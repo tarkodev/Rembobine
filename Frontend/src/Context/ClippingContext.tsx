@@ -8,12 +8,31 @@ export interface ClippingProgress {
   id: number;
   progress: number;
   segments: Segment[];
+  separate?: boolean;
+  outputs?: { segmentId: number; contentId: string }[];
+  titles?: Record<number, string>;
   error?: string;
   outputType?: ContentType; // Set when the result isn't a clip, e.g. merged sessions
 }
 
+export interface PendingClip {
+  key: string;
+  segment: Segment;
+  progress: number;
+  title: string;
+  batchSize: number;
+  contentId?: string;
+  rename: (title: string) => void;
+  cancel: () => void;
+}
+
+export const pendingClipKey = (jobId: number, segmentId: number) =>
+  `creating-${jobId}-${segmentId}`;
+
 export interface ClippingContextType {
   clippingProgress: Record<number, ClippingProgress>;
+  completedClipKeys: Record<string, string>;
+  renamePendingClip: (jobId: number, segmentId: number, title: string) => void;
   removeClipping: (id: number) => void;
   cancelClip: (id: number) => void;
 }
@@ -23,6 +42,16 @@ export const ClippingContext = createContext<ClippingContextType | undefined>(un
 export function ClippingProvider({ children }: { children: ReactNode }) {
   const [clippingProgress, setClippingProgress] = useState<Record<number, ClippingProgress>>({});
   const suppressedIds = useRef<Set<number>>(new Set());
+  const [completedClipKeys, setCompletedClipKeys] = useState<Record<string, string>>({});
+  const renamePendingClip = (jobId: number, segmentId: number, title: string) => {
+    sendMessageToBackend('RenameCreatingClip', { jobId, segmentId, title });
+    setClippingProgress((prev) => {
+      const job = prev[jobId];
+      if (!job) return prev;
+      return { ...prev, [jobId]: { ...job, titles: { ...job.titles, [segmentId]: title } } };
+    });
+  };
+
   const { removeSegment } = useSegments();
   const settings = useSettings();
 
@@ -34,16 +63,31 @@ export function ClippingProvider({ children }: { children: ReactNode }) {
         const progress = content as ClippingProgress;
 
         // Suppress messages for cancelled clips
-        if (suppressedIds.current.has(progress.id)) {
+        if (suppressedIds.current.has(progress.id) && !progress.outputs?.length) {
           return;
         }
 
         setClippingProgress((prev) => ({
           ...prev,
-          [progress.id]: progress,
+          [progress.id]: {
+            ...prev[progress.id],
+            ...progress,
+            outputs: progress.outputs ?? prev[progress.id]?.outputs,
+            progress:
+              progress.progress < 0
+                ? -1
+                : Math.max(prev[progress.id]?.progress ?? 0, progress.progress),
+          },
         }));
 
         if (progress.progress === 100) {
+          suppressedIds.current.add(progress.id);
+          const keys: Record<string, string> = {};
+          for (const { segmentId, contentId } of progress.outputs ?? []) {
+            const key = pendingClipKey(progress.id, segmentId);
+            keys[contentId] = key;
+          }
+          if (Object.keys(keys).length) setCompletedClipKeys((prev) => ({ ...prev, ...keys }));
           // If setting is enabled, remove all segments that were in the clip
           if (
             settings.clipClearSegmentsAfterCreatingClip &&
@@ -96,7 +140,9 @@ export function ClippingProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <ClippingContext.Provider value={{ clippingProgress, removeClipping, cancelClip }}>
+    <ClippingContext.Provider
+      value={{ clippingProgress, completedClipKeys, renamePendingClip, removeClipping, cancelClip }}
+    >
       {children}
     </ClippingContext.Provider>
   );

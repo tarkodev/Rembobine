@@ -10,13 +10,13 @@ export default function VideoProcessingAction({
   video,
   onSelect,
 }: {
-  video: Content;
+  video: Content | undefined;
   onSelect?: () => void;
 }) {
   const { enableAi } = useSettings();
   const { aiProgress } = useAiHighlights();
   const { isCompressing } = useCompression();
-  if (video.type === 'Session' && enableAi) {
+  if (video?.type === 'Session' && enableAi) {
     const eligible = video.bookmarks?.some((b) => includeInHighlight(b.type));
     const busy = Object.values(aiProgress).some(
       (p) => p.content.id === video.id && p.status === 'processing',
@@ -35,13 +35,14 @@ export default function VideoProcessingAction({
       </Button>
     );
   }
-  if ((video.type === 'Clip' || video.type === 'Highlight') && !video.compressed) {
+  if (!video || ((video.type === 'Clip' || video.type === 'Highlight') && !video.compressed)) {
     return (
       <Button
         variant="menu"
-        disabled={isCompressing(video.filePath)}
+        disabled={!video || isCompressing(video.filePath)}
         onClick={() => {
           onSelect?.();
+          if (!video) return;
           sendMessageToBackend('CompressVideo', { Id: video.id });
         }}
       >

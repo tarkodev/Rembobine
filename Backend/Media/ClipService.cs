@@ -14,6 +14,7 @@ namespace Segra.Backend.Media
     public static class ClipService
     {
         private static readonly Dictionary<int, List<Process>> ActiveFFmpegProcesses = new();
+        private static readonly HashSet<int> CancellableClipJobs = new();
         // Clip IDs that were explicitly cancelled by the user, so their FFmpeg failures are not surfaced as errors
         private static readonly HashSet<int> CancelledClipIds = new();
         private static readonly object ProcessLock = new();
@@ -35,9 +36,14 @@ namespace Segra.Backend.Media
             string? concatFilePath = null;
             string? outputFilePath = null;
 
+            var names = ClipExportNames.Register(id);
+            lock (ProcessLock) CancellableClipJobs.Add(id);
+            Task Report(double progress, object? outputs = null) =>
+                MessageService.SendFrontendMessage("ClipProgress", new { id, progress, segments, separate = createSeparateClips, outputs });
+
             try
             {
-                await MessageService.SendFrontendMessage("ClipProgress", new { id, progress = 0, segments });
+                await Report(0);
                 string videoFolder = Settings.Instance.ContentFolder;
 
                 if (segments == null || !segments.Any())
@@ -140,11 +146,13 @@ namespace Segra.Backend.Media
                     List<string>? targetLayout = Settings.Instance.ClipKeepSeparateAudioTracks ? unionAudioLayout : null;
                     joinVideoFilters.TryGetValue(inputFilePath, out string? videoFilter);
 
+                    tempClipFiles.Add(tempFileName);
+                    if (IsClipCancelled(id)) throw new OperationCanceledException();
                     await ExtractClip(id, inputFilePath, tempFileName, segment, segmentTrackNames, targetLayout, videoFilter, joinsVideos, copyVideo, webcams[segmentIndex], progress =>
                     {
                         double clampedProgress = Math.Min(progress, 1.0);
                         double currentProgress = (processedDuration + (clampedProgress * clipDuration)) / totalDuration * 95;
-                        _ = MessageService.SendFrontendMessage("ClipProgress", new { id, progress = currentProgress, segments });
+                        _ = Report(currentProgress);
                     });
 
                     if (!File.Exists(tempFileName))
@@ -154,7 +162,6 @@ namespace Segra.Backend.Media
                     }
 
                     processedDuration += clipDuration;
-                    tempClipFiles.Add(tempFileName);
                     extractedSegments.Add(segment);
                     extractedSegmentTrackNames.Add(segmentTrackNames);
                     extractedSegmentTrackTypes.Add(perSegmentTrackTypes[segmentIndex]);
@@ -168,7 +175,13 @@ namespace Segra.Backend.Media
                     return;
                 }
 
-                _ = MessageService.SendFrontendMessage("ClipProgress", new { id, progress = 96, segments });
+                // Once files start being published the batch can no longer be discarded as a unit.
+                lock (ProcessLock)
+                {
+                    CancellableClipJobs.Remove(id);
+                    if (CancelledClipIds.Contains(id)) throw new OperationCanceledException();
+                }
+                await Report(96);
 
                 if (createSeparateClips)
                 {
@@ -194,7 +207,7 @@ namespace Segra.Backend.Media
                         var segmentAudioTrackTypes = Settings.Instance.ClipKeepSeparateAudioTracks
                             ? extractedSegmentTrackTypes[i]
                             : null;
-                        string? segmentClipId = await ContentService.CreateMetadataFile(segmentOutputFilePath, Content.ContentType.Clip, segment.Game ?? "Unknown", bookmarks.InOutput([segment]), segment.Title, createdAt: segmentEndTime, igdbId: segment.IgdbId, audioTrackNames: segmentAudioTrackNames, audioTrackTypes: segmentAudioTrackTypes, gameExePath: GetSourceGameExePath(segment), exportedAt: segmentEndTime.HasValue ? DateTime.Now : null);
+                        string? segmentClipId = await ContentService.CreateMetadataFile(segmentOutputFilePath, Content.ContentType.Clip, segment.Game ?? "Unknown", bookmarks.InOutput([segment]), createdAt: segmentEndTime, igdbId: segment.IgdbId, audioTrackNames: segmentAudioTrackNames, audioTrackTypes: segmentAudioTrackTypes, gameExePath: GetSourceGameExePath(segment), exportedAt: segmentEndTime.HasValue ? DateTime.Now : null);
                         if (segmentClipId != null)
                             completedClips.Add((segmentClipId, [segment]));
                         await ContentService.CreateThumbnail(segmentOutputFilePath, Content.ContentType.Clip, segmentClipId);
@@ -267,7 +280,7 @@ namespace Segra.Backend.Media
                     }
                 }
 
-                _ = MessageService.SendFrontendMessage("ClipProgress", new { id, progress = 97, segments });
+                await Report(97);
 
                 if (!createSeparateClips)
                 {
@@ -279,18 +292,19 @@ namespace Segra.Backend.Media
                     await EnsureFileReady(outputFilePath!);
                 }
 
-                _ = MessageService.SendFrontendMessage("ClipProgress", new { id, progress = 98, segments });
+                await Report(98);
 
                 if (!createSeparateClips)
                 {
-                    string? clipId = await ContentService.CreateMetadataFile(outputFilePath!, Content.ContentType.Clip, firstSegment?.Game!, bookmarks.InOutput(extractedSegments), firstSegment?.Title, createdAt: combinedEndTime, igdbId: firstSegment?.IgdbId, audioTrackNames: unionAudioLayout, audioTrackTypes: unionAudioTrackTypes, gameExePath: firstSegment != null ? GetSourceGameExePath(firstSegment) : null, exportedAt: combinedEndTime.HasValue ? DateTime.Now : null);
+                    string? clipId = await ContentService.CreateMetadataFile(outputFilePath!, Content.ContentType.Clip, firstSegment?.Game!, bookmarks.InOutput(extractedSegments), createdAt: combinedEndTime, igdbId: firstSegment?.IgdbId, audioTrackNames: unionAudioLayout, audioTrackTypes: unionAudioTrackTypes, gameExePath: firstSegment != null ? GetSourceGameExePath(firstSegment) : null, exportedAt: combinedEndTime.HasValue ? DateTime.Now : null);
                     if (clipId != null)
                         completedClips.Add((clipId, extractedSegments));
                     await ContentService.CreateThumbnail(outputFilePath!, Content.ContentType.Clip, clipId);
                     await ContentService.CreateWaveformFile(outputFilePath!, Content.ContentType.Clip, clipId);
                 }
 
-                _ = MessageService.SendFrontendMessage("ClipProgress", new { id, progress = 99, segments });
+                var outputs = completedClips.Select(c => new { segmentId = c.Segments[0].Id, contentId = c.Id }).ToArray();
+                await Report(99, outputs);
 
                 // The batch is complete. A later notification failure must not remove linked clips.
                 outputFilePaths.Clear();
@@ -299,8 +313,9 @@ namespace Segra.Backend.Media
                 // Load silently then await the state send before progress=100 removes the loading card,
                 // so the clip is on screen first (avoids a skeleton-removed-before-content flicker).
                 await SettingsService.LoadContentFromFolderIntoState(sendToFrontend: false);
+                await names.Publish(outputs.ToDictionary(o => o.segmentId, o => o.contentId));
                 await MessageService.SendStateToFrontend("Clip created");
-                await MessageService.SendFrontendMessage("ClipProgress", new { id, progress = 100, segments, clipIds = completedClips.Select(c => c.Id).ToArray() });
+                await MessageService.SendFrontendMessage("ClipProgress", new { id, progress = 100, segments, separate = createSeparateClips, outputs, clipIds = completedClips.Select(c => c.Id).ToArray() });
             }
             catch (Exception ex)
             {
@@ -341,6 +356,7 @@ namespace Segra.Backend.Media
             }
             finally
             {
+                _ = names.Release(id);
                 // Always cleanup temp files
                 tempClipFiles.ForEach(SafeDelete);
                 if (!string.IsNullOrEmpty(concatFilePath))
@@ -351,6 +367,7 @@ namespace Segra.Backend.Media
                 // Drop any cancellation marker for this clip in case it completed before the kill landed
                 lock (ProcessLock)
                 {
+                    CancellableClipJobs.Remove(id);
                     CancelledClipIds.Remove(id);
                 }
             }
@@ -506,6 +523,11 @@ namespace Segra.Backend.Media
 
             lock (ProcessLock)
             {
+                if (CancellableClipJobs.Contains(clipId))
+                {
+                    CancelledClipIds.Add(clipId);
+                    wasCancelled = true;
+                }
                 if (ActiveFFmpegProcesses.TryGetValue(clipId, out var processes))
                 {
                     // Mark as cancelled so the resulting FFmpeg failure isn't surfaced as an error
@@ -539,7 +561,7 @@ namespace Segra.Backend.Media
                     Log.Information($"[Clip {clipId}] Removed from active processes after cancellation");
                     wasCancelled = true;
                 }
-                else
+                else if (!wasCancelled)
                 {
                     Log.Warning($"[Clip {clipId}] No active processes found to cancel (may have already completed)");
                 }
@@ -980,6 +1002,7 @@ namespace Segra.Backend.Media
                         ActiveFFmpegProcesses[clipId] = new List<Process>();
                     }
                     ActiveFFmpegProcesses[clipId].Add(process);
+                    if (CancelledClipIds.Contains(clipId) && !process.HasExited) process.Kill(true);
                     Log.Information($"[Clip {clipId}] Tracking FFmpeg process (PID: {process.Id})");
                 }
             };

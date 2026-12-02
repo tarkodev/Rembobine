@@ -20,6 +20,7 @@ import {
   Copy,
   Bookmark,
   ExternalLink,
+  X,
 } from 'lucide-react';
 import { Link, Check } from 'lucide';
 import { MorphIcon } from 'morphicons/react';
@@ -30,6 +31,8 @@ import Button from './Button';
 import { GallerySelectionCheckbox } from './GallerySelection';
 import InlineRenameInput from './InlineRenameInput';
 import MatchTooltip from './MatchTooltip';
+import type { PendingClip } from '../Context/ClippingContext';
+import LibraryGameIcon from './LibraryGameIcon';
 import LibraryMediaMetadata from './LibraryMediaMetadata';
 import { useDeleteConfirmation } from '../Hooks/useDeleteConfirmation';
 import {
@@ -59,6 +62,8 @@ const offscreenObserver = new IntersectionObserver(
 );
 
 interface VideoCardProps {
+  pendingClip?: PendingClip;
+  onPendingEditChange?: (editing: boolean) => void;
   content?: Content; // Optional for skeleton cards
   gameIcon?: string | null;
   type: VideoType;
@@ -71,6 +76,8 @@ interface VideoCardProps {
 
 export default function ContentCard({
   content,
+  pendingClip,
+  onPendingEditChange,
   gameIcon,
   type,
   onClick,
@@ -110,7 +117,7 @@ export default function ContentCard({
   const [placeholderHeight, setPlaceholderHeight] = useState<number | null>(null);
   // An open menu opts the card out, so the dropdown/context menu never unmounts mid-use.
   const showPlaceholder =
-    placeholderHeight !== null && !isDropdownOpen && contextMenuPosition === null;
+    placeholderHeight !== null && !isRenaming && !isDropdownOpen && contextMenuPosition === null;
 
   useEffect(() => {
     const el = cardRef.current;
@@ -137,7 +144,7 @@ export default function ContentCard({
 
   // Existing content starts "loaded" (instant); only newly appeared content crossfades from the shimmer.
   const [thumbnailLoaded, setThumbnailLoaded] = useState(
-    () => !isNewContent || loadedThumbnailKeys.has(thumbnailKey),
+    () => !pendingClip && (!isNewContent || loadedThumbnailKeys.has(thumbnailKey)),
   );
 
   // Seed the known set on the first populated list; record each card on mount so it stays "known".
@@ -273,7 +280,9 @@ export default function ContentCard({
   };
 
   const thumbnailPath = getThumbnailPath();
-  const formattedDuration = formatDuration(content!.duration);
+  const formattedDuration = content ? formatDuration(content.duration) : '';
+  const game = pendingClip?.segment.game || content?.game || '';
+  const title = pendingClip?.title ?? content?.title ?? '';
   const manualBookmarkCount =
     content?.bookmarks?.filter((b) => b.type === BookmarkType.Manual).length ?? 0;
   const matches = content?.matches ?? [];
@@ -349,6 +358,10 @@ export default function ContentCard({
   };
 
   const commitRename = (title: string) => {
+    if (pendingClip) {
+      pendingClip.rename(title);
+      return;
+    }
     sendMessageToBackend('RenameContent', {
       Id: content!.id,
       Title: title,
@@ -424,6 +437,7 @@ export default function ContentCard({
         <li>
           <Button
             variant="menuPrimary"
+            disabled={!!pendingClip}
             onClick={() => {
               closeMenu();
               handleUpload();
@@ -438,6 +452,7 @@ export default function ContentCard({
         <li>
           <Button
             variant="menu"
+            disabled={!!pendingClip}
             onClick={() => {
               closeMenu();
               sendMessageToBackend('CopyFileToClipboard', {
@@ -461,6 +476,7 @@ export default function ContentCard({
           onClick={() => {
             closeMenu();
             setIsRenaming(true);
+            if (pendingClip) onPendingEditChange?.(true);
           }}
         >
           <PenLine size={20} />
@@ -470,6 +486,7 @@ export default function ContentCard({
       <li>
         <Button
           variant="menu"
+          disabled={!!pendingClip}
           onClick={() => {
             closeMenu();
             handleOpenFileLocation();
@@ -479,7 +496,7 @@ export default function ContentCard({
           <span>Open File Location</span>
         </Button>
       </li>
-      {content && (type === 'Clip' || type === 'Highlight') && !content.compressed && (
+      {(type === 'Clip' || type === 'Highlight') && !content?.compressed && (
         <li>
           <VideoProcessingAction video={content} onSelect={closeMenu} />
         </li>
@@ -487,13 +504,21 @@ export default function ContentCard({
       <li>
         <Button
           variant="menuDanger"
+          disabled={!!pendingClip && pendingClip.progress >= 96}
           onClick={() => {
             closeMenu();
-            handleDelete();
+            if (pendingClip) pendingClip.cancel();
+            else handleDelete();
           }}
         >
-          <Trash2 size={20} />
-          <span>Delete</span>
+          {pendingClip ? <X size={20} /> : <Trash2 size={20} />}
+          <span>
+            {pendingClip
+              ? pendingClip.batchSize > 1
+                ? `Cancel creation (${pendingClip.batchSize} clips)`
+                : 'Cancel creation'
+              : 'Delete'}
+          </span>
         </Button>
       </li>
     </>
@@ -503,7 +528,8 @@ export default function ContentCard({
     return (
       <div
         ref={cardRef}
-        data-content-id={content!.id}
+        data-content-id={content?.id}
+        data-marquee-ignore={pendingClip ? true : undefined}
         className={`card card-compact bg-base-300 w-full border border-[#49515b] ${isSelected ? '!outline !outline-1 !outline-primary' : ''}`}
         style={{ height: placeholderHeight! }}
       />
@@ -513,10 +539,11 @@ export default function ContentCard({
   return (
     <div
       ref={cardRef}
-      data-content-id={content!.id}
-      className={`card card-compact bg-base-300 text-gray-300 w-full ${isSelected ? '!outline !outline-1 !outline-primary' : ''} ${isHighlighted ? 'import-pulse' : ''} ${isBusy ? 'cursor-default opacity-75' : 'cursor-pointer'} ${isSelectionMode ? 'select-none' : ''}`}
+      data-content-id={content?.id}
+      data-marquee-ignore={pendingClip ? true : undefined}
+      className={`card card-compact bg-base-300 text-gray-300 w-full ${isSelected ? '!outline !outline-1 !outline-primary' : ''} ${isHighlighted ? 'import-pulse' : ''} ${isBusy ? 'cursor-default opacity-75' : pendingClip ? 'cursor-default' : 'cursor-pointer'} ${isSelectionMode ? 'select-none' : ''}`}
       onClick={(e) => {
-        if (isBusy) return;
+        if (isBusy || pendingClip) return;
         if (!isSelectionMode && !e.ctrlKey) markAsViewed();
         onClick?.(content!, e);
       }}
@@ -528,21 +555,35 @@ export default function ContentCard({
         <div
           className={`absolute inset-0 rounded-none bg-base-200/75 transition-opacity duration-200 ${thumbnailLoaded ? 'opacity-0' : 'skeleton opacity-100'}`}
         ></div>
-        <img
-          ref={thumbnailRef}
-          src={thumbnailPath}
-          alt={'thumbnail'}
-          className={`w-full h-full object-contain select-none transition-opacity duration-200 ${thumbnailLoaded ? 'opacity-100' : 'opacity-0'}`}
-          loading="lazy"
-          width={1600}
-          height={900}
-          draggable={false}
-          onLoad={markThumbnailLoaded}
-          onError={markThumbnailLoaded}
-        />
-        <span className="absolute bottom-2 right-2 bg-black/75 text-white text-xs px-2 py-1 rounded">
-          {formattedDuration}
-        </span>
+        {pendingClip ? (
+          <span
+            role="progressbar"
+            aria-label="Creating clip"
+            aria-valuenow={Math.round(pendingClip.progress)}
+            className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-gray-300"
+          >
+            <span className="loading loading-spinner loading-sm" />
+            {Math.round(pendingClip.progress)}%
+          </span>
+        ) : (
+          <>
+            <img
+              ref={thumbnailRef}
+              src={thumbnailPath}
+              alt={'thumbnail'}
+              className={`w-full h-full object-contain select-none transition-opacity duration-200 ${thumbnailLoaded ? 'opacity-100' : 'opacity-0'}`}
+              loading="lazy"
+              width={1600}
+              height={900}
+              draggable={false}
+              onLoad={markThumbnailLoaded}
+              onError={markThumbnailLoaded}
+            />
+            <span className="absolute bottom-2 right-2 bg-black/75 text-white text-xs px-2 py-1 rounded">
+              {formattedDuration}
+            </span>
+          </>
+        )}
         {singleMatch && (!!singleMatch.result || !!singleMatchScore || !!singleMatchImage) && (
           <MatchTooltip
             match={singleMatch}
@@ -591,7 +632,7 @@ export default function ContentCard({
             <span className="align-middle">{manualBookmarkCount}</span>
           </span>
         )}
-        <GallerySelectionCheckbox visible={isSelectionMode} checked={isSelected} />
+        <GallerySelectionCheckbox visible={!pendingClip && isSelectionMode} checked={isSelected} />
         {isRecent && (type === 'Session' || type === 'Buffer') && showNewBadgeOnVideos && (
           <span
             className={`absolute top-2 left-2 badge badge-primary badge-sm text-base-300 transition-opacity duration-200 ${isSelectionMode ? 'opacity-0' : 'opacity-90'}`}
@@ -638,14 +679,20 @@ export default function ContentCard({
           {isRenaming ? (
             <InlineRenameInput
               label={`Rename ${type.toLowerCase()}`}
-              initialValue={content!.title || ''}
-              placeholder={content!.game || 'Untitled'}
+              initialValue={title || (pendingClip ? game : '')}
+              placeholder={game || 'Untitled'}
               onSave={commitRename}
-              onClose={() => setIsRenaming(false)}
+              onClose={() => {
+                setIsRenaming(false);
+                onPendingEditChange?.(false);
+              }}
             />
           ) : (
-            <h2 className="card-title !block truncate" title={getFileName(content!.filePath)}>
-              {content!.title || content!.game || 'Untitled'}
+            <h2
+              className="card-title !block truncate"
+              title={content ? getFileName(content.filePath) : game}
+            >
+              {title || game || 'Untitled'}
             </h2>
           )}
           <div
@@ -691,12 +738,16 @@ export default function ContentCard({
           </div>
         </div>
         <div className="text-sm text-gray-200 flex items-center justify-between w-full">
-          <LibraryMediaMetadata
-            game={content!.game}
-            gameIcon={gameIcon}
-            fileSize={content!.fileSize}
-            createdAt={content!.createdAt}
-          />
+          {pendingClip ? (
+            <LibraryGameIcon src={gameIcon} name={game || undefined} />
+          ) : (
+            <LibraryMediaMetadata
+              game={content!.game}
+              gameIcon={gameIcon}
+              fileSize={content!.fileSize}
+              createdAt={content!.createdAt}
+            />
+          )}
           {enableAccountAndSharing && uploadUrl && (
             <div className="flex h-5 shrink-0 items-center">
               <span

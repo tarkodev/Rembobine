@@ -134,6 +134,11 @@ namespace Segra.Backend.App
                         case "CancelDiscordLogin":
                             DiscordLoginService.Cancel();
                             break;
+                        case "RenameCreatingClip":
+                            if (root.TryGetProperty("Parameters", out var pendingRename))
+                                await ClipExportNames.Rename(pendingRename.GetProperty("jobId").GetInt32(),
+                                    pendingRename.GetProperty("segmentId").GetInt64(), pendingRename.GetProperty("title").GetString() ?? "");
+                            break;
                         case "CancelClip":
                             if (root.TryGetProperty("Parameters", out var cancelClipParams) &&
                                 cancelClipParams.TryGetProperty("id", out var clipId))
