@@ -143,7 +143,8 @@ namespace Segra.Backend.App
                             if (root.TryGetProperty("Parameters", out var cancelClipParams) &&
                                 cancelClipParams.TryGetProperty("id", out var clipId))
                             {
-                                ClipService.CancelClip(clipId.GetInt32());
+                                int id = clipId.GetInt32();
+                                if (!SessionCutService.TryCancel(id)) ClipService.CancelClip(id);
                             }
                             break;
                         case "LosslessCut":
@@ -412,6 +413,7 @@ namespace Segra.Backend.App
                             await RecordingPreviewService.SendStateToFrontend();
 
                             await ContentService.SendActiveWaveforms();
+                            await SessionCutService.SendActive();
 
                             // Empty until games.json has loaded, which sends the list itself
                             if (GameUtils.GetGameList().Count > 0)

@@ -48,7 +48,10 @@ const ClippingCard: React.FC<ClippingCardProps> = ({ clipping }) => {
   };
 
   const isError = clipping.progress === -1;
-  const isSessionMerge = clipping.outputType === 'Session';
+  const isCut = clipping.operation === 'losslessCut';
+  const isSessionMerge = !isCut && clipping.outputType === 'Session';
+  const label = isCut ? 'Lossless Cut' : isSessionMerge ? 'Merging' : 'Creating Clip';
+  const failureLabel = isCut ? 'Cut Failed' : isSessionMerge ? 'Merge Failed' : 'Clip Failed';
 
   return (
     <div className="w-full px-2">
@@ -90,9 +93,9 @@ const ClippingCard: React.FC<ClippingCardProps> = ({ clipping }) => {
             {clipping.progress >= 0 && clipping.progress < 100 && (
               <button
                 onClick={handleCancel}
-                disabled={isCancelling}
+                disabled={isCancelling || (isCut && clipping.progress >= 96)}
                 className="absolute right-0 top-1/2 -translate-y-1/2 p-1 transition-colors cursor-pointer disabled:opacity-50"
-                aria-label="Cancel clip"
+                aria-label={isCut ? 'Cancel lossless cut' : 'Cancel clip'}
               >
                 <X size={16} />
               </button>
@@ -100,13 +103,7 @@ const ClippingCard: React.FC<ClippingCardProps> = ({ clipping }) => {
             <div
               className={`text-sm font-medium truncate ${isError ? 'text-error' : 'text-gray-200'}`}
             >
-              {isSessionMerge
-                ? isError
-                  ? 'Merge Failed'
-                  : 'Merging'
-                : isError
-                  ? 'Clip Failed'
-                  : 'Creating Clip'}
+              {isError ? failureLabel : label}
             </div>
             <div className={`text-xs truncate ${isError ? 'text-error/70' : 'text-gray-400'}`}>
               {isError ? clipping.error || 'Unknown error' : `${Math.round(displayProgress)}%`}

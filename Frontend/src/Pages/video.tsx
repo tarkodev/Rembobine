@@ -36,6 +36,7 @@ import { useSelectedVideo } from '../Context/SelectedVideoContext';
 import type { LinkedMedia } from '../Context/SelectedVideoContext';
 import { DndProvider } from 'react-dnd';
 import { HTML5Backend } from 'react-dnd-html5-backend';
+import { useClipping } from '../Context/ClippingContext';
 import { useSegments } from '../Context/SegmentsContext';
 import { useUploads } from '../Context/UploadContext';
 import { useModal } from '../Context/ModalContext';
@@ -249,8 +250,14 @@ export default function VideoComponent({ video }: { video: Content }) {
     removeSegment,
     updateSegmentsArray,
     clearAllSegments,
-    cuttingSessions,
   } = useSegments();
+  const { clippingProgress } = useClipping();
+  const cuttingThisSession = Object.values(clippingProgress).some(
+    (job) =>
+      job.operation === 'losslessCut' &&
+      job.progress >= 0 &&
+      job.segments[0]?.contentId === video.id,
+  );
   const adjustedCut = segments.find(
     (seg) => seg.id === activeSegmentId && seg.contentId === video.id && seg.adjustedFrom,
   );
@@ -3427,7 +3434,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                       variant="primary"
                       size="sm"
                       className="h-10 hover:text-accent"
-                      loading={cuttingSessions.has(video.id)}
+                      disabled={cuttingThisSession}
                       onClick={handleLosslessCut}
                       title="Replace this Full Session with the selected segments without re-encoding"
                     >

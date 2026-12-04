@@ -19,21 +19,106 @@ internal static class SessionCutService
         public string? Id { get; set; }
     }
 
-    private static readonly ConcurrentDictionary<string, byte> Active = new();
+    // ClipProgress also drives the sidebar and the pending library cards for this export.
+    private sealed class Job(Request request, Content source) : IDisposable
+    {
+        public readonly int Id = ClipService.NextExportId();
+        public readonly CancellationTokenSource Stop = new();
+        private readonly object _gate = new();
+        private int _percent;
+        private object? _outputs;
+        private bool _canCancel = true;
+        private readonly Segment[] _segments = request.Ranges.Select((range, index) => new Segment
+        {
+            Id = range.Id,
+            Type = "Session",
+            ContentId = source.Id,
+            FileName = source.FileName,
+            FilePath = source.FilePath,
+            Game = source.Game,
+            IgdbId = source.IgdbId,
+            StartTime = range.Start,
+            EndTime = range.End,
+            Title = request.Separate && request.Ranges.Count > 1 && source.Title.Length > 0 ? $"{source.Title} ({index + 1})" : source.Title
+        }).ToArray();
+
+        public Task Send(int? percent = null, object? outputs = null, string? error = null)
+        {
+            lock (_gate)
+            {
+                if (percent is >= 0 and < 96 && (percent <= _percent || Stop.IsCancellationRequested))
+                    return Task.CompletedTask;
+                if (percent.HasValue) _percent = percent.Value;
+                if (outputs != null) _outputs = outputs;
+                return MessageService.SendFrontendMessage("ClipProgress", new
+                {
+                    id = Id,
+                    progress = _percent,
+                    segments = _segments,
+                    separate = request.Separate,
+                    outputs = _outputs,
+                    outputType = "Session",
+                    operation = "losslessCut",
+                    error
+                });
+            }
+        }
+
+        public void Cancel()
+        {
+            lock (_gate) { if (_canCancel) Stop.Cancel(); }
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                _canCancel = false;
+                Stop.Dispose();
+            }
+        }
+
+        public void BeginPublishing()
+        {
+            lock (_gate)
+            {
+                Stop.Token.ThrowIfCancellationRequested();
+                _canCancel = false;
+            }
+        }
+    }
+
+    private static readonly ConcurrentDictionary<string, Job> Active = new();
+
+    internal static bool TryCancel(int id)
+    {
+        var job = Active.Values.FirstOrDefault(j => j.Id == id);
+        job?.Cancel();
+        return job != null;
+    }
+
+    internal static Task SendActive() => Task.WhenAll(Active.Values.Select(job => job.Send()));
 
     internal static async Task Export(Request request)
     {
-        if (!Active.TryAdd(request.SourceId, 0)) return;
+        var library = AppState.Instance.Content.ToList();
+        var source = library.FirstOrDefault(c => c.Id == request.SourceId && c.Type == Content.ContentType.Session);
+        if (source == null || request.Ranges is not { Count: > 0 })
+        {
+            await MessageService.ShowModal("Lossless Cut", "Select a passage within a finished Full Session.", "error");
+            return;
+        }
+        using var job = new Job(request, source);
+        if (!Active.TryAdd(source.Id, job)) return;
+        var names = ClipExportNames.Register(job.Id);
+        var token = job.Stop.Token;
         using var work = BackgroundWork.Begin();
         var outputs = new List<Output>();
         string? scratch = null;
         bool committed = false;
         try
         {
-            await MessageService.SendFrontendMessage("SessionCutBusy", new { request.SourceId, busy = true });
-            var library = AppState.Instance.Content.ToList();
-            var source = library.FirstOrDefault(c => c.Id == request.SourceId && c.Type == Content.ContentType.Session)
-                ?? throw new InvalidOperationException("Open a finished Full Session to cut it.");
+            await job.Send();
             string sidecar = FolderNames.GetMetadataFilePath(source.Type, source.Id);
             string originalMetadata = await File.ReadAllTextAsync(sidecar);
             source = JsonSerializer.Deserialize<Content>(originalMetadata) ?? throw new InvalidDataException("Could not read the session metadata.");
@@ -43,7 +128,7 @@ internal static class SessionCutService
             long originalSize = originalFile.Length;
             DateTime originalWrite = originalFile.LastWriteTimeUtc;
             double duration = source.Duration.TotalSeconds;
-            if (request.Ranges is not { Count: > 0 } || request.Ranges.Any(r =>
+            if (request.Ranges.Any(r =>
                 !double.IsFinite(r.Start) || !double.IsFinite(r.End) || r.Start < 0 || r.End <= r.Start ||
                 r.Start >= duration || r.End > duration + 0.1))
                 throw new InvalidDataException("Select a passage within this Full Session.");
@@ -52,8 +137,14 @@ internal static class SessionCutService
             Directory.CreateDirectory(scratch);
             var markers = SourceMarkers(source, library);
             List<List<Range>> groups = request.Separate ? request.Ranges.Select(r => new List<Range> { r }).ToList() : [request.Ranges];
+            double totalLength = request.Ranges.Sum(r => r.End - r.Start);
+            double finishedLength = 0;
             foreach (var group in groups)
             {
+                token.ThrowIfCancellationRequested();
+                double length = group.Sum(r => r.End - r.Start);
+                double videoWeight = source.Webcam == null ? 1 : 0.8;
+                void Report(double fraction) => _ = job.Send((int)(94 * (finishedLength + length * fraction) / totalLength));
                 string suffix = groups.Count == 1 ? "_cut" : $"_part-{outputs.Count + 1:000}";
                 string folder = Path.GetDirectoryName(source.FilePath)!;
                 var output = new Output(ClipService.ReserveOutputFilePath(Path.Combine(folder, source.FileName + suffix + ".mp4")), []);
@@ -61,6 +152,7 @@ internal static class SessionCutService
                 var spans = group.Select(r => new TimeSegment { StartTime = r.Start, EndTime = Math.Min(duration, r.End) }).ToList();
                 string staged = Path.Combine(scratch, "session.mp4");
                 if (!await HighlightService.ExtractAndConcatenateSegments(source.FilePath, staged, spans,
+                    progressCallback: (fraction, _) => Report(fraction * videoWeight), cancellationToken: token,
                     audioTrackNames: source.AudioTrackNames, workingDirectory: scratch, throwOnError: true,
                     onExtractedRange: (origin, length, offset) => output.Pieces.Add(new(group[output.Pieces.Count], origin, length, offset))))
                     throw new IOException("Could not copy the selected video.");
@@ -69,7 +161,9 @@ internal static class SessionCutService
                 if (actual <= 0 || output.Pieces.Count != group.Count || Math.Abs(actual - expected) > 0.1 ||
                     output.Pieces.Any(p => p.Origin + p.Length < Math.Min(duration, p.Selection.End) - 0.1))
                     throw new InvalidDataException("The exported video does not cover the expected passages.");
-                var webcam = source.Webcam == null ? null : await CutWebcam(source.Webcam, output, scratch);
+                var webcam = source.Webcam == null ? null : await CutWebcam(source.Webcam, output, scratch,
+                    fraction => Report(videoWeight + (1 - videoWeight) * fraction), token);
+                token.ThrowIfCancellationRequested();
                 File.Move(staged, output.Path, true);
 
                 var marks = new List<Bookmark>();
@@ -110,9 +204,13 @@ internal static class SessionCutService
                     marks.OrderBy(b => b.Time).ToList(), title, source.CreatedAt, source.IgdbId, source.IsImported,
                     source.AudioTrackNames, source.AudioTrackTypes, source.Compressed, source.GameExePath, webcam, matches,
                     exportedAt: DateTime.Now, sourceExcerpts: excerpts) ?? throw new IOException("Could not save the cut session.");
+                Report(1);
+                finishedLength += length;
             }
 
             // Do not discard new bookmarks, a rename or a webcam edit made during the export.
+            job.BeginPublishing();
+            await job.Send(96);
             await ContentService.MetadataWriteLock.WaitAsync();
             try
             {
@@ -126,6 +224,9 @@ internal static class SessionCutService
             }
             finally { ContentService.MetadataWriteLock.Release(); }
 
+            var saved = outputs.ToDictionary(o => o.Pieces[0].Selection.Id, o => o.Id!);
+            var published = saved.Select(p => new { segmentId = p.Key, contentId = p.Value }).ToArray();
+            await job.Send(97, published);
             var ranges = outputs.SelectMany(o => o.Pieces.Select(p => new
             {
                 p.Selection.Id,
@@ -141,13 +242,15 @@ internal static class SessionCutService
             await MessageService.SendFrontendMessage("SessionCutFinished", new { request.SourceId, request.SelectionIds, ranges });
             foreach (var o in outputs)
                 await ContentService.CreateThumbnail(o.Path, source.Type, o.Id);
-            await SettingsService.LoadContentFromFolderIntoState();
-            foreach (var o in outputs)
-                await ContentService.CreateWaveformFile(o.Path, source.Type, o.Id);
+            await job.Send(98);
+            await SettingsService.LoadContentFromFolderIntoState(sendToFrontend: false);
+            await names.Publish(saved);
+            await MessageService.SendStateToFrontend("Session cut");
+            await job.Send(100);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "Lossless cut failed for {Source}", request.SourceId);
+            if (!token.IsCancellationRequested) Log.Error(ex, "Lossless cut failed for {Source}", request.SourceId);
             if (!committed)
             {
                 foreach (var o in outputs)
@@ -157,15 +260,28 @@ internal static class SessionCutService
                 }
             }
             await SettingsService.LoadContentFromFolderIntoState();
-            await MessageService.ShowModal("Lossless Cut", ex is FFmpegException ff ? FFmpegErrors.DescribeForUser(ff) : ex.Message, "error");
+            if (token.IsCancellationRequested)
+                await job.Send(100);
+            else
+            {
+                string error = ex is FFmpegException ff ? FFmpegErrors.DescribeForUser(ff) : ex.Message;
+                await job.Send(-1, error: error);
+                await MessageService.ShowModal("Lossless Cut", error, "error");
+            }
         }
         finally
         {
             if (scratch != null && Directory.Exists(scratch))
                 try { Directory.Delete(scratch, true); } catch (IOException ex) { Log.Warning(ex, "Could not remove session cut temporary files"); }
             Active.TryRemove(request.SourceId, out _);
-            await MessageService.SendFrontendMessage("SessionCutBusy", new { request.SourceId, busy = false });
+            _ = names.Release(job.Id);
         }
+
+        // The replacements are playable. Waveform generation has its own progress in the player.
+        if (committed)
+            foreach (var output in outputs)
+                if (AppState.Instance.Content.FirstOrDefault(c => c.Id == output.Id) is Content session)
+                    await ContentService.CreateWaveformFile(session.FilePath, source.Type, session.Id);
     }
 
     private static List<Bookmark> SourceMarkers(Content source, List<Content> library)
@@ -197,7 +313,7 @@ internal static class SessionCutService
         return markers;
     }
 
-    private static async Task<WebcamLayer?> CutWebcam(WebcamLayer camera, Output output, string scratch)
+    private static async Task<WebcamLayer?> CutWebcam(WebcamLayer camera, Output output, string scratch, Action<double> report, CancellationToken token)
     {
         if (!File.Exists(camera.FilePath)) throw new IOException("The session's webcam file is missing.");
         double duration = (await FFmpegService.GetVideoDuration(camera.FilePath)).TotalSeconds;
@@ -217,7 +333,7 @@ internal static class SessionCutService
         if (spans.Count == 0) return null;
         var offsets = new List<double>();
         string staged = Path.Combine(scratch, "webcam.mp4");
-        if (!await HighlightService.ExtractAndConcatenateSegments(camera.FilePath, staged, spans, workingDirectory: scratch,
+        if (!await HighlightService.ExtractAndConcatenateSegments(camera.FilePath, staged, spans, (fraction, _) => report(fraction), workingDirectory: scratch, cancellationToken: token,
             throwOnError: true, onExtractedRange: (origin, _, offset) =>
             {
                 var p = pieces[offsets.Count];

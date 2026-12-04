@@ -552,7 +552,7 @@ export default function ContentCard({
         {pendingClip ? (
           <span
             role="progressbar"
-            aria-label="Creating clip"
+            aria-label={type === 'Session' ? 'Lossless Cut' : 'Creating clip'}
             aria-valuenow={Math.round(pendingClip.progress)}
             className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-gray-300"
           >

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Play } from 'lucide-react';
 import ContentPage from '../Components/ContentPage';
 import { useAppState } from '../Context/AppStateContext';
-import { useClipping } from '../Context/ClippingContext';
+import { useClipping, usePendingExports } from '../Context/ClippingContext';
 import { useSettings } from '../Context/SettingsContext';
 import ContentCard from '../Components/ContentCard';
 import LiveSessionCard from '../Components/LiveSessionCard';
@@ -11,8 +11,9 @@ export default function Sessions() {
   const { isFinishingRecording, recording } = useAppState();
   const { showLiveSessionCard } = useSettings();
   const { clippingProgress } = useClipping();
+  const { pendingClips, completedClipKeys } = usePendingExports('Session');
   const isMergingSessions = Object.values(clippingProgress).some(
-    (p) => p.outputType === 'Session' && p.progress >= 0,
+    (p) => p.outputType === 'Session' && !p.operation && p.progress >= 0,
   );
 
   // Keep the last recording so its card can stay in place while the file is finalized
@@ -42,6 +43,8 @@ export default function Sessions() {
 
   return (
     <ContentPage
+      pendingClips={pendingClips}
+      completedClipKeys={completedClipKeys}
       contentType="Session"
       sectionId="sessions"
       title="Sessions"

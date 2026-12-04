@@ -18,6 +18,8 @@ namespace Segra.Backend.Media
         // Clip IDs that were explicitly cancelled by the user, so their FFmpeg failures are not surfaced as errors
         private static readonly HashSet<int> CancelledClipIds = new();
         private static readonly object ProcessLock = new();
+        private static int _nextExportId = Random.Shared.Next();
+        internal static int NextExportId() => Interlocked.Increment(ref _nextExportId);
         // Reading a long session's index takes a moment, and the frontend asks on every selection change
         private static readonly ConcurrentDictionary<string, StreamFormats?> StreamFormatsCache = new();
 
@@ -27,7 +29,7 @@ namespace Segra.Backend.Media
         {
             using var work = BackgroundWork.Begin();
             using var bookmarks = new ClipBookmarks();
-            int id = Guid.NewGuid().GetHashCode();
+            int id = NextExportId();
             List<string> tempClipFiles = new List<string>();
             List<Segment> extractedSegments = new List<Segment>();
             List<List<string>?> extractedSegmentTrackNames = new List<List<string>?>();
@@ -378,7 +380,7 @@ namespace Segra.Backend.Media
         public static async Task MergeSessions(List<Content> sessions)
         {
             using var work = BackgroundWork.Begin();
-            int id = Guid.NewGuid().GetHashCode();
+            int id = NextExportId();
             // For the progress card's thumbnail; outputType tells the frontend it isn't a clip
             var segments = sessions.Select((session, i) => new Segment
             {

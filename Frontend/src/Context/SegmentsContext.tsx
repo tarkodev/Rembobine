@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useEffectEvent, ReactNode } from 'react';
-import { Segment } from '../Models/types';
+import { Content, Segment } from '../Models/types';
 
 import { useSettings } from './SettingsContext';
 
@@ -53,7 +53,6 @@ function rebaseSegments(drafts: Segment[], result: CutResult, clear: boolean): S
 }
 
 interface SegmentsContextType {
-  cuttingSessions: ReadonlySet<string>;
   cutReplacements: ReadonlyMap<string, string>;
   segments: Segment[];
   activeSegmentId: number | null;
@@ -74,18 +73,10 @@ export const SegmentsProvider = ({ children }: { children: ReactNode }) => {
   const [activeSegmentId, setActiveSegmentId] = useState<number | null>(null);
 
   const settings = useSettings();
-  const [cuttingSessions, setCuttingSessions] = useState(new Set<string>());
   const [cutReplacements, setCutReplacements] = useState(new Map<string, string>());
   const onCutMessage = useEffectEvent((event: CustomEvent) => {
     const { method, content } = event.detail;
-    if (method === 'SessionCutBusy') {
-      setCuttingSessions((prev) => {
-        const next = new Set(prev);
-        if (content.busy) next.add(content.sourceId);
-        else next.delete(content.sourceId);
-        return next;
-      });
-    } else if (method === 'SessionCutFinished') {
+    if (method === 'SessionCutFinished') {
       const result = content as CutResult;
       setCutReplacements((prev) => new Map(prev).set(result.sourceId, result.ranges[0].contentId));
       setSegments((prev) =>
@@ -97,6 +88,25 @@ export const SegmentsProvider = ({ children }: { children: ReactNode }) => {
           !result.ranges.some((r) => r.id === activeSegmentId))
       )
         setActiveSegmentId(null);
+    } else if (method === 'State' && Array.isArray(content.content)) {
+      // Publishing an editable output card may rename the replacement file after the cut.
+      const library: Content[] = content.content;
+      setSegments((drafts) => {
+        let changed = false;
+        const updated = drafts.map((draft) => {
+          const video = library.find((item) => item.id === draft.contentId);
+          if (!video || (video.filePath === draft.filePath && video.title === draft.title))
+            return draft;
+          changed = true;
+          return {
+            ...draft,
+            title: video.title,
+            fileName: video.fileName,
+            filePath: video.filePath,
+          };
+        });
+        return changed ? updated : drafts;
+      });
     }
   });
   useEffect(() => {
@@ -146,7 +156,6 @@ export const SegmentsProvider = ({ children }: { children: ReactNode }) => {
     <SegmentsContext.Provider
       value={{
         segments,
-        cuttingSessions,
         cutReplacements,
         activeSegmentId,
         setActiveSegmentId,

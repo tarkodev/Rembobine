@@ -158,7 +158,8 @@ namespace Segra.Backend.Media
             List<string>? audioTrackNames = null,
             Action<double, double, double>? onExtractedRange = null,
             string? workingDirectory = null,
-            bool throwOnError = false)
+            bool throwOnError = false,
+            CancellationToken cancellationToken = default)
         {
             if (!FFmpegService.FFmpegExists())
             {
@@ -183,6 +184,12 @@ namespace Segra.Backend.Media
             {
                 double totalDuration = segments.Sum(s => s.EndTime - s.StartTime);
                 double processedDuration = 0;
+                // Joining copies the retained footage a second time.
+                double totalWork = totalDuration * (segments.Count > 1 ? 2 : 1);
+                Task Copy(List<string> args, double offset, double length, string stage) =>
+                    progressCallback == null ? FFmpegService.RunSimple(args, cancellationToken: cancellationToken)
+                        : FFmpegService.RunWithTimeProgress(args, seconds =>
+                            progressCallback((offset + Math.Clamp(seconds, 0, length)) / totalWork, stage), cancellationToken);
 
                 // Extract each segment to a temp file using stream copy
                 for (int i = 0; i < segments.Count; i++)
@@ -192,7 +199,9 @@ namespace Segra.Backend.Media
                     tempFiles.Add(tempFile);
                     double segmentDuration = segment.EndTime - segment.StartTime;
 
-                    progressCallback?.Invoke(processedDuration / totalDuration, $"Extracting clip {i + 1} of {segments.Count}");
+                    cancellationToken.ThrowIfCancellationRequested();
+                    string stage = $"Extracting clip {i + 1} of {segments.Count}";
+                    progressCallback?.Invoke(processedDuration / totalWork, stage);
 
                     var arguments = new List<string>
                     {
@@ -222,7 +231,7 @@ namespace Segra.Backend.Media
                     }
                     arguments.Add(tempFile);
 
-                    await FFmpegService.RunSimple(arguments);
+                    await Copy(arguments, processedDuration, segmentDuration, stage);
 
                     if (!File.Exists(tempFile))
                     {
@@ -252,13 +261,12 @@ namespace Segra.Backend.Media
                     return false;
                 }
 
-                progressCallback?.Invoke(0.9, "Combining clips...");
-
                 // If only one segment, just move it to output
                 if (tempFiles.Count == 1)
                 {
                     File.Move(tempFiles[0], outputFilePath, overwrite: true);
                     tempFiles.Clear();
+                    progressCallback?.Invoke(1, "Done");
                     succeeded = true;
                     return true;
                 }
@@ -289,7 +297,7 @@ namespace Segra.Backend.Media
                     }
                 }
                 concatArguments.Add(outputFilePath);
-                await FFmpegService.RunSimple(concatArguments);
+                await Copy(concatArguments, totalDuration, totalDuration, "Combining clips...");
 
                 progressCallback?.Invoke(1.0, "Done");
                 succeeded = File.Exists(outputFilePath);

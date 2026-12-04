@@ -381,7 +381,7 @@ namespace Segra.Backend.Media
         /// <summary>
         /// Runs ffmpeg without progress tracking (simple execution)
         /// </summary>
-        public static async Task RunSimple(IEnumerable<string> arguments, Action<string>? onOutput = null)
+        public static async Task RunSimple(IEnumerable<string> arguments, Action<string>? onOutput = null, CancellationToken cancellationToken = default)
         {
             if (!FFmpegExists())
             {
@@ -418,7 +418,13 @@ namespace Segra.Backend.Media
                         if (!string.IsNullOrEmpty(e.Data)) errors.Add(e.Data);
                     };
 
+                    cancellationToken.ThrowIfCancellationRequested();
                     process.Start();
+                    using var cancel = cancellationToken.Register(() =>
+                    {
+                        try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                        catch (InvalidOperationException) { /* Already exited. */ }
+                    });
 
                     // Begin async reading to prevent buffer deadlock
                     process.BeginOutputReadLine();
@@ -426,6 +432,7 @@ namespace Segra.Backend.Media
 
                     await process.WaitForExitAsync();
 
+                    cancellationToken.ThrowIfCancellationRequested();
                     Log.Information($"FFmpeg process completed with exit code: {process.ExitCode}");
 
                     if (process.ExitCode != 0)
@@ -873,14 +880,19 @@ namespace Segra.Backend.Media
                 outputPcmPath
             });
 
-            args.InsertRange(0, new[] { "-progress", "pipe:1", "-nostats" });
-            await RunSimple(args, line =>
+            await RunWithTimeProgress(args, reportSeconds);
+        }
+
+        // FFmpeg reports the output timestamp for both stream copy and decoding.
+        internal static Task RunWithTimeProgress(IEnumerable<string> args, Action<double> reportSeconds, CancellationToken token = default)
+        {
+            return RunSimple(["-progress", "pipe:1", "-nostats", .. args], line =>
             {
                 const string prefix = "out_time_us=";
                 if (line.StartsWith(prefix, StringComparison.Ordinal) &&
                     long.TryParse(line.AsSpan(prefix.Length), out var microseconds))
                     reportSeconds(microseconds / 1_000_000d);
-            });
+            }, token);
         }
     }
 }

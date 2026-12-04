@@ -12,6 +12,7 @@ export interface ClippingProgress {
   outputs?: { segmentId: number; contentId: string }[];
   titles?: Record<number, string>;
   error?: string;
+  operation?: 'losslessCut';
   outputType?: ContentType; // Set when the result isn't a clip, e.g. merged sessions
 }
 
@@ -89,6 +90,7 @@ export function ClippingProvider({ children }: { children: ReactNode }) {
           if (Object.keys(keys).length) setCompletedClipKeys((prev) => ({ ...prev, ...keys }));
           // If setting is enabled, remove all segments that were in the clip
           if (
+            progress.outputType !== 'Session' &&
             settings.clipClearSegmentsAfterCreatingClip &&
             progress.segments &&
             progress.segments.length > 0
@@ -130,8 +132,10 @@ export function ClippingProvider({ children }: { children: ReactNode }) {
   };
 
   const cancelClip = (id: number) => {
-    suppressedIds.current.add(id);
     sendMessageToBackend('CancelClip', { id });
+    // The recorder decides whether a session replacement can still be cancelled.
+    if (clippingProgress[id]?.operation === 'losslessCut') return;
+    suppressedIds.current.add(id);
     setClippingProgress((prev) => {
       const { [id]: _, ...rest } = prev;
       return rest;
@@ -153,4 +157,28 @@ export function useClipping() {
     throw new Error('useClipping must be used within a ClippingProvider');
   }
   return context;
+}
+
+export function usePendingExports(type: 'Session' | 'Clip') {
+  const { clippingProgress, completedClipKeys, renamePendingClip, cancelClip } = useClipping();
+  const pendingClips: PendingClip[] = Object.values(clippingProgress)
+    .filter(
+      (job) =>
+        job.progress >= 0 &&
+        (type === 'Session' ? job.operation === 'losslessCut' : job.outputType !== 'Session'),
+    )
+    .flatMap((job) => {
+      const outputs = job.separate ? job.segments : job.segments.slice(0, 1);
+      return outputs.map((segment) => ({
+        key: pendingClipKey(job.id, segment.id),
+        segment,
+        title: job.titles?.[segment.id] ?? (type === 'Session' ? (segment.title ?? '') : ''),
+        progress: job.progress,
+        rename: (title: string) => renamePendingClip(job.id, segment.id, title),
+        cancel: () => cancelClip(job.id),
+        contentId: job.outputs?.find((output) => output.segmentId === segment.id)?.contentId,
+      }));
+    });
+
+  return { pendingClips, completedClipKeys };
 }
