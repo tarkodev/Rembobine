@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react';
-import { ChevronDown, Scissors, Trash2 } from 'lucide-react';
+import { Scissors, Trash2 } from 'lucide-react';
 import Button from './Button';
+import DropdownChevron from './DropdownChevron';
 
 interface Props {
   busy: boolean;
@@ -12,6 +13,7 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
   const closeMenu = () => {
@@ -20,31 +22,34 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
   };
 
   return (
-    <div className="join shrink-0">
-      <Button
-        type="button"
-        data-player-button
-        size="sm"
-        className="join-item h-10 hover:text-accent"
-        disabled={busy}
-        title="Export the selected segments to new Full Sessions and keep the original"
-        onClick={() => onCut(false)}
-      >
-        <Scissors size={20} />
-        <span>Lossless Cut</span>
-      </Button>
-      <Button
-        ref={trigger}
-        type="button"
-        data-player-button
-        size="sm"
-        className="join-item h-10 px-2 hover:text-accent"
-        disabled={busy}
-        aria-label="Lossless Cut options"
-        popoverTarget={id}
-      >
-        <ChevronDown size={14} />
-      </Button>
+    <>
+      <div className="join shrink-0">
+        <Button
+          type="button"
+          data-player-button
+          size="sm"
+          className="join-item h-10 hover:text-accent"
+          disabled={busy}
+          title="Export the selected segments to new Full Sessions and keep the original"
+          onClick={() => onCut(false)}
+        >
+          <Scissors size={20} />
+          <span>Lossless Cut</span>
+        </Button>
+        <Button
+          ref={trigger}
+          type="button"
+          data-player-button
+          size="sm"
+          className="join-item h-10 px-2 hover:text-accent"
+          disabled={busy}
+          aria-label="Lossless Cut options"
+          aria-expanded={menuOpen}
+          popoverTarget={id}
+        >
+          <DropdownChevron open={menuOpen} />
+        </Button>
+      </div>
       <div
         ref={menu}
         id={id}
@@ -54,6 +59,7 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
         aria-label="Lossless Cut options"
         className="fixed inset-auto m-0 w-52 max-w-[calc(100vw-1rem)] rounded-lg border border-base-400 bg-base-300 p-1 shadow-lg"
         onBeforeToggle={(event) => {
+          setMenuOpen(event.newState === 'open');
           setConfirming(false);
           if (event.newState !== 'open' || !trigger.current) return;
           const rect = trigger.current.getBoundingClientRect();
@@ -107,9 +113,9 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
           onClick={() => (confirming ? closeMenu() : setConfirming(true))}
         >
           {!confirming && <Trash2 size={20} />}
-          {confirming ? 'Cancel' : '+ Delete Original'}
+          {confirming ? 'Cancel' : 'Cut & Delete Original'}
         </Button>
       </div>
-    </div>
+    </>
   );
 }

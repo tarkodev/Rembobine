@@ -62,7 +62,6 @@ import {
   ZoomIn,
   ZoomOut,
   Headphones,
-  ChevronDown,
   Camera,
   History,
 } from 'lucide-react';
@@ -79,6 +78,7 @@ import { motion } from 'framer-motion';
 import Button from '../Components/Button';
 import LosslessCutButton from '../Components/LosslessCutButton';
 import CopyFileButton from '../Components/CopyFileButton';
+import DropdownChevron from '../Components/DropdownChevron';
 import SourceMediaActions from '../Components/SourceMediaActions';
 import MediaViewerActions from '../Components/MediaViewerActions';
 import InlineRenameInput from '../Components/InlineRenameInput';
@@ -2115,14 +2115,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                   {String(Math.floor(displayedCopyProgress)).padStart(2, '0')}%
                 </span>
               ) : (
-                <motion.span
-                  aria-hidden
-                  className="inline-flex items-center"
-                  animate={{ rotate: copyMenuOpen ? 180 : 0 }}
-                  transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-                >
-                  <ChevronDown className="w-4 h-4" />
-                </motion.span>
+                <DropdownChevron open={copyMenuOpen} />
               )}
             </motion.span>
           </Button>
