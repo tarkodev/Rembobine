@@ -1,59 +1,7 @@
 import { createContext, useContext, useState, useEffect, useEffectEvent, ReactNode } from 'react';
 import { Content, Segment } from '../Models/types';
 
-import { useSettings } from './SettingsContext';
-
-interface SavedRange {
-  id: number;
-  contentId: string;
-  fileName: string;
-  filePath: string;
-  origin: number;
-  offset: number;
-  length: number;
-  start: number;
-  end: number;
-}
-interface CutResult {
-  sourceId: string;
-  selectionIds: number[];
-  ranges: SavedRange[];
-}
-
-function rebaseSegments(drafts: Segment[], result: CutResult, clear: boolean): Segment[] {
-  let nextId = Math.max(Date.now(), ...drafts.map((s) => s.id)) + 1;
-  const selected = new Set(result.selectionIds);
-  const mapRange = (
-    s: Segment,
-    r: SavedRange,
-    start: number,
-    end: number,
-    id: number,
-  ): Segment => ({
-    ...s,
-    id,
-    contentId: r.contentId,
-    fileName: r.fileName,
-    filePath: r.filePath,
-    adjustedFrom: undefined,
-    startTime: r.offset + Math.max(0, start - r.origin),
-    endTime: r.offset + Math.min(r.length, end - r.origin),
-  });
-  return drafts.flatMap((s) => {
-    if (s.contentId !== result.sourceId) return [s];
-    if (selected.has(s.id)) {
-      const r = result.ranges.find((r) => r.id === s.id);
-      return !clear && r ? [mapRange(s, r, r.start, r.end, s.id)] : [];
-    }
-    const matches = result.ranges.filter(
-      (r) => s.endTime > r.origin && s.startTime < r.origin + r.length,
-    );
-    return matches.map((r, i) => mapRange(s, r, s.startTime, s.endTime, i === 0 ? s.id : nextId++));
-  });
-}
-
 interface SegmentsContextType {
-  cutReplacements: ReadonlyMap<string, string>;
   segments: Segment[];
   activeSegmentId: number | null;
   setActiveSegmentId: (id: number | null) => void;
@@ -72,24 +20,9 @@ export const SegmentsProvider = ({ children }: { children: ReactNode }) => {
   const [segments, setSegments] = useState<Segment[]>([]);
   const [activeSegmentId, setActiveSegmentId] = useState<number | null>(null);
 
-  const settings = useSettings();
-  const [cutReplacements, setCutReplacements] = useState(new Map<string, string>());
-  const onCutMessage = useEffectEvent((event: CustomEvent) => {
+  const onLibraryMessage = useEffectEvent((event: CustomEvent) => {
     const { method, content } = event.detail;
-    if (method === 'SessionCutFinished') {
-      const result = content as CutResult;
-      setCutReplacements((prev) => new Map(prev).set(result.sourceId, result.ranges[0].contentId));
-      setSegments((prev) =>
-        rebaseSegments(prev, result, settings.clipClearSegmentsAfterCreatingClip),
-      );
-      if (
-        result.selectionIds.includes(activeSegmentId ?? 0) &&
-        (settings.clipClearSegmentsAfterCreatingClip ||
-          !result.ranges.some((r) => r.id === activeSegmentId))
-      )
-        setActiveSegmentId(null);
-    } else if (method === 'State' && Array.isArray(content.content)) {
-      // Publishing an editable output card may rename the replacement file after the cut.
+    if (method === 'State' && Array.isArray(content.content)) {
       const library: Content[] = content.content;
       setSegments((drafts) => {
         let changed = false;
@@ -110,7 +43,7 @@ export const SegmentsProvider = ({ children }: { children: ReactNode }) => {
     }
   });
   useEffect(() => {
-    const listener = (event: Event) => onCutMessage(event as CustomEvent);
+    const listener = (event: Event) => onLibraryMessage(event as CustomEvent);
     window.addEventListener('websocket-message', listener);
     return () => window.removeEventListener('websocket-message', listener);
   }, []);
@@ -156,7 +89,6 @@ export const SegmentsProvider = ({ children }: { children: ReactNode }) => {
     <SegmentsContext.Provider
       value={{
         segments,
-        cutReplacements,
         activeSegmentId,
         setActiveSegmentId,
         addSegment,

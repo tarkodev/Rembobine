@@ -11,13 +11,16 @@ namespace Segra.Backend.Media;
 internal static class SessionCutService
 {
     internal sealed record Range(long Id, double Start, double End);
-    internal sealed record Request(string SourceId, List<Range> Ranges, bool Separate, List<long> SelectionIds);
+    internal sealed record Request(string SourceId, List<Range> Ranges, bool Separate);
     private sealed record Piece(Range Selection, double Origin, double Length, double Offset);
     private sealed record Output(string Path, List<Piece> Pieces)
     {
         public string? WebcamPath { get; set; }
         public string? Id { get; set; }
     }
+
+    private static string OutputTitle(string sourceTitle, int count, int index) =>
+        sourceTitle.Length == 0 ? string.Empty : count == 1 ? $"{sourceTitle} (Cut)" : $"{sourceTitle} ({index + 1})";
 
     // ClipProgress also drives the sidebar and the pending library cards for this export.
     private sealed class Job(Request request, Content source) : IDisposable
@@ -39,7 +42,7 @@ internal static class SessionCutService
             IgdbId = source.IgdbId,
             StartTime = range.Start,
             EndTime = range.End,
-            Title = request.Separate && request.Ranges.Count > 1 && source.Title.Length > 0 ? $"{source.Title} ({index + 1})" : source.Title
+            Title = OutputTitle(source.Title, request.Separate ? request.Ranges.Count : 1, index)
         }).ToArray();
 
         public Task Send(int? percent = null, object? outputs = null, string? error = null)
@@ -199,7 +202,7 @@ internal static class SessionCutService
                         excerpts.Add(new(source.Id, start.TotalSeconds, end.TotalSeconds, (start + shift).TotalSeconds,
                             source.GetRecordingStartTime()?.Add(start)));
                 }
-                string title = groups.Count > 1 && source.Title.Length > 0 ? $"{source.Title} ({outputs.Count})" : source.Title;
+                string title = OutputTitle(source.Title, groups.Count, outputs.Count - 1);
                 output.Id = await ContentService.CreateMetadataFile(output.Path, source.Type, source.Game,
                     marks.OrderBy(b => b.Time).ToList(), title, source.CreatedAt, source.IgdbId, source.IsImported,
                     source.AudioTrackNames, source.AudioTrackTypes, source.Compressed, source.GameExePath, webcam, matches,
@@ -208,38 +211,15 @@ internal static class SessionCutService
                 finishedLength += length;
             }
 
-            // Do not discard new bookmarks, a rename or a webcam edit made during the export.
             job.BeginPublishing();
-            await job.Send(96);
-            await ContentService.MetadataWriteLock.WaitAsync();
-            try
-            {
-                originalFile.Refresh();
-                if (!originalFile.Exists || originalFile.Length != originalSize || originalFile.LastWriteTimeUtc != originalWrite ||
-                    await File.ReadAllTextAsync(sidecar) != originalMetadata)
-                    throw new IOException("The session changed during export. Review the segments and try again.");
-                if (!await ContentService.DeleteContent(source.FilePath, source.Type, source.Id, reloadState: false))
-                    throw new IOException("Could not replace the original session. Close any other app using it and try again.");
-                committed = true;
-            }
-            finally { ContentService.MetadataWriteLock.Release(); }
+            originalFile.Refresh();
+            if (!originalFile.Exists || originalFile.Length != originalSize || originalFile.LastWriteTimeUtc != originalWrite)
+                throw new IOException("The session changed during export. Review the segments and try again.");
+            committed = true;
 
             var saved = outputs.ToDictionary(o => o.Pieces[0].Selection.Id, o => o.Id!);
             var published = saved.Select(p => new { segmentId = p.Key, contentId = p.Value }).ToArray();
-            await job.Send(97, published);
-            var ranges = outputs.SelectMany(o => o.Pieces.Select(p => new
-            {
-                p.Selection.Id,
-                contentId = o.Id,
-                filePath = PathUtils.Normalize(o.Path),
-                fileName = Path.GetFileNameWithoutExtension(o.Path),
-                p.Origin,
-                p.Length,
-                p.Offset,
-                p.Selection.Start,
-                p.Selection.End
-            })).ToArray();
-            await MessageService.SendFrontendMessage("SessionCutFinished", new { request.SourceId, request.SelectionIds, ranges });
+            await job.Send(96, published);
             foreach (var o in outputs)
                 await ContentService.CreateThumbnail(o.Path, source.Type, o.Id);
             await job.Send(98);
@@ -277,7 +257,7 @@ internal static class SessionCutService
             _ = names.Release(job.Id);
         }
 
-        // The replacements are playable. Waveform generation has its own progress in the player.
+        // The exported sessions are playable. Waveform generation has its own progress in the player.
         if (committed)
             foreach (var output in outputs)
                 if (AppState.Instance.Content.FirstOrDefault(c => c.Id == output.Id) is Content session)
@@ -299,7 +279,7 @@ internal static class SessionCutService
             }
             else markers.Add(mark);
         }
-        // Highlights store their links on the highlight itself. The old session ID will cease to exist.
+        // Highlights store their links on the highlight itself. Copy the links that intersect the exported passages.
         foreach (var highlight in library.Where(c => c.Type == Content.ContentType.Highlight))
             foreach (var link in highlight.SourceExcerpts?.Where(e => e.SourceId == source.Id) ?? [])
                 markers.Add(new()
@@ -340,7 +320,7 @@ internal static class SessionCutService
                 offsets.Add(p.Offset + camera.Offset + origin - p.Origin - offset);
             }))
             throw new IOException("Could not copy the webcam recording.");
-        // One webcam layer has a single time offset. Never replace the source with a drifting overlay.
+        // One webcam layer has a single time offset. Check that it stays in sync across the exported passages.
         if (offsets.Any(offset => Math.Abs(offset - offsets[0]) > 0.08))
             throw new InvalidDataException("These webcam cuts cannot stay in sync in a combined session. Use Separate for these segments.");
         output.WebcamPath = ClipService.ReserveOutputFilePath(Path.Combine(Path.GetDirectoryName(camera.FilePath)!, Path.GetFileName(output.Path)));

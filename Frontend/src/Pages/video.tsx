@@ -1602,7 +1602,6 @@ export default function VideoComponent({ video }: { video: Content }) {
         end: Math.min(duration, s.endTime),
       })),
       separate: clipOutputMode === 'separate',
-      selectionIds: selected.map((s) => s.id),
     });
   };
 
@@ -3436,7 +3435,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                       className="h-10 hover:text-accent"
                       disabled={cuttingThisSession}
                       onClick={handleLosslessCut}
-                      title="Replace this Full Session with the selected segments without re-encoding"
+                      title="Export the selected segments to new Full Sessions and keep the original"
                     >
                       <Scissors className="w-5 h-5" />
                       <span>Lossless Cut</span>

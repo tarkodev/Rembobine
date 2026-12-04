@@ -88,14 +88,14 @@ export function ClippingProvider({ children }: { children: ReactNode }) {
             keys[contentId] = key;
           }
           if (Object.keys(keys).length) setCompletedClipKeys((prev) => ({ ...prev, ...keys }));
-          // If setting is enabled, remove all segments that were in the clip
+          // A cancelled lossless cut also reports 100, but has no published outputs.
           if (
-            progress.outputType !== 'Session' &&
+            (progress.outputType !== 'Session' ||
+              (progress.operation === 'losslessCut' && progress.outputs?.length)) &&
             settings.clipClearSegmentsAfterCreatingClip &&
             progress.segments &&
             progress.segments.length > 0
           ) {
-            // Remove each segment that was included in the clip
             progress.segments.forEach((segment) => {
               removeSegment(segment.id);
             });
@@ -133,7 +133,7 @@ export function ClippingProvider({ children }: { children: ReactNode }) {
 
   const cancelClip = (id: number) => {
     sendMessageToBackend('CancelClip', { id });
-    // The recorder decides whether a session replacement can still be cancelled.
+    // The recorder decides whether a lossless cut can still be cancelled.
     if (clippingProgress[id]?.operation === 'losslessCut') return;
     suppressedIds.current.add(id);
     setClippingProgress((prev) => {
