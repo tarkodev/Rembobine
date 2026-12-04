@@ -57,20 +57,21 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
         role="group"
         data-player-button
         aria-label="Lossless Cut options"
-        className="fixed inset-auto m-0 w-52 max-w-[calc(100vw-1rem)] rounded-lg border border-base-400 bg-base-300 p-1 shadow-lg"
+        className="fixed inset-auto m-0 w-max max-w-[calc(100vw-1rem)] rounded-lg border border-base-400 bg-base-300 p-1 shadow-lg"
         onBeforeToggle={(event) => {
           setMenuOpen(event.newState === 'open');
           setConfirming(false);
           if (event.newState !== 'open' || !trigger.current) return;
           const rect = trigger.current.getBoundingClientRect();
           event.currentTarget.style.bottom = `${window.innerHeight - rect.top + 4}px`;
-          event.currentTarget.style.right = `clamp(8px, ${window.innerWidth - rect.right}px, calc(100vw - 13rem - 8px))`;
+          event.currentTarget.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
         }}
         onToggle={(event) => {
-          if (event.currentTarget.matches(':popover-open'))
-            event.currentTarget
-              .querySelector<HTMLButtonElement>('button:enabled')
-              ?.focus({ preventScroll: true });
+          const panel = event.currentTarget;
+          if (!panel.matches(':popover-open')) return;
+          if (panel.getBoundingClientRect().left < 8)
+            panel.style.right = `${window.innerWidth - panel.offsetWidth - 8}px`;
+          panel.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
         }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
@@ -90,16 +91,11 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
           }
         }}
       >
-        {confirming && (
-          <Button type="button" variant="menu" size="sm" onClick={closeMenu}>
-            Cancel
-          </Button>
-        )}
         <Button
           type="button"
-          variant={confirming ? 'danger' : 'menu'}
+          variant={confirming ? 'danger' : 'ghost'}
           size="sm"
-          className="h-10 w-full justify-start gap-2 px-3 hover:text-error"
+          className="justify-start gap-2 px-2 hover:text-error"
           title="Export the selected segments and delete the original session"
           disabled={busy || !hasSegments}
           onClick={(event) => {
@@ -111,8 +107,13 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
             if (event.detail <= 1) onCut(true);
           }}
         >
-          <Trash2 size={20} />
-          {confirming ? 'Confirm' : 'Cut & Delete'}
+          <Trash2 size={16} />
+          <span className="grid justify-items-start whitespace-nowrap">
+            <span className={`col-start-1 row-start-1 ${confirming ? 'invisible' : ''}`}>
+              Cut &amp; Delete
+            </span>
+            {confirming && <span className="col-start-1 row-start-1">Confirm</span>}
+          </span>
         </Button>
       </div>
     </>
