@@ -11,6 +11,13 @@ internal static class RecordedFrameTime
 
         DateTime? Find(Content source, double seconds)
         {
+            if (source.Type == Content.ContentType.Session && source.SourceExcerpts is { Count: > 0 } spans)
+            {
+                foreach (var span in spans)
+                    if (span.RecordedAt is DateTime recorded && Map(span.Start, span.End, span.Offset) is double time)
+                        return At(recorded, time - span.Start);
+                return null;
+            }
             if (source.GetRecordingStartTime() is DateTime start)
                 return At(start, seconds);
             if (source.Type is not (Content.ContentType.Clip or Content.ContentType.Highlight) || !path.Add(source))

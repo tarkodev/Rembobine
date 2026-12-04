@@ -170,7 +170,8 @@ namespace Segra.Backend.Media
                 {
                     if (source.GetReplayStart(marker) is not TimeSpan start) continue;
                     var time = start + position;
-                    if (time >= TimeSpan.Zero && time <= maxTime)
+                    if (time >= TimeSpan.Zero && time <= maxTime &&
+                        (marker.ClipStart is not TimeSpan from || (time >= from && time <= marker.Time)))
                         yield return new Bookmark { Type = BookmarkType.ScreenshotSaved, Time = time };
                 }
             }

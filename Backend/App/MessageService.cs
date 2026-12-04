@@ -146,6 +146,10 @@ namespace Segra.Backend.App
                                 ClipService.CancelClip(clipId.GetInt32());
                             }
                             break;
+                        case "LosslessCut":
+                            var cut = root.GetProperty("Parameters").Deserialize<SessionCutService.Request>(jsonOptions);
+                            if (cut != null) _ = Task.Run(() => SessionCutService.Export(cut));
+                            break;
                         case "CreateClip":
                             root.TryGetProperty("Parameters", out JsonElement clipParameterElement);
                             _ = Task.Run(() => HandleCreateClip(clipParameterElement));

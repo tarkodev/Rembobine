@@ -156,7 +156,9 @@ namespace Segra.Backend.Media
             List<TimeSegment> segments,
             Action<double, string>? progressCallback = null,
             List<string>? audioTrackNames = null,
-            Action<double, double, double>? onExtractedRange = null)
+            Action<double, double, double>? onExtractedRange = null,
+            string? workingDirectory = null,
+            bool throwOnError = false)
         {
             if (!FFmpegService.FFmpegExists())
             {
@@ -186,7 +188,7 @@ namespace Segra.Backend.Media
                 for (int i = 0; i < segments.Count; i++)
                 {
                     var segment = segments[i];
-                    string tempFile = PathUtils.Combine(Path.GetTempPath(), $"highlight_segment_{Guid.NewGuid()}.mp4");
+                    string tempFile = PathUtils.Combine(workingDirectory ?? Path.GetTempPath(), $"highlight_segment_{Guid.NewGuid()}.mp4");
                     tempFiles.Add(tempFile);
                     double segmentDuration = segment.EndTime - segment.StartTime;
 
@@ -261,7 +263,7 @@ namespace Segra.Backend.Media
                     return true;
                 }
 
-                concatFilePath = PathUtils.Combine(Path.GetTempPath(), $"highlight_concat_{Guid.NewGuid()}.txt");
+                concatFilePath = PathUtils.Combine(workingDirectory ?? Path.GetTempPath(), $"highlight_concat_{Guid.NewGuid()}.txt");
                 await File.WriteAllLinesAsync(concatFilePath, concatLines);
 
                 var concatArguments = new List<string>
@@ -293,7 +295,7 @@ namespace Segra.Backend.Media
                 succeeded = File.Exists(outputFilePath);
                 return succeeded;
             }
-            catch (FFmpegException ffEx)
+            catch (FFmpegException ffEx) when (!throwOnError)
             {
                 Log.Error(ffEx, "Error extracting and concatenating segments");
                 _ = MessageService.ShowModal(
@@ -302,7 +304,7 @@ namespace Segra.Backend.Media
                     "error");
                 return false;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!throwOnError)
             {
                 Log.Error(ex, "Error extracting and concatenating segments");
                 return false;

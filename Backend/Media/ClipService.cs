@@ -1229,13 +1229,13 @@ namespace Segra.Backend.Media
                 return null;
 
             var source = sources[segment.ContentId].FirstOrDefault();
-            if (source?.GetRecordingStartTime() is not DateTime start || source.Duration <= TimeSpan.Zero)
+            if (source == null || source.Duration <= TimeSpan.Zero)
                 return null;
 
             // FFmpeg stops at EOF if the selection extends beyond the source.
             TimeSpan endOffset = segment.EndTime >= source.Duration.TotalSeconds
                 ? source.Duration : TimeSpan.FromSeconds(segment.EndTime);
-            return endOffset <= DateTime.MaxValue - start ? start.Add(endOffset).ToLocalTime() : null;
+            return RecordedFrameTime.Resolve(source, endOffset, AppState.Instance.Content, null)?.ToLocalTime();
         }
 
         private static List<string>? GetSourceAudioTrackNames(Segment segment)

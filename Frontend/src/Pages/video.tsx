@@ -47,6 +47,7 @@ import {
   Trash2,
   Settings,
   SquarePlus,
+  Scissors,
   Bookmark as BookmarkIcon,
   BookmarkPlus,
   Clapperboard,
@@ -67,6 +68,7 @@ import {
 } from 'lucide-react';
 import { Volume1, Volume2, VolumeX, Maximize, Minimize, Check } from 'lucide';
 import { MorphIcon } from 'morphicons/react';
+import SessionCutDialog from '../Components/SessionCutDialog';
 import SegmentCard from '../Components/SegmentCard';
 import { useHoverIntent } from '../Hooks/useHoverIntent';
 import AudioTrackMixer, { AUDIO_TRACK_MENU_CLASS } from '../Components/AudioTrackMixer';
@@ -248,6 +250,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     removeSegment,
     updateSegmentsArray,
     clearAllSegments,
+    cuttingSessions,
   } = useSegments();
   const adjustedCut = segments.find(
     (seg) => seg.id === activeSegmentId && seg.contentId === video.id && seg.adjustedFrom,
@@ -1579,6 +1582,34 @@ export default function VideoComponent({ video }: { video: Content }) {
     }
   };
 
+  const handleLosslessCut = () => {
+    const selected = segments.filter((s) => s.contentId === video.id);
+    if (!selected.length) {
+      setShowNoSegmentsIndicator(true);
+      setTimeout(() => setShowNoSegmentsIndicator(false), 1300);
+      return;
+    }
+    openModal(
+      <SessionCutDialog
+        video={video}
+        segments={selected}
+        duration={duration}
+        separate={clipOutputMode === 'separate'}
+        onCancel={closeModal}
+        onCut={(ranges) => {
+          sendMessageToBackend('LosslessCut', {
+            sourceId: video.id,
+            ranges,
+            separate: clipOutputMode === 'separate',
+            selectionIds: selected.map((s) => s.id),
+          });
+          closeModal();
+        }}
+      />,
+      { size: 'md' },
+    );
+  };
+
   const handleSegmentDrag = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!scrollContainerRef.current) return;
     // Grabbing a resize handle bubbles into the segment body and arms the drag
@@ -2227,6 +2258,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     const fallback = getGameHighlightPadding(video, settings);
     let cuts: SourceExcerpt[] | undefined = video.sourceExcerpts;
     const cutAt = (time: number) => {
+      if (video.type === 'Session' && cuts) return getExcerptBounds(cuts, time);
       if (video.type !== 'Clip' && video.type !== 'Highlight') return;
       cuts ??= findSourceExcerpts(
         video.id,
@@ -2258,7 +2290,9 @@ export default function VideoComponent({ video }: { video: Content }) {
       if (media?.type !== 'video' || !media.video.duration) continue;
       const length = timeStringToSeconds(media.video.duration);
       if (!Number.isFinite(length) || length <= 0) continue;
-      let start = Math.max(0, sourceTime - length);
+      let start = bookmark.clipStart
+        ? timeStringToSeconds(bookmark.clipStart)
+        : Math.max(0, sourceTime - length);
       if (bookmark.inherited) {
         const cut = cutAt(sourceTime);
         if (!cut) continue;
@@ -2559,7 +2593,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                     }
                     mediaId={video.id}
                     videoRef={videoRef}
-                    clipTime={video.type === 'Buffer' ? undefined : currentTime}
+                    clipTime={currentTime}
                     duration={duration}
                   />
                 )}
@@ -3374,6 +3408,15 @@ export default function VideoComponent({ video }: { video: Content }) {
                   <Button
                     variant="primary"
                     size="sm"
+                    className={`h-10 hover:text-accent ${showNoSegmentsIndicator ? 'segment-hint-flash' : ''}`}
+                    onClick={handleAddSegment}
+                  >
+                    <SquarePlus className="w-5 h-5" />
+                    <span>Add Segment</span>
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
                     className="h-10 hover:text-accent"
                     onClick={handleCreateClip}
                     disabled={preparingClip}
@@ -3390,15 +3433,19 @@ export default function VideoComponent({ video }: { video: Content }) {
                       </span>
                     </span>
                   </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    className={`h-10 hover:text-accent ${showNoSegmentsIndicator ? 'segment-hint-flash' : ''}`}
-                    onClick={handleAddSegment}
-                  >
-                    <SquarePlus className="w-5 h-5" />
-                    <span>Add Segment</span>
-                  </Button>
+                  {video.type === 'Session' && !video.id.startsWith('live-') && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      className="h-10 hover:text-accent"
+                      loading={cuttingSessions.has(video.id)}
+                      onClick={handleLosslessCut}
+                      title="Keep or remove passages from this Full Session without re-encoding"
+                    >
+                      <Scissors className="w-5 h-5" />
+                      <span>Lossless Cut</span>
+                    </Button>
+                  )}
                 </>
               )}
             </div>
@@ -3510,10 +3557,10 @@ export default function VideoComponent({ video }: { video: Content }) {
                       }
                       className="checkbox checkbox-sm checkbox-accent"
                     />
-                    Clear segments after clipping
+                    Clear segments after export
                   </label>
                 </li>
-                <li className="menu-title px-2 pt-2 pb-1 text-xs">Clip output</li>
+                <li className="menu-title px-2 pt-2 pb-1 text-xs">Export mode</li>
                 {(['combined', 'separate'] as const).map((mode) => (
                   <li key={mode}>
                     <label className="flex items-center gap-2 px-2! text-sm text-gray-300 hover:bg-transparent! active:bg-transparent!">

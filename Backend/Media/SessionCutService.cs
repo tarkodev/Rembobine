@@ -1,0 +1,234 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Segra.Backend.App;
+using Segra.Backend.Core;
+using Segra.Backend.Core.Models;
+using Segra.Backend.Shared;
+using Serilog;
+
+namespace Segra.Backend.Media;
+
+internal static class SessionCutService
+{
+    internal sealed record Range(long Id, double Start, double End);
+    internal sealed record Request(string SourceId, List<Range> Ranges, bool Separate, List<long> SelectionIds);
+    private sealed record Piece(Range Selection, double Origin, double Length, double Offset);
+    private sealed record Output(string Path, List<Piece> Pieces)
+    {
+        public string? WebcamPath { get; set; }
+        public string? Id { get; set; }
+    }
+
+    private static readonly ConcurrentDictionary<string, byte> Active = new();
+
+    internal static async Task Export(Request request)
+    {
+        if (!Active.TryAdd(request.SourceId, 0)) return;
+        using var work = BackgroundWork.Begin();
+        var outputs = new List<Output>();
+        string? scratch = null;
+        bool committed = false;
+        try
+        {
+            await MessageService.SendFrontendMessage("SessionCutBusy", new { request.SourceId, busy = true });
+            var library = AppState.Instance.Content.ToList();
+            var source = library.FirstOrDefault(c => c.Id == request.SourceId && c.Type == Content.ContentType.Session)
+                ?? throw new InvalidOperationException("Open a finished Full Session to cut it.");
+            string sidecar = FolderNames.GetMetadataFilePath(source.Type, source.Id);
+            string originalMetadata = await File.ReadAllTextAsync(sidecar);
+            source = JsonSerializer.Deserialize<Content>(originalMetadata) ?? throw new InvalidDataException("Could not read the session metadata.");
+            if (LibraryFolderSync.IsRecordingPath(source.FilePath))
+                throw new InvalidOperationException("Wait for this Full Session to finish recording.");
+            var originalFile = new FileInfo(source.FilePath);
+            long originalSize = originalFile.Length;
+            DateTime originalWrite = originalFile.LastWriteTimeUtc;
+            double duration = source.Duration.TotalSeconds;
+            if (request.Ranges is not { Count: > 0 } || request.Ranges.Any(r =>
+                !double.IsFinite(r.Start) || !double.IsFinite(r.End) || r.Start < 0 || r.End <= r.Start ||
+                r.Start >= duration || r.End > duration + 0.1))
+                throw new InvalidDataException("Select a passage within this Full Session.");
+
+            scratch = Path.Combine(Settings.Instance.ContentFolder, $".rembobine-cut-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(scratch);
+            var markers = SourceMarkers(source, library);
+            List<List<Range>> groups = request.Separate ? request.Ranges.Select(r => new List<Range> { r }).ToList() : [request.Ranges];
+            foreach (var group in groups)
+            {
+                string suffix = groups.Count == 1 ? "_cut" : $"_part-{outputs.Count + 1:000}";
+                string folder = Path.GetDirectoryName(source.FilePath)!;
+                var output = new Output(ClipService.ReserveOutputFilePath(Path.Combine(folder, source.FileName + suffix + ".mp4")), []);
+                outputs.Add(output);
+                var spans = group.Select(r => new TimeSegment { StartTime = r.Start, EndTime = Math.Min(duration, r.End) }).ToList();
+                string staged = Path.Combine(scratch, "session.mp4");
+                if (!await HighlightService.ExtractAndConcatenateSegments(source.FilePath, staged, spans,
+                    audioTrackNames: source.AudioTrackNames, workingDirectory: scratch, throwOnError: true,
+                    onExtractedRange: (origin, length, offset) => output.Pieces.Add(new(group[output.Pieces.Count], origin, length, offset))))
+                    throw new IOException("Could not copy the selected video.");
+                double actual = (await FFmpegService.GetVideoDuration(staged)).TotalSeconds;
+                double expected = output.Pieces.Sum(p => p.Length);
+                if (actual <= 0 || output.Pieces.Count != group.Count || Math.Abs(actual - expected) > 0.1 ||
+                    output.Pieces.Any(p => p.Origin + p.Length < Math.Min(duration, p.Selection.End) - 0.1))
+                    throw new InvalidDataException("The exported video does not cover the expected passages.");
+                var webcam = source.Webcam == null ? null : await CutWebcam(source.Webcam, output, scratch);
+                File.Move(staged, output.Path, true);
+
+                var marks = new List<Bookmark>();
+                var matches = new List<GameMatch>();
+                var excerpts = new List<SourceExcerpt>();
+                foreach (var p in output.Pieces)
+                {
+                    var start = TimeSpan.FromSeconds(Math.Max(0, p.Origin));
+                    var end = TimeSpan.FromSeconds(Math.Min(duration, p.Origin + p.Length));
+                    var shift = TimeSpan.FromSeconds(p.Offset - p.Origin);
+                    marks.AddRange(ClipBookmarks.InRange(markers, start, end, start + shift, keepSourceLinks: true));
+                    foreach (var match in source.Matches ?? [])
+                    {
+                        if (match.StartTime >= end || match.EndTime <= start) continue;
+                        var kept = match.Clone();
+                        kept.StartTime = (match.StartTime > start ? match.StartTime : start) + shift;
+                        kept.EndTime = (match.EndTime < end ? match.EndTime : end) + shift;
+                        matches.Add(kept);
+                    }
+                    // Carry the actual recording clock through repeated cuts and reordered passages.
+                    if (source.SourceExcerpts is { Count: > 0 } prior)
+                    {
+                        foreach (var span in prior)
+                        {
+                            double left = Math.Max(start.TotalSeconds, span.Offset);
+                            double right = Math.Min(end.TotalSeconds, span.Offset + span.End - span.Start);
+                            if (left < right)
+                                excerpts.Add(new(span.SourceId, span.Start + left - span.Offset, span.Start + right - span.Offset,
+                                    left + shift.TotalSeconds, span.RecordedAt?.AddSeconds(left - span.Offset)));
+                        }
+                    }
+                    else
+                        excerpts.Add(new(source.Id, start.TotalSeconds, end.TotalSeconds, (start + shift).TotalSeconds,
+                            source.GetRecordingStartTime()?.Add(start)));
+                }
+                string title = groups.Count > 1 && source.Title.Length > 0 ? $"{source.Title} ({outputs.Count})" : source.Title;
+                output.Id = await ContentService.CreateMetadataFile(output.Path, source.Type, source.Game,
+                    marks.OrderBy(b => b.Time).ToList(), title, source.CreatedAt, source.IgdbId, source.IsImported,
+                    source.AudioTrackNames, source.AudioTrackTypes, source.Compressed, source.GameExePath, webcam, matches,
+                    exportedAt: DateTime.Now, sourceExcerpts: excerpts) ?? throw new IOException("Could not save the cut session.");
+            }
+
+            // Do not discard new bookmarks, a rename or a webcam edit made during the export.
+            await ContentService.MetadataWriteLock.WaitAsync();
+            try
+            {
+                originalFile.Refresh();
+                if (!originalFile.Exists || originalFile.Length != originalSize || originalFile.LastWriteTimeUtc != originalWrite ||
+                    await File.ReadAllTextAsync(sidecar) != originalMetadata)
+                    throw new IOException("The session changed during export. Review the segments and try again.");
+                if (!await ContentService.DeleteContent(source.FilePath, source.Type, source.Id, reloadState: false))
+                    throw new IOException("Could not replace the original session. Close any other app using it and try again.");
+                committed = true;
+            }
+            finally { ContentService.MetadataWriteLock.Release(); }
+
+            var ranges = outputs.SelectMany(o => o.Pieces.Select(p => new
+            {
+                p.Selection.Id,
+                contentId = o.Id,
+                filePath = PathUtils.Normalize(o.Path),
+                fileName = Path.GetFileNameWithoutExtension(o.Path),
+                p.Origin,
+                p.Length,
+                p.Offset,
+                p.Selection.Start,
+                p.Selection.End
+            })).ToArray();
+            await MessageService.SendFrontendMessage("SessionCutFinished", new { request.SourceId, request.SelectionIds, ranges });
+            foreach (var o in outputs)
+                await ContentService.CreateThumbnail(o.Path, source.Type, o.Id);
+            await SettingsService.LoadContentFromFolderIntoState();
+            foreach (var o in outputs)
+                await ContentService.CreateWaveformFile(o.Path, source.Type, o.Id);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Lossless cut failed for {Source}", request.SourceId);
+            if (!committed)
+            {
+                foreach (var o in outputs)
+                {
+                    await ContentService.DeleteContent(o.Path, Content.ContentType.Session, o.Id, reloadState: false);
+                    ContentService.DeleteWebcamFile(o.WebcamPath);
+                }
+            }
+            await SettingsService.LoadContentFromFolderIntoState();
+            await MessageService.ShowModal("Lossless Cut", ex is FFmpegException ff ? FFmpegErrors.DescribeForUser(ff) : ex.Message, "error");
+        }
+        finally
+        {
+            if (scratch != null && Directory.Exists(scratch))
+                try { Directory.Delete(scratch, true); } catch (IOException ex) { Log.Warning(ex, "Could not remove session cut temporary files"); }
+            Active.TryRemove(request.SourceId, out _);
+            await MessageService.SendFrontendMessage("SessionCutBusy", new { request.SourceId, busy = false });
+        }
+    }
+
+    private static List<Bookmark> SourceMarkers(Content source, List<Content> library)
+    {
+        var markers = new List<Bookmark>();
+        foreach (var mark in source.GetBookmarks())
+        {
+            if (mark.Type == BookmarkType.ReplaySaved && mark.ClipStart == null &&
+                library.FirstOrDefault(c => c.Id == mark.MediaId && c.Type == Content.ContentType.Buffer) is Content replay)
+            {
+                var range = mark.AtTime(mark.Time);
+                range.ClipStart = mark.Time - replay.Duration;
+                range.ClipOffset = 0;
+                markers.Add(range);
+            }
+            else markers.Add(mark);
+        }
+        // Highlights store their links on the highlight itself. The old session ID will cease to exist.
+        foreach (var highlight in library.Where(c => c.Type == Content.ContentType.Highlight))
+            foreach (var link in highlight.SourceExcerpts?.Where(e => e.SourceId == source.Id) ?? [])
+                markers.Add(new()
+                {
+                    Type = BookmarkType.ClipSaved,
+                    MediaId = highlight.Id,
+                    ClipStart = TimeSpan.FromSeconds(link.Start),
+                    Time = TimeSpan.FromSeconds(link.End),
+                    ClipOffset = link.Offset
+                });
+        return markers;
+    }
+
+    private static async Task<WebcamLayer?> CutWebcam(WebcamLayer camera, Output output, string scratch)
+    {
+        if (!File.Exists(camera.FilePath)) throw new IOException("The session's webcam file is missing.");
+        double duration = (await FFmpegService.GetVideoDuration(camera.FilePath)).TotalSeconds;
+        if (duration <= 0) throw new IOException("Could not read the webcam duration.");
+        var spans = new List<TimeSegment>();
+        var pieces = new List<Piece>();
+        foreach (var p in output.Pieces)
+        {
+            double end = Math.Min(duration, p.Origin + p.Length - camera.Offset);
+            if (end <= Math.Max(0, p.Origin - camera.Offset)) continue;
+            // Seek from the requested cut, like the main encoder. Its actual origin can be a
+            // few audio samples before the video keyframe, which would select an entire extra GOP.
+            double start = Math.Clamp(p.Selection.Start - camera.Offset, 0, Math.Max(0, end - 0.000001));
+            spans.Add(new() { StartTime = start, EndTime = end });
+            pieces.Add(p);
+        }
+        if (spans.Count == 0) return null;
+        var offsets = new List<double>();
+        string staged = Path.Combine(scratch, "webcam.mp4");
+        if (!await HighlightService.ExtractAndConcatenateSegments(camera.FilePath, staged, spans, workingDirectory: scratch,
+            throwOnError: true, onExtractedRange: (origin, _, offset) =>
+            {
+                var p = pieces[offsets.Count];
+                offsets.Add(p.Offset + camera.Offset + origin - p.Origin - offset);
+            }))
+            throw new IOException("Could not copy the webcam recording.");
+        // One webcam layer has a single time offset. Never replace the source with a drifting overlay.
+        if (offsets.Any(offset => Math.Abs(offset - offsets[0]) > 0.08))
+            throw new InvalidDataException("These webcam cuts cannot stay in sync in a combined session. Use Separate for these segments.");
+        output.WebcamPath = ClipService.ReserveOutputFilePath(Path.Combine(Path.GetDirectoryName(camera.FilePath)!, Path.GetFileName(output.Path)));
+        File.Move(staged, output.WebcamPath, true);
+        return new() { FilePath = output.WebcamPath, Offset = offsets[0], X = camera.X, Y = camera.Y, Size = camera.Size, Hidden = camera.Hidden };
+    }
+}

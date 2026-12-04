@@ -52,7 +52,7 @@ export default function SourceMediaActions({
   function excerptAt(time: number | undefined, fullSessionOnly: boolean) {
     return links.find((link) => {
       if (fullSessionOnly && link.source && link.source.type !== 'Session') return false;
-      if (!isClip || time === undefined) return true;
+      if (time === undefined || (!isClip && link.offset == null)) return true;
       if (link.offset == null || link.end <= link.start) return false;
       const end = link.offset + link.end - link.start;
       return (
@@ -96,7 +96,7 @@ export default function SourceMediaActions({
             isLoading: false,
           });
         }
-      } else if (bookmarkType === BookmarkType.ReplaySaved) {
+      } else if (bookmarkType === BookmarkType.ReplaySaved && link.offset == null) {
         target = getBookmarkPlaybackStart(link.start, bookmarkType, source, settings);
       } else if (time !== undefined && link.offset != null) {
         target += Math.min(time - link.offset, link.end - link.start);

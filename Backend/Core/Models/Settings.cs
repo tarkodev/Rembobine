@@ -1457,7 +1457,8 @@ namespace Segra.Backend.Core.Models
         }
     }
 
-    public sealed record SourceExcerpt(string SourceId, double Start, double End, double Offset);
+    public sealed record SourceExcerpt(string SourceId, double Start, double End, double Offset,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? RecordedAt = null);
 
     public class Content
     {
@@ -1500,7 +1501,7 @@ namespace Segra.Backend.Core.Models
         // The Replay Saved marker sits at the end of the buffer on the session timeline.
         internal TimeSpan? GetReplayStart(Bookmark marker) =>
             Type == ContentType.Buffer && marker.Type == BookmarkType.ReplaySaved && marker.MediaId == Id
-                ? marker.Time - Duration : null;
+                ? marker.ClipStart - TimeSpan.FromSeconds(marker.ClipOffset ?? 0) ?? marker.Time - Duration : null;
 
         public void AddBookmark(Bookmark bookmark)
         {

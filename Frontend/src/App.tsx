@@ -25,7 +25,7 @@ import {
 } from './Models/types';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { DndProvider } from 'react-dnd';
-import { SegmentsProvider } from './Context/SegmentsContext';
+import { SegmentsProvider, useSegments } from './Context/SegmentsContext';
 import { UploadProvider } from './Context/UploadContext';
 import { ImportProvider } from './Context/ImportContext';
 import { ContentMigrationProvider } from './Context/ContentMigrationContext';
@@ -79,10 +79,24 @@ function App() {
   const savedVideo = selectedVideo && appState.content.find((item) => item.id === selectedVideo.id);
   const removedVideo = selectedVideo && !selectedVideo.id.startsWith('live-') && !savedVideo;
   const savedScreenshot = resolveScreenshot(appState.screenshots, linkedScreenshot);
+  const { cutReplacements } = useSegments();
+  const replacementId = selectedVideo && cutReplacements.get(selectedVideo.id);
+  const replacement = replacementId
+    ? appState.content.find((item) => item.id === replacementId)
+    : undefined;
   const removedScreenshot = linkedScreenshot && !savedScreenshot;
   useEffect(() => {
-    if (removedVideo || removedScreenshot) goBack();
-  }, [removedVideo, selectedVideo?.id, removedScreenshot, linkedScreenshot?.filePath, goBack]);
+    if (removedVideo && replacement) setSelectedVideo(replacement);
+    else if (removedVideo || removedScreenshot) goBack();
+  }, [
+    removedVideo,
+    selectedVideo?.id,
+    removedScreenshot,
+    linkedScreenshot?.filePath,
+    goBack,
+    replacement,
+    setSelectedVideo,
+  ]);
   const needsUsername =
     settings.enableAccountAndSharing && session && profile?.username?.startsWith('user_');
 

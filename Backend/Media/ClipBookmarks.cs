@@ -79,7 +79,9 @@ internal sealed class ClipBookmarks : IDisposable
             if (origin.Inherited || origin.MediaId != source.Id) continue;
             Bookmark? mark = null;
             if (source.GetReplayStart(origin) is TimeSpan replayStart)
-                mark = Intersect(replayStart.TotalSeconds, 0, source.Duration.TotalSeconds);
+                mark = origin.ClipStart is TimeSpan keptStart
+                    ? Intersect(keptStart.TotalSeconds, origin.ClipOffset ?? 0, (origin.Time - keptStart).TotalSeconds)
+                    : Intersect(replayStart.TotalSeconds, 0, source.Duration.TotalSeconds);
             else if (source.Type is Content.ContentType.Clip or Content.ContentType.Highlight && origin.Type == BookmarkType.ClipSaved &&
                      origin.ClipOffset is double offset && origin.ClipStart is TimeSpan clipStart)
                 mark = Intersect(clipStart.TotalSeconds, offset, (origin.Time - clipStart).TotalSeconds);
@@ -135,11 +137,11 @@ internal sealed class ClipBookmarks : IDisposable
         return missing.OrderBy(b => b.Time).ToList();
     }
 
-    internal static IEnumerable<Bookmark> InRange(IEnumerable<Bookmark> bookmarks, TimeSpan start, TimeSpan end, TimeSpan offset)
+    internal static IEnumerable<Bookmark> InRange(IEnumerable<Bookmark> bookmarks, TimeSpan start, TimeSpan end, TimeSpan offset, bool keepSourceLinks = false)
     {
         foreach (var bookmark in bookmarks)
         {
-            if (bookmark.Type == BookmarkType.ClipSaved && bookmark.ClipStart is TimeSpan from)
+            if (bookmark.Type is BookmarkType.ClipSaved or BookmarkType.ReplaySaved && bookmark.ClipStart is TimeSpan from)
             {
                 var left = from < start ? start : from;
                 var right = bookmark.Time > end ? end : bookmark.Time;
@@ -147,7 +149,7 @@ internal sealed class ClipBookmarks : IDisposable
                 var excerpt = bookmark.AtTime(right - start + offset);
                 excerpt.ClipStart = left - start + offset;
                 excerpt.ClipOffset += (left - from).TotalSeconds;
-                excerpt.Inherited = true;
+                excerpt.Inherited = !keepSourceLinks || bookmark.Inherited;
                 yield return excerpt;
             }
             else if (bookmark.Time >= start && bookmark.Time < end)
@@ -159,7 +161,7 @@ internal sealed class ClipBookmarks : IDisposable
                         Before = Math.Min(padding.Before, (bookmark.Time - start).TotalSeconds),
                         After = Math.Min(padding.After, (end - bookmark.Time).TotalSeconds)
                     };
-                point.Inherited = bookmark.MediaId != null;
+                point.Inherited = keepSourceLinks ? bookmark.Inherited : bookmark.MediaId != null;
                 yield return point;
             }
         }
