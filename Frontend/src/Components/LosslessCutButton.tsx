@@ -91,29 +91,28 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
         }}
       >
         {confirming && (
-          <Button
-            type="button"
-            variant="menuDanger"
-            size="sm"
-            disabled={busy || !hasSegments}
-            onClick={() => {
-              closeMenu();
-              onCut(true);
-            }}
-          >
-            <Trash2 size={20} />
-            Confirm Delete Original
+          <Button type="button" variant="menu" size="sm" onClick={closeMenu}>
+            Cancel
           </Button>
         )}
         <Button
           type="button"
-          variant={confirming ? 'menu' : 'menuDanger'}
+          variant={confirming ? 'danger' : 'menu'}
           size="sm"
-          disabled={!confirming && (busy || !hasSegments)}
-          onClick={() => (confirming ? closeMenu() : setConfirming(true))}
+          className="h-10 w-full justify-start gap-2 px-3 hover:text-error"
+          title="Export the selected segments and delete the original session"
+          disabled={busy || !hasSegments}
+          onClick={(event) => {
+            if (!confirming) {
+              setConfirming(true);
+              return;
+            }
+            closeMenu();
+            if (event.detail <= 1) onCut(true);
+          }}
         >
-          {!confirming && <Trash2 size={20} />}
-          {confirming ? 'Cancel' : 'Cut & Delete Original'}
+          <Trash2 size={20} />
+          {confirming ? 'Confirm' : 'Cut & Delete'}
         </Button>
       </div>
     </>
