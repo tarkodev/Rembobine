@@ -11,7 +11,7 @@ namespace Segra.Backend.Media;
 internal static class SessionCutService
 {
     internal sealed record Range(long Id, double Start, double End);
-    internal sealed record Request(string SourceId, List<Range> Ranges, bool Separate);
+    internal sealed record Request(string SourceId, List<Range> Ranges, bool Separate, bool DeleteOriginal = false);
     private sealed record Piece(Range Selection, double Origin, double Length, double Offset);
     private sealed record Output(string Path, List<Piece> Pieces)
     {
@@ -130,6 +130,9 @@ internal static class SessionCutService
             var originalFile = new FileInfo(source.FilePath);
             long originalSize = originalFile.Length;
             DateTime originalWrite = originalFile.LastWriteTimeUtc;
+            var originalCamera = request.DeleteOriginal && source.Webcam != null ? new FileInfo(source.Webcam.FilePath) : null;
+            long? cameraSize = originalCamera?.Length;
+            DateTime? cameraWrite = originalCamera?.LastWriteTimeUtc;
             double duration = source.Duration.TotalSeconds;
             if (request.Ranges.Any(r =>
                 !double.IsFinite(r.Start) || !double.IsFinite(r.End) || r.Start < 0 || r.End <= r.Start ||
@@ -223,6 +226,48 @@ internal static class SessionCutService
             foreach (var o in outputs)
                 await ContentService.CreateThumbnail(o.Path, source.Type, o.Id);
             await job.Send(98);
+            if (request.DeleteOriginal)
+            {
+                foreach (var output in outputs)
+                {
+                    double durationOnDisk = (await FFmpegService.GetVideoDuration(output.Path)).TotalSeconds;
+                    if (durationOnDisk <= 0 || Math.Abs(durationOnDisk - output.Pieces.Sum(p => p.Length)) > 0.1 ||
+                        (output.WebcamPath != null && (await FFmpegService.GetVideoDuration(output.WebcamPath)) <= TimeSpan.Zero))
+                        throw new IOException("An exported file could not be verified. The original was kept.");
+                }
+
+                await ContentService.MetadataWriteLock.WaitAsync();
+                try
+                {
+                    if (outputs.Any(o => !File.Exists(o.Path) || !File.Exists(FolderNames.GetMetadataFilePath(source.Type, o.Id!)) ||
+                        (o.WebcamPath != null && !File.Exists(o.WebcamPath))))
+                        throw new IOException("An exported file is missing. The original was kept.");
+                    originalFile.Refresh();
+                    originalCamera?.Refresh();
+                    if (!originalFile.Exists || originalFile.Length != originalSize || originalFile.LastWriteTimeUtc != originalWrite ||
+                        (originalCamera != null && (!originalCamera.Exists || originalCamera.Length != cameraSize || originalCamera.LastWriteTimeUtc != cameraWrite)) ||
+                        source.Id != request.SourceId || await File.ReadAllTextAsync(sidecar) != originalMetadata ||
+                        LibraryFolderSync.IsRecordingPath(source.FilePath))
+                        throw new IOException("The original changed during export and was kept.");
+                    if (!await ContentService.DeleteContent(source.FilePath, source.Type, source.Id, reloadState: false))
+                        throw new IOException("The cuts were exported, but the original could not be deleted.");
+                }
+                finally { ContentService.MetadataWriteLock.Release(); }
+
+                var ranges = outputs.SelectMany(o => o.Pieces.Select(p => new
+                {
+                    p.Selection.Id,
+                    contentId = o.Id,
+                    filePath = PathUtils.Normalize(o.Path),
+                    fileName = Path.GetFileNameWithoutExtension(o.Path),
+                    p.Origin,
+                    p.Length,
+                    p.Offset,
+                    p.Selection.Start,
+                    p.Selection.End
+                }));
+                await MessageService.SendFrontendMessage("SessionCutOriginalDeleted", new { request.SourceId, ranges });
+            }
             await SettingsService.LoadContentFromFolderIntoState(sendToFrontend: false);
             await names.Publish(saved);
             await MessageService.SendStateToFrontend("Session cut");

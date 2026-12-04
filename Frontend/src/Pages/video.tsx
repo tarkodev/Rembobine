@@ -48,7 +48,6 @@ import {
   Trash2,
   Settings,
   SquarePlus,
-  Scissors,
   Bookmark as BookmarkIcon,
   BookmarkPlus,
   Clapperboard,
@@ -78,6 +77,7 @@ import { useNativeElementAudio } from '../Hooks/useNativeElementAudio';
 import { useSpacePlayback } from '../Hooks/useSpacePlayback';
 import { motion } from 'framer-motion';
 import Button from '../Components/Button';
+import LosslessCutButton from '../Components/LosslessCutButton';
 import CopyFileButton from '../Components/CopyFileButton';
 import SourceMediaActions from '../Components/SourceMediaActions';
 import MediaViewerActions from '../Components/MediaViewerActions';
@@ -1587,7 +1587,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     }
   };
 
-  const handleLosslessCut = () => {
+  const handleLosslessCut = (deleteOriginal: boolean) => {
     const selected = segments.filter((s) => s.contentId === video.id);
     if (!selected.length) {
       setShowNoSegmentsIndicator(true);
@@ -1601,6 +1601,7 @@ export default function VideoComponent({ video }: { video: Content }) {
         start: s.startTime,
         end: Math.min(duration, s.endTime),
       })),
+      deleteOriginal,
       separate: clipOutputMode === 'separate',
     });
   };
@@ -3429,17 +3430,12 @@ export default function VideoComponent({ video }: { video: Content }) {
                     </span>
                   </Button>
                   {video.type === 'Session' && !video.id.startsWith('live-') && (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      className="h-10 hover:text-accent"
-                      disabled={cuttingThisSession}
-                      onClick={handleLosslessCut}
-                      title="Export the selected segments to new Full Sessions and keep the original"
-                    >
-                      <Scissors className="w-5 h-5" />
-                      <span>Lossless Cut</span>
-                    </Button>
+                    <LosslessCutButton
+                      key={video.id}
+                      busy={cuttingThisSession}
+                      hasSegments={segments.some((s) => s.contentId === video.id)}
+                      onCut={handleLosslessCut}
+                    />
                   )}
                 </>
               )}

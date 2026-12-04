@@ -1,0 +1,115 @@
+import { useId, useRef, useState } from 'react';
+import { ChevronDown, Scissors, Trash2 } from 'lucide-react';
+import Button from './Button';
+
+interface Props {
+  busy: boolean;
+  hasSegments: boolean;
+  onCut: (deleteOriginal: boolean) => void;
+}
+
+export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [confirming, setConfirming] = useState(false);
+
+  const closeMenu = () => {
+    menu.current?.hidePopover();
+    trigger.current?.focus();
+  };
+
+  return (
+    <div className="join shrink-0">
+      <Button
+        type="button"
+        data-player-button
+        size="sm"
+        className="join-item h-10 hover:text-accent"
+        disabled={busy}
+        title="Export the selected segments to new Full Sessions and keep the original"
+        onClick={() => onCut(false)}
+      >
+        <Scissors size={20} />
+        <span>Lossless Cut</span>
+      </Button>
+      <Button
+        ref={trigger}
+        type="button"
+        data-player-button
+        size="sm"
+        className="join-item h-10 px-2 hover:text-accent"
+        disabled={busy}
+        aria-label="Lossless Cut options"
+        popoverTarget={id}
+      >
+        <ChevronDown size={14} />
+      </Button>
+      <div
+        ref={menu}
+        id={id}
+        popover="auto"
+        role="group"
+        data-player-button
+        aria-label="Lossless Cut options"
+        className="fixed inset-auto m-0 w-52 max-w-[calc(100vw-1rem)] rounded-lg border border-base-400 bg-base-300 p-1 shadow-lg"
+        onBeforeToggle={(event) => {
+          setConfirming(false);
+          if (event.newState !== 'open' || !trigger.current) return;
+          const rect = trigger.current.getBoundingClientRect();
+          event.currentTarget.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+          event.currentTarget.style.right = `clamp(8px, ${window.innerWidth - rect.right}px, calc(100vw - 13rem - 8px))`;
+        }}
+        onToggle={(event) => {
+          if (event.currentTarget.matches(':popover-open'))
+            event.currentTarget
+              .querySelector<HTMLButtonElement>('button:enabled')
+              ?.focus({ preventScroll: true });
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            closeMenu();
+          }
+          if (event.key === 'Enter' && event.repeat) event.preventDefault();
+        }}
+        onBlur={(event) => {
+          if (
+            event.relatedTarget &&
+            event.relatedTarget !== trigger.current &&
+            !event.currentTarget.contains(event.relatedTarget)
+          ) {
+            event.currentTarget.hidePopover();
+          }
+        }}
+      >
+        {confirming && (
+          <Button
+            type="button"
+            variant="menuDanger"
+            size="sm"
+            disabled={busy || !hasSegments}
+            onClick={() => {
+              closeMenu();
+              onCut(true);
+            }}
+          >
+            <Trash2 size={20} />
+            Confirm Delete Original
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant={confirming ? 'menu' : 'menuDanger'}
+          size="sm"
+          disabled={!confirming && (busy || !hasSegments)}
+          onClick={() => (confirming ? closeMenu() : setConfirming(true))}
+        >
+          {!confirming && <Trash2 size={20} />}
+          {confirming ? 'Cancel' : '+ Delete Original'}
+        </Button>
+      </div>
+    </div>
+  );
+}
