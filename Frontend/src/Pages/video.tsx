@@ -68,7 +68,6 @@ import {
 } from 'lucide-react';
 import { Volume1, Volume2, VolumeX, Maximize, Minimize, Check } from 'lucide';
 import { MorphIcon } from 'morphicons/react';
-import SessionCutDialog from '../Components/SessionCutDialog';
 import SegmentCard from '../Components/SegmentCard';
 import { useHoverIntent } from '../Hooks/useHoverIntent';
 import AudioTrackMixer, { AUDIO_TRACK_MENU_CLASS } from '../Components/AudioTrackMixer';
@@ -1510,16 +1509,15 @@ export default function VideoComponent({ video }: { video: Content }) {
 
   // Add a new segment at the current video position
   const handleAddSegment = async () => {
-    if (!videoRef.current) return;
-    const start = currentTime;
-    // Default to 10% of the visible timeline, capped at 2 minutes and clamped to video duration
-    const visibleDuration = duration / zoom;
-    const segmentDuration = Math.min(120, Math.max(1, visibleDuration * 0.1));
+    if (!videoRef.current || !Number.isFinite(duration) || duration <= 0) return;
+    // Keep a new segment one tenth of the visible ruler, down to a single frame.
+    const segmentDuration = Math.min(
+      duration,
+      Math.max(1 / timelineFrameRate, duration / zoom / 10),
+    );
+    const start = Math.min(currentTime, duration - segmentDuration);
     const end = Math.min(start + segmentDuration, duration);
-
-    // Use the frame already on screen as an instant thumbnail; the server
-    // thumbnail crossfades in once fetched.
-    const instantThumbnail = captureCurrentFrame();
+    const instantThumbnail = start === currentTime ? captureCurrentFrame() : undefined;
     const previousSegment = [...segments].reverse().find((s) => s.contentId === video.id);
 
     const newSegment: Segment = {
@@ -1589,25 +1587,16 @@ export default function VideoComponent({ video }: { video: Content }) {
       setTimeout(() => setShowNoSegmentsIndicator(false), 1300);
       return;
     }
-    openModal(
-      <SessionCutDialog
-        video={video}
-        segments={selected}
-        duration={duration}
-        separate={clipOutputMode === 'separate'}
-        onCancel={closeModal}
-        onCut={(ranges) => {
-          sendMessageToBackend('LosslessCut', {
-            sourceId: video.id,
-            ranges,
-            separate: clipOutputMode === 'separate',
-            selectionIds: selected.map((s) => s.id),
-          });
-          closeModal();
-        }}
-      />,
-      { size: 'md' },
-    );
+    sendMessageToBackend('LosslessCut', {
+      sourceId: video.id,
+      ranges: selected.map((s) => ({
+        id: s.id,
+        start: s.startTime,
+        end: Math.min(duration, s.endTime),
+      })),
+      separate: clipOutputMode === 'separate',
+      selectionIds: selected.map((s) => s.id),
+    });
   };
 
   const handleSegmentDrag = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -3440,7 +3429,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                       className="h-10 hover:text-accent"
                       loading={cuttingSessions.has(video.id)}
                       onClick={handleLosslessCut}
-                      title="Keep or remove passages from this Full Session without re-encoding"
+                      title="Replace this Full Session with the selected segments without re-encoding"
                     >
                       <Scissors className="w-5 h-5" />
                       <span>Lossless Cut</span>

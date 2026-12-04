@@ -23,7 +23,6 @@ interface CutResult {
 function rebaseSegments(drafts: Segment[], result: CutResult, clear: boolean): Segment[] {
   let nextId = Math.max(Date.now(), ...drafts.map((s) => s.id)) + 1;
   const selected = new Set(result.selectionIds);
-  const template = drafts.find((s) => s.contentId === result.sourceId && selected.has(s.id));
   const mapRange = (
     s: Segment,
     r: SavedRange,
@@ -40,7 +39,7 @@ function rebaseSegments(drafts: Segment[], result: CutResult, clear: boolean): S
     startTime: r.offset + Math.max(0, start - r.origin),
     endTime: r.offset + Math.min(r.length, end - r.origin),
   });
-  const rebased = drafts.flatMap((s) => {
+  return drafts.flatMap((s) => {
     if (s.contentId !== result.sourceId) return [s];
     if (selected.has(s.id)) {
       const r = result.ranges.find((r) => r.id === s.id);
@@ -51,15 +50,6 @@ function rebaseSegments(drafts: Segment[], result: CutResult, clear: boolean): S
     );
     return matches.map((r, i) => mapRange(s, r, s.startTime, s.endTime, i === 0 ? s.id : nextId++));
   });
-  // In Remove mode the selected footage no longer exists. Keep drafts for the exported passages.
-  if (!clear && template) {
-    for (const r of result.ranges.filter((r) => r.id < 0))
-      rebased.push({
-        ...mapRange(template, r, r.start, r.end, nextId++),
-        thumbnailDataUrl: undefined,
-      });
-  }
-  return rebased;
 }
 
 interface SegmentsContextType {
