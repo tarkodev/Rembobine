@@ -107,7 +107,10 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
             if (event.detail <= 1) onCut(true);
           }}
         >
-          <Trash2 size={16} />
+          <span aria-hidden="true" className="inline-flex items-center gap-1">
+            <Scissors size={16} />
+            <Trash2 size={16} />
+          </span>
           <span className="grid justify-items-start whitespace-nowrap">
             <span className={`col-start-1 row-start-1 ${confirming ? 'invisible' : ''}`}>
               Cut &amp; Delete
