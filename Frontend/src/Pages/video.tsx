@@ -526,10 +526,34 @@ export default function VideoComponent({ video }: { video: Content }) {
     const saved = localStorage.getItem('segra-playbackRate');
     return saved ? parseFloat(saved) : 1;
   });
+  // Byte ranges from before a bookmark edit may refer to a different MP4 index.
+  const [fileRevision, setFileRevision] = useState(0);
+  const pendingReload = useRef<{ time: number; paused: boolean } | null>(null);
+  const reloadRewrittenVideo = useEffectEvent((event: Event) => {
+    const { method, content } = (event as CustomEvent).detail;
+    const player = videoRef.current;
+    if (method !== 'VideoFileRewritten' || content.id !== video.id || !player) return;
+    pendingReload.current ??= {
+      time: player.readyState ? player.currentTime : currentTime,
+      paused: player.readyState ? player.paused : !isPlaying,
+    };
+    setFileRevision((previous) => Math.max(Date.now(), previous + 1));
+  });
+  useEffect(() => {
+    const onRewrite = (event: Event) => reloadRewrittenVideo(event);
+    window.addEventListener('websocket-message', onRewrite);
+    return () => window.removeEventListener('websocket-message', onRewrite);
+  }, []);
+
   const handlePlayPause = useCallback(() => {
     const player = videoRef.current;
     if (!player) return;
-    if (player.paused) void player.play();
+    if (pendingReload.current) {
+      pendingReload.current.paused = !pendingReload.current.paused;
+      if (player.error) setFileRevision((previous) => Math.max(Date.now(), previous + 1));
+      return;
+    }
+    if (player.paused) void player.play().catch(() => setIsPlaying(false));
     else player.pause();
   }, [videoRef]);
   const spaceBoosted = useSpacePlayback(videoRef, isModalOpen, handlePlayPause);
@@ -537,6 +561,7 @@ export default function VideoComponent({ video }: { video: Content }) {
   useLayoutEffect(() => {
     const player = videoRef.current;
     if (!player) return;
+    player.defaultPlaybackRate = playbackRate;
     player.playbackRate = spaceBoosted ? 2 : playbackRate;
 
     // Native rate changes update the preference. The temporary 2× never does.
@@ -682,9 +707,6 @@ export default function VideoComponent({ video }: { video: Content }) {
 
     const onLoadedMetadata = () => {
       setDuration(vid.duration);
-      wheelZoomRef.current = 1;
-      pendingScrollRef.current = null;
-      setZoom(1);
     };
 
     const onPlay = () => setIsPlaying(true);
@@ -1917,7 +1939,8 @@ export default function VideoComponent({ video }: { video: Content }) {
   const getVideoPath = (): string => {
     // Start decoding at the linked position so a paused player never presents frame zero first.
     const start = requestedTime > 0 && Number.isFinite(requestedTime) ? `#t=${requestedTime}` : '';
-    return getVideoPlaybackUrl(video.filePath, video.type, video.id) + start;
+    const url = getVideoPlaybackUrl(video.filePath, video.type, video.id);
+    return fileRevision ? url + '&revision=' + fileRevision : url + start;
   };
 
   // Get audio waveform URL - waveforms are stored in AppData
@@ -2600,8 +2623,8 @@ export default function VideoComponent({ video }: { video: Content }) {
             >
               <div className={videoWrapperClassName}>
                 <video
-                  autoPlay={!resumePlayback}
-                  preload={resumePlayback ? 'auto' : undefined}
+                  autoPlay={!fileRevision && !resumePlayback}
+                  preload={fileRevision || resumePlayback ? 'auto' : undefined}
                   crossOrigin="anonymous"
                   className="w-full h-full object-contain"
                   src={getVideoPath()}
@@ -2615,6 +2638,17 @@ export default function VideoComponent({ video }: { video: Content }) {
                   onLoadedMetadata={(e) => {
                     const player = e.currentTarget;
                     setVideoUndecodable(player.videoWidth === 0);
+                    const reload = pendingReload.current;
+                    if (reload) {
+                      pendingReload.current = null;
+                      initialSeekStarted.current = true;
+                      player.currentTime = Math.min(reload.time, player.duration);
+                      player.playbackRate = spaceBoosted ? 2 : playbackRate;
+                      if (!reload.paused) void player.play().catch(() => setIsPlaying(false));
+                      else setIsPlaying(false);
+                      revealResumeFrame(player);
+                      return;
+                    }
                     if (!resumePlayback || initialSeekStarted.current || !player.videoWidth) return;
 
                     const target = Math.min(requestedTime, player.duration);

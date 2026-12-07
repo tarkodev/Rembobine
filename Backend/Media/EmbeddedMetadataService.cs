@@ -82,6 +82,7 @@ namespace Segra.Backend.Media
             using var work = BackgroundWork.Begin();
             await _writeLock.WaitAsync();
             string filePath = content.FilePath;
+            bool rewritten = false;
             try
             {
                 var metadata = new EmbeddedMetadata
@@ -101,7 +102,7 @@ namespace Segra.Backend.Media
                         .OrderBy(b => b.Time).ToList(),
                     Matches = content.Matches is { Count: > 0 } ? content.Matches : null,
                 };
-                await Task.Run(() => Embed(filePath, metadata, indexFirst));
+                rewritten = await Task.Run(() => Embed(filePath, metadata, indexFirst));
             }
             catch (Exception ex)
             {
@@ -113,6 +114,10 @@ namespace Segra.Backend.Media
                 // writable streams have closed, including when a later title or bookmark edit runs.
                 ContentService.ApplyClipRecordingFileTimes(content, filePath);
                 _writeLock.Release();
+            }
+            if (rewritten)
+            {
+                await MessageService.SendFrontendMessage("VideoFileRewritten", new { id = content.Id });
             }
         }
 
@@ -202,34 +207,34 @@ namespace Segra.Backend.Media
             }
         }
 
-        private static void Embed(string filePath, EmbeddedMetadata metadata, bool indexFirst)
+        private static bool Embed(string filePath, EmbeddedMetadata metadata, bool indexFirst)
         {
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
             var moov = ReadMoov(fs, out var top);
             if (moov == null || top == null)
             {
                 Log.Warning($"Could not embed metadata in {filePath}: unsupported MP4 layout");
-                return;
+                return false;
             }
 
             var bookmarks = metadata.Bookmarks;
             string json = JsonSerializer.Serialize(metadata);
             if (FindSegraJson(moov) == json && (!indexFirst || IsIndexFirst(fs, top)))
             {
-                return;
+                return false;
             }
 
             var mvhd = moov.FirstOrDefault(b => b.Type == "mvhd")?.Payload;
             if (mvhd == null || mvhd.Length < 100)
             {
-                return;
+                return false;
             }
             bool v1 = mvhd[0] == 1;
             uint timescale = BinaryPrimitives.ReadUInt32BigEndian(mvhd.AsSpan(v1 ? 20 : 12));
             ulong movieDuration = v1 ? BinaryPrimitives.ReadUInt64BigEndian(mvhd.AsSpan(24)) : BinaryPrimitives.ReadUInt32BigEndian(mvhd.AsSpan(16));
             if (timescale == 0)
             {
-                return;
+                return false;
             }
 
             uint? chapterTrackId = RemoveChapters(moov);
@@ -277,6 +282,7 @@ namespace Segra.Backend.Media
                 WriteTail(filePath, reopened, top, moov, BuildTail, indexFirst, allowRewrite: false);
             }
             Log.Information($"Embedded metadata and {bookmarks.Count} bookmarks in {filePath}");
+            return true;
         }
 
         private enum RewriteResult { Done, Skipped, SwapFailed }
