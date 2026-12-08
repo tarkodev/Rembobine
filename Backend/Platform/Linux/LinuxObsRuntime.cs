@@ -110,7 +110,7 @@ namespace Segra.Backend.Platform.Linux
 
         // Directory where a downloaded Linux OBS/recorder bundle is extracted.
         internal static string DownloadedBundleDir() =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra", "obs");
+            Path.Combine(Shared.FolderNames.AppDataFolder, "obs");
 
         // Resolves the OBS runtime, or null if none is available.
         private static RuntimePaths? Resolve()
@@ -147,8 +147,7 @@ namespace Segra.Backend.Platform.Linux
             if (sysLib == null || obsData == null)
                 return null;
 
-            string runtime = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra", "obs-runtime");
+            string runtime = Path.Combine(Shared.FolderNames.AppDataFolder, "obs-runtime");
             string rtLib = Path.Combine(runtime, "lib");
             string rtPlugins = Path.Combine(runtime, "obs-plugins");
 

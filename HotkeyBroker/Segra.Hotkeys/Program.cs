@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace Segra.Hotkeys;
+namespace Rembobine.Hotkeys;
 
 internal static class Program
 {
@@ -32,7 +32,7 @@ internal static class Program
         Mutex mutex;
         try
         {
-            mutex = new Mutex(initiallyOwned: false, $"SegraHotkeysBroker_{sessionId}");
+            mutex = new Mutex(initiallyOwned: false, $"RembobineHotkeysBroker_{sessionId}");
         }
         catch (Exception ex)
         {

@@ -1,4 +1,4 @@
-namespace Segra.Hotkeys;
+namespace Rembobine.Hotkeys;
 
 /// <summary>
 /// Polls the global key state and reports the id of a binding once per press (rising edge).

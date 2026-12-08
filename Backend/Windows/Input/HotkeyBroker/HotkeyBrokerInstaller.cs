@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using Segra.Hotkeys;
+using Rembobine.Hotkeys;
 
 namespace Segra.Backend.Windows.Input.HotkeyBroker
 {
@@ -44,7 +44,7 @@ namespace Segra.Backend.Windows.Input.HotkeyBroker
         {
             ExitBundledMissing => "The helper is missing from this Rembobine install. Reinstalling Rembobine restores it.",
             ExitSignatureRejected => "The helper failed the signature check, so it was not installed.",
-            ExitFileOperationFailed => "Windows refused to change the helper in Program Files. Close Segra.Hotkeys.exe and try again.",
+            ExitFileOperationFailed => "Windows refused to change the helper in Program Files. Close Rembobine.Hotkeys.exe and try again.",
             _ => $"The helper exited with code {exitCode}.",
         };
 
@@ -76,7 +76,7 @@ namespace Segra.Backend.Windows.Input.HotkeyBroker
         // A running broker locks its own image, so stop it before replacing the file.
         private static void StopRunningBroker()
         {
-            foreach (var process in Process.GetProcessesByName("Segra.Hotkeys"))
+            foreach (var process in Process.GetProcessesByName("Rembobine.Hotkeys"))
             {
                 try
                 {

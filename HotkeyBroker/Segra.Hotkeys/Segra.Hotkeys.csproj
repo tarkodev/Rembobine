@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The privileged input broker. It is the only Segra binary that requests UIAccess, and the
+  <!-- The privileged input broker. It is the only Rembobine binary that requests UIAccess, and the
        only one that must be installed under Program Files. It reads the system-wide key state
        (GetAsyncKeyState) and forwards matched hotkeys to the main app over a named pipe. -->
   <PropertyGroup>
@@ -14,13 +14,13 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\..\icon.ico</ApplicationIcon>
-    <AssemblyName>Segra.Hotkeys</AssemblyName>
-    <RootNamespace>Segra.Hotkeys</RootNamespace>
-    <AssemblyTitle>Segra Hotkey Broker</AssemblyTitle>
-    <Product>Segra</Product>
+    <AssemblyName>Rembobine.Hotkeys</AssemblyName>
+    <RootNamespace>Rembobine.Hotkeys</RootNamespace>
+    <AssemblyTitle>Rembobine Hotkey Broker</AssemblyTitle>
+    <Product>Rembobine</Product>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
 
-    <!-- Independent of Segra's version. Bump it when the broker changes; Segra offers Update when
+    <!-- Independent of Rembobine's version. Bump it when the broker changes; Rembobine offers Update when
          the installed copy's file version differs from the bundled one. -->
     <Version>1.0.1</Version>
 

@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using Segra.Hotkeys;
+using Rembobine.Hotkeys;
 
 namespace Segra.Backend.Windows.Input.HotkeyBroker
 {
@@ -11,7 +11,7 @@ namespace Segra.Backend.Windows.Input.HotkeyBroker
     internal static class HotkeyBrokerPaths
     {
         public static string InstallDirectory =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Segra");
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Rembobine");
 
         /// <summary>The signed broker we expect to find (and launch) from Program Files.</summary>
         public static string InstalledBrokerPath =>

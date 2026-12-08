@@ -12,7 +12,7 @@ namespace Segra.Backend.Platform.Linux
 
         /// <summary>The app id we run as, used to build the host `flatpak run` command line.</summary>
         public static string AppId { get; } =
-            Environment.GetEnvironmentVariable("FLATPAK_ID") ?? "tv.segra.Segra";
+            Environment.GetEnvironmentVariable("FLATPAK_ID") ?? "io.github.tarkodev.Rembobine";
 
         // Pin to the user's home: flatpak-spawn runs in the caller's cwd, and /app/segra doesn't exist on the host.
         public static string DirectoryArg { get; } = "--directory=" +

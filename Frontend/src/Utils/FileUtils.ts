@@ -7,7 +7,7 @@ const requestedPort = Number(new URLSearchParams(window.location.search).get('me
 const mediaPort =
   Number.isInteger(requestedPort) && requestedPort > 0 && requestedPort <= 65535
     ? requestedPort
-    : 2222;
+    : 44232;
 export const mediaOrigin = `http://localhost:${mediaPort}`;
 
 export const getThumbnailUrl = (filePath: string) =>

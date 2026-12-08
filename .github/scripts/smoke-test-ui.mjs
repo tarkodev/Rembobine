@@ -24,8 +24,8 @@ const app = spawn(exe, [], {
   },
   stdio: 'ignore',
 });
-app.on('error', (err) => (appExit = `Segra failed to start: ${err.message}`));
-app.on('exit', (code) => (appExit = `Segra exited early with code ${code}`));
+app.on('error', (err) => (appExit = `Rembobine failed to start: ${err.message}`));
+app.on('exit', (code) => (appExit = `Rembobine exited early with code ${code}`));
 
 async function waitFor(check, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
@@ -53,7 +53,7 @@ function connect(wsUrl) {
     }
   };
   ws.onclose = () => {
-    pending.forEach((p) => p.reject(new Error('DevTools connection closed (Segra crashed?)')));
+    pending.forEach((p) => p.reject(new Error('DevTools connection closed (Rembobine crashed?)')));
     pending.clear();
   };
   const send = (method, params = {}) =>
@@ -82,13 +82,16 @@ try {
     try {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
       lastLookup = `targets: ${JSON.stringify(targets.map((t) => ({ type: t.type, url: t.url })))}`;
-      return targets.find((t) => t.type === 'page' && t.url.includes('localhost:440'));
+      return targets.find(
+        (t) => t.type === 'page' && t.url.startsWith('http://localhost:') && new URL(t.url).searchParams.has('mediaPort'),
+      );
     } catch (err) {
       lastLookup = `${err.message}${err.cause ? ` (${err.cause.code ?? err.cause.message})` : ''}`;
       return null;
     }
   }, 120_000);
   if (!page) throw new Error(`WebView2 page never appeared, last DevTools lookup: ${lastLookup}`);
+  const frontendOrigin = new URL(page.url).origin + '/';
   console.log(`Attached to ${page.url}`);
 
   cdp = await connect(page.webSocketDebuggerUrl);
@@ -100,10 +103,10 @@ try {
     const p = msg.params;
     switch (msg.method) {
       case 'Network.requestWillBeSent':
-        if (p.request.url.includes('localhost:440')) frontendRequests.set(p.requestId, p.request.url);
+        if (p.request.url.startsWith(frontendOrigin)) frontendRequests.set(p.requestId, p.request.url);
         break;
       case 'Network.responseReceived':
-        if (p.response.url.includes('localhost:440') && p.response.status >= 400)
+        if (p.response.url.startsWith(frontendOrigin) && p.response.status >= 400)
           problems.push(`HTTP ${p.response.status} ${p.response.url}`);
         break;
       case 'Network.loadingFailed':
@@ -111,7 +114,7 @@ try {
           problems.push(`Request failed: ${p.errorText} ${frontendRequests.get(p.requestId)}`);
         break;
       case 'Network.webSocketCreated':
-        if (p.url.includes('localhost:44030')) backendSockets.add(p.requestId);
+        if (p.url.includes('localhost:44230')) backendSockets.add(p.requestId);
         break;
       case 'Network.webSocketFrameReceived':
         if (backendSockets.has(p.requestId) && /"method"\s*:\s*"State"/.test(p.response.payloadData))

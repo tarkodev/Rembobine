@@ -17,9 +17,9 @@ namespace Segra.Backend.Api
 
         public static void StartServer()
         {
-            // Prefer the historical port for existing clients and desktop sign-in links.
+            // Keep the media listener separate from Segra, whichever app starts first.
             // Windows can reserve that entire range even when no process is listening.
-            int port = 2222;
+            int port = 44232;
             for (int attempt = 0; ; attempt++)
             {
                 var listener = new HttpListener();

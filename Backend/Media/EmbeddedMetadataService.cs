@@ -390,7 +390,7 @@ namespace Segra.Backend.Media
                 return RewriteResult.Skipped;
             }
 
-            string tempPath = filePath + ".segra-tmp";
+            string tempPath = filePath + ".rembobine-tmp";
             try
             {
                 using (var output = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))

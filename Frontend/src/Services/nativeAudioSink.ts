@@ -1,12 +1,12 @@
 // Native audio sink: forwards the webview's playback graph PCM to Segra's audio stream server
-// (ws://localhost:44031/), which plays it through the Segra process itself. Because the WASAPI
+// (ws://localhost:44231/), which plays it through the Segra process itself. Because the WASAPI
 // audio session then belongs to Segra.exe - not msedgewebview2.exe - Discord/OBS capture of the
 // Segra window ("application audio") includes the in-app clip sound.
 //
 // The endpoint is Windows-only (started by the backend under #if WINDOWS); everywhere else the
 // connect fails fast and callers fall back to plain WebAudio rendering.
 
-const SINK_URL = 'ws://localhost:44031/';
+const SINK_URL = 'ws://localhost:44231/';
 const WORKLET_URL = `${window.location.origin}/audio-capture-worklet.js`;
 const CONNECT_TIMEOUT_MS = 1500;
 

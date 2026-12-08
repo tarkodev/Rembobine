@@ -16,7 +16,7 @@ namespace Segra.Backend.Media
     internal static class ContentMigrationService
     {
         private const string ProgressMessage = "ContentMigrationProgress";
-        private const string TempSuffix = ".segramigrating";
+        private const string TempSuffix = ".rembobinemigrating";
         private static readonly TimeSpan LeftoverCleanupDelay = TimeSpan.FromMinutes(5);
 
         // Leave the same free-space floor StorageService keeps while recording.

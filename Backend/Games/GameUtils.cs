@@ -1,6 +1,7 @@
 using Serilog;
 using System.Text.Json;
 using Segra.Backend.App;
+using Segra.Backend.Shared;
 using Segra.Backend.Core;
 using Segra.Backend.Core.Models;
 using Segra.Backend.Media;
@@ -312,7 +313,7 @@ namespace Segra.Backend.Games
 
         private static void LoadGamesFromJson()
         {
-            string appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra");
+            string appDataDir = FolderNames.AppDataFolder;
             string jsonPath = Path.Combine(appDataDir, "games.json");
 
             if (!File.Exists(jsonPath))
@@ -383,7 +384,7 @@ namespace Segra.Backend.Games
 
         private static async Task DownloadBlacklistJsonIfNeededAsync()
         {
-            string appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra");
+            string appDataDir = FolderNames.AppDataFolder;
             Directory.CreateDirectory(appDataDir);
 
             string jsonPath = Path.Combine(appDataDir, "blacklist.json");
@@ -458,7 +459,7 @@ namespace Segra.Backend.Games
 
         private static void LoadBlacklistFromJson()
         {
-            string appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra");
+            string appDataDir = FolderNames.AppDataFolder;
             string jsonPath = Path.Combine(appDataDir, "blacklist.json");
 
             if (!File.Exists(jsonPath))
@@ -482,7 +483,7 @@ namespace Segra.Backend.Games
 
         private static async Task DownloadGamesJsonIfNeededAsync()
         {
-            string appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra");
+            string appDataDir = FolderNames.AppDataFolder;
             Directory.CreateDirectory(appDataDir);
 
             string jsonPath = Path.Combine(appDataDir, "games.json");

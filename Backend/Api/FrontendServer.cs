@@ -9,7 +9,7 @@ namespace Segra.Backend.Api
     // Serves the embedded frontend build (Resources/wwwroot) to the webview.
     internal static class FrontendServer
     {
-        private const int StartPort = 44040;
+        private const int StartPort = 44240;
         private const int PortCount = 100;
 
         private static readonly Dictionary<string, string> ContentTypes = new(StringComparer.OrdinalIgnoreCase)

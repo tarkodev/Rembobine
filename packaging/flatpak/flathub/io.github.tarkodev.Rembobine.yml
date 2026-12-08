@@ -1,10 +1,10 @@
-# Flathub manifest for Segra: identical to ../tv.segra.Segra.yml except the payload comes from the
+# Flathub manifest for Rembobine: identical to ../io.github.tarkodev.Rembobine.yml except the payload comes from the
 # release tarball (by url + sha256) since Flathub's builders can't see our working copy.
-app-id: tv.segra.Segra
+app-id: io.github.tarkodev.Rembobine
 runtime: org.gnome.Platform
 runtime-version: '47'
 sdk: org.gnome.Sdk
-command: segra
+command: rembobine
 
 # x86_64 only: the payload is a linux-x64 .NET publish + OBS's Ubuntu-24.04 amd64 build.
 only-arches:
@@ -47,27 +47,27 @@ add-extensions:
     autodelete: false
 
 modules:
-  - name: segra
+  - name: rembobine
     buildsystem: simple
     build-commands:
       # Mount point for the ffmpeg-full extension
       - mkdir -p /app/lib/ffmpeg
-      # App payload (Segra + .NET runtime + wwwroot + OBS lib/obs-plugins/data + the two helpers)
-      - install -d /app/segra
-      - cp -a payload/. /app/segra/
-      - chmod +x /app/segra/Rembobine /app/segra/obs-nvenc-test /app/segra/obs-ffmpeg-mux /app/segra/ffmpeg
-      # Launcher on PATH as `segra` (the manifest command)
-      - install -Dm755 segra.sh /app/bin/segra
+      # App payload (Rembobine + .NET runtime + wwwroot + OBS lib/obs-plugins/data + the two helpers)
+      - install -d /app/rembobine
+      - cp -a payload/. /app/rembobine/
+      - chmod +x /app/rembobine/Rembobine /app/rembobine/obs-nvenc-test /app/rembobine/obs-ffmpeg-mux /app/rembobine/ffmpeg
+      # Launcher on PATH as `rembobine` (the manifest command)
+      - install -Dm755 rembobine.sh /app/bin/rembobine
       # Desktop integration
-      - install -Dm644 tv.segra.Segra.desktop /app/share/applications/tv.segra.Segra.desktop
-      - install -Dm644 tv.segra.Segra.metainfo.xml /app/share/metainfo/tv.segra.Segra.metainfo.xml
-      - install -Dm644 icon-256.png /app/share/icons/hicolor/256x256/apps/tv.segra.Segra.png
+      - install -Dm644 io.github.tarkodev.Rembobine.desktop /app/share/applications/io.github.tarkodev.Rembobine.desktop
+      - install -Dm644 io.github.tarkodev.Rembobine.metainfo.xml /app/share/metainfo/io.github.tarkodev.Rembobine.metainfo.xml
+      - install -Dm644 icon-256.png /app/share/icons/hicolor/256x256/apps/io.github.tarkodev.Rembobine.png
     sources:
       - type: archive
-        url: https://github.com/tarkodev/Rembobine/releases/download/v1.7.0/segra-1.7.0-x86_64.tar.gz
+        url: https://github.com/tarkodev/Rembobine/releases/download/v1.7.0/rembobine-1.7.0-x86_64.tar.gz
         # Placeholder until the first release build; the checker maintains it after that.
         sha256: 0000000000000000000000000000000000000000000000000000000000000000
-        # The tarball is the staged tree itself (payload/, segra.sh, .desktop, .metainfo.xml, icon).
+        # The tarball is the staged tree itself (payload/, rembobine.sh, .desktop, .metainfo.xml, icon).
         strip-components: 0
         # external-data-checker watches our latest non-prerelease GitHub release and PRs url + sha256 bumps.
         x-checker-data:

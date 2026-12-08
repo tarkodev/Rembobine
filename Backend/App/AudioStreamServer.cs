@@ -8,7 +8,7 @@ using Segra.Backend.Platform;
 namespace Segra.Backend.App
 {
     /// <summary>
-    /// Localhost WebSocket endpoint (ws://localhost:44031/) that receives the in-app clip audio
+    /// Localhost WebSocket endpoint (ws://localhost:44231/) that receives the in-app clip audio
     /// from the webview as raw PCM and plays it through the Segra process itself (via
     /// <see cref="PlatformServices.StreamAudio"/>), so the WASAPI audio session belongs to
     /// Segra.exe instead of msedgewebview2.exe. Discord/OBS application-audio capture of the
@@ -19,7 +19,7 @@ namespace Segra.Backend.App
     /// </summary>
     public static class AudioStreamServer
     {
-        private const string Prefix = "http://localhost:44031/";
+        private const string Prefix = "http://localhost:44231/";
 
         private static WebSocket? activeWebSocket;
 
@@ -30,7 +30,7 @@ namespace Segra.Backend.App
             try
             {
                 listener.Start();
-                Log.Information("Audio stream server started at ws://localhost:44031/");
+                Log.Information("Audio stream server started at ws://localhost:44231/");
             }
             catch (Exception ex)
             {

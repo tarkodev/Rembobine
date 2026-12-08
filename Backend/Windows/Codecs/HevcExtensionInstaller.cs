@@ -15,7 +15,7 @@ namespace Segra.Backend.Windows.Codecs
             if (Interlocked.Exchange(ref _busy, 1) == 1)
                 return;
 
-            string bundlePath = Path.Combine(Path.GetTempPath(), "Segra-HEVCVideoExtension.AppxBundle");
+            string bundlePath = Path.Combine(Path.GetTempPath(), "Rembobine-HEVCVideoExtension.AppxBundle");
             bool success = false;
             try
             {

@@ -6,10 +6,10 @@
     nupkg is already signed from Pass 1.
   -->
   <zip-file>
-    <pe-file path="Segra-win-Setup.exe">
+    <pe-file path="Rembobine-win-Setup.exe">
       <authenticode-sign />
     </pe-file>
-    <nupkg-file path="Segra-*-full.nupkg">
+    <nupkg-file path="Rembobine-*-full.nupkg">
       <pe-file-set>
         <include path="lib/app/Squirrel.exe" />
         <include path="lib/app/Rembobine_ExecutionStub.exe" />

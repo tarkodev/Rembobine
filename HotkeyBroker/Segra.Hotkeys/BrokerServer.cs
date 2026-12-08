@@ -3,12 +3,12 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 
-namespace Segra.Hotkeys;
+namespace Rembobine.Hotkeys;
 
 /// <summary>
-/// Single-client named pipe server. Segra connects, pushes the current hotkeys, and receives
+/// Single-client named pipe server. Rembobine connects, pushes the current hotkeys, and receives
 /// an action message whenever a bound hotkey fires. Polling only runs while a client is connected,
-/// and the process exits once no client has shown up for a while, so nothing lingers after Segra
+/// and the process exits once no client has shown up for a while, so nothing lingers after Rembobine
 /// closes.
 /// </summary>
 internal sealed class BrokerServer
@@ -104,7 +104,7 @@ internal sealed class BrokerServer
     }
 
     /// <summary>
-    /// Only a Segra signed with the broker's own certificate may drive the broker; anything else
+    /// Only a Rembobine signed with the broker's own certificate may drive the broker; anything else
     /// could use it as a key-state oracle over elevated windows. An unsigned (development) broker
     /// accepts any client.
     /// </summary>
@@ -185,7 +185,7 @@ internal sealed class BrokerServer
                     })
                     {
                         IsBackground = true,
-                        Name = "Segra.Hotkeys.Poll",
+                        Name = "Rembobine.Hotkeys.Poll",
                     };
                     pollThread.Start();
                 }

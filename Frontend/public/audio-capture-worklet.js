@@ -1,7 +1,7 @@
 // Segra audio-capture worklet.
 //
 // Taps the WebAudio playback graph (per-track mix) and forwards the exact mixed PCM to Segra's
-// native audio stream server (ws://localhost:44031/), where it is played through the Segra
+// native audio stream server (ws://localhost:44231/), where it is played through the Segra
 // process itself. That makes the WASAPI audio session belong to Segra.exe instead of
 // msedgewebview2.exe, so Discord/OBS "application audio" capture picks it up.
 //

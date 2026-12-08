@@ -43,7 +43,7 @@ namespace Segra.Backend.Windows.Input
 #endif
 
         /// <summary>
-        /// Starts hotkey capture. Prefers the privileged <c>Segra.Hotkeys</c> broker (which can read
+        /// Starts hotkey capture. Prefers the privileged <c>Rembobine.Hotkeys</c> broker (which can read
         /// input over elevated games, where OBS's own hotkeys cannot); falls back to the OBS hotkey
         /// system when the broker is not installed or not reachable. Call once OBS is initialized.
         /// </summary>

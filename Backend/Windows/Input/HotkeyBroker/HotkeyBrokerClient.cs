@@ -3,12 +3,12 @@ using System.IO.Pipes;
 using System.Text;
 using Serilog;
 using Segra.Backend.Core.Models;
-using Segra.Hotkeys;
+using Rembobine.Hotkeys;
 
 namespace Segra.Backend.Windows.Input.HotkeyBroker
 {
     /// <summary>
-    /// Talks to the privileged <c>Segra.Hotkeys</c> broker. When connected, the broker becomes the
+    /// Talks to the privileged <c>Rembobine.Hotkeys</c> broker. When connected, the broker becomes the
     /// source of hotkey presses (it can read input over elevated games where the in-process OBS
     /// hotkeys cannot); otherwise the caller falls back to the OBS hotkey system.
     ///
@@ -52,7 +52,7 @@ namespace Segra.Backend.Windows.Input.HotkeyBroker
             _connectThread = new Thread(ConnectLoop)
             {
                 IsBackground = true,
-                Name = "Segra.HotkeyBroker.Connect",
+                Name = "Rembobine.HotkeyBroker.Connect",
             };
             _connectThread.Start();
         }
@@ -91,7 +91,7 @@ namespace Segra.Backend.Windows.Input.HotkeyBroker
                         _readThread = new Thread(ReadLoop)
                         {
                             IsBackground = true,
-                            Name = "Segra.HotkeyBroker.Read",
+                            Name = "Rembobine.HotkeyBroker.Read",
                         };
                         _readThread.Start();
                     }

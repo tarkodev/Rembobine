@@ -4394,7 +4394,7 @@ namespace Segra.Backend.Recorder
             string currentDirectory = AppDomain.CurrentDomain.BaseDirectory;
 
             // Store obs.zip and hash in AppData to preserve them across updates
-            string appDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra");
+            string appDataDir = FolderNames.AppDataFolder;
             Directory.CreateDirectory(appDataDir); // Ensure directory exists
 
             string zipPath = Path.Combine(appDataDir, "obs.zip");

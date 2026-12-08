@@ -8,6 +8,21 @@ namespace Segra.Backend.Shared
     /// </summary>
     public static class FolderNames
     {
+        public static readonly string AppDataFolder = PathUtils.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Rembobine");
+
+        // An unconfigured profile cannot know who owns an existing library. Reserve a new directory, even if an existing one is empty.
+        internal static string CreateNewContentFolder(string preferredPath)
+        {
+            for (int number = 1; ; number++)
+            {
+                string candidate = number == 1 ? preferredPath : $"{preferredPath} ({number})";
+                if (Path.Exists(candidate)) continue;
+
+                return PathUtils.Normalize(Directory.CreateDirectory(candidate).FullName);
+            }
+        }
+
         // Media folder names
         public const string Sessions = "Full Sessions";
         public const string Buffers = "Replay Buffers";
@@ -33,8 +48,8 @@ namespace Segra.Backend.Shared
         public const string LegacyWaveforms = ".waveforms";
 
         /// <summary>
-        /// Gets the cache folder path for Segra (metadata, thumbnails, waveforms).
-        /// This is configurable via Settings, with default at C:\Users\{user}\AppData\Roaming\Segra
+        /// Gets the cache folder path for Rembobine (metadata, thumbnails, waveforms).
+        /// This is configurable via Settings, with default at C:\Users\{user}\AppData\Roaming\Rembobine
         /// </summary>
         public static string CacheFolder => PathUtils.Normalize(Settings.Instance.CacheFolder);
 
@@ -96,7 +111,7 @@ namespace Segra.Backend.Shared
 
         /// <summary>
         /// Gets the full path to the metadata folder for a content type.
-        /// Metadata is stored in AppData/Roaming/Segra/metadata/{ContentType}
+        /// Metadata is stored in AppData/Roaming/Rembobine/metadata/{ContentType}
         /// </summary>
         public static string GetMetadataFolderPath(Content.ContentType type)
         {
@@ -105,7 +120,7 @@ namespace Segra.Backend.Shared
 
         /// <summary>
         /// Gets the full path to the thumbnails folder for a content type.
-        /// Thumbnails are stored in AppData/Roaming/Segra/thumbnails/{ContentType}
+        /// Thumbnails are stored in AppData/Roaming/Rembobine/thumbnails/{ContentType}
         /// </summary>
         public static string GetThumbnailsFolderPath(Content.ContentType type)
         {
@@ -114,7 +129,7 @@ namespace Segra.Backend.Shared
 
         /// <summary>
         /// Gets the full path to the waveforms folder for a content type.
-        /// Waveforms are stored in AppData/Roaming/Segra/waveforms/{ContentType}
+        /// Waveforms are stored in AppData/Roaming/Rembobine/waveforms/{ContentType}
         /// </summary>
         public static string GetWaveformsFolderPath(Content.ContentType type)
         {

@@ -2,10 +2,10 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
-namespace Segra.Hotkeys
+namespace Rembobine.Hotkeys
 {
     /// <summary>
-    /// Authenticode checks shared by Segra (before copying the broker into Program Files) and the
+    /// Authenticode checks shared by Rembobine (before copying the broker into Program Files) and the
     /// broker (before accepting a pipe client). Compiled into both binaries like the protocol.
     /// </summary>
     public static class Authenticode

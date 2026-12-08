@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
 using Serilog;
-using Segra.Hotkeys;
+using Rembobine.Hotkeys;
 
 namespace Segra.Backend.Windows.Input.HotkeyBroker
 {

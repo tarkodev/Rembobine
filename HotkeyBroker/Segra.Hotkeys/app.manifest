@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.0.0.0" name="Segra.Hotkeys.app"/>
+  <assemblyIdentity version="1.0.0.0" name="Rembobine.Hotkeys.app"/>
 
   <!-- UIAccess with asInvoker: Windows silently raises this process to "medium plus" (or high for
        an admin user) so it can read key state over elevated games, but it never triggers a UAC

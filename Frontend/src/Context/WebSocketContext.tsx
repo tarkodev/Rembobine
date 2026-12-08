@@ -23,7 +23,7 @@ interface WebSocketMessage {
   content: any;
 }
 
-const SOCKET_URL = 'ws://localhost:44030/';
+const SOCKET_URL = 'ws://localhost:44230/';
 const RECONNECT_INTERVAL_MS = 3000;
 
 // The heartbeat closes the socket if no message arrives within the timeout, and otherwise

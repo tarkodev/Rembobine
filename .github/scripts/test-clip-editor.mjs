@@ -114,7 +114,7 @@ try {
     const file = join("Frontend/dist", path === "/" ? "index.html" : path);
     return route.fulfill({ path: file, contentType: formats[extname(file)] });
   });
-  await page.route("http://localhost:2222/**", async (route) => {
+  await page.route("http://localhost:44232/**", async (route) => {
     const url = new URL(route.request().url());
     const headers = {
       "Access-Control-Allow-Origin": "*",

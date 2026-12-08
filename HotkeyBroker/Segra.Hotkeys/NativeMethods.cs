@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace Segra.Hotkeys;
+namespace Rembobine.Hotkeys;
 
 internal static class NativeMethods
 {

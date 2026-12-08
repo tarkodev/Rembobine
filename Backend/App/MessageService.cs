@@ -347,7 +347,7 @@ namespace Segra.Backend.App
                             break;
                         case "OpenLogsLocation":
                             _ = Task.Run(() => DiagnosticsService.LogSnapshot());
-                            string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra");
+                            string logDir = FolderNames.AppDataFolder;
                             string? logFilePath = Directory.GetFiles(logDir, "*.log").FirstOrDefault();
                             if (!string.IsNullOrEmpty(logFilePath))
                             {
@@ -355,7 +355,7 @@ namespace Segra.Backend.App
                             }
                             else
                             {
-                                Log.Warning("No log files found in the Segra directory");
+                                Log.Warning("No log files found in the Rembobine directory");
                             }
                             break;
                         case "SelectGameExecutable":
@@ -621,9 +621,9 @@ namespace Segra.Backend.App
         public static async Task StartWebsocket()
         {
             HttpListener listener = new HttpListener();
-            listener.Prefixes.Add("http://localhost:44030/");
+            listener.Prefixes.Add("http://localhost:44230/");
             listener.Start();
-            Log.Information("WebSocket server started at ws://localhost:44030/");
+            Log.Information("WebSocket server started at ws://localhost:44230/");
 
             try
             {

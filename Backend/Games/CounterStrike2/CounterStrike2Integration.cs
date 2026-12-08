@@ -11,7 +11,7 @@ namespace Segra.Backend.Games.CounterStrike2
     internal class CounterStrike2Integration : Integration, IDisposable
     {
         private readonly HttpListener _listener = new();
-        private const string Prefix = "http://127.0.0.1:1340/";
+        private const string Prefix = "http://127.0.0.1:14340/";
         private int _lastValidKills = 0;
         private int _lastValidDeaths = 0;
         private bool _initialStatsCaptured = false;
@@ -437,7 +437,7 @@ namespace Segra.Backend.Games.CounterStrike2
                     return;
                 }
 
-                string cfgPath = Path.Combine(cfgDir, "gamestate_integration_segra.cfg");
+                string cfgPath = Path.Combine(cfgDir, "gamestate_integration_rembobine.cfg");
                 string expectedContent = GenerateCfg();
 
                 if (File.Exists(cfgPath))
@@ -476,8 +476,8 @@ namespace Segra.Backend.Games.CounterStrike2
 
         private string GenerateCfg()
         {
-            return "\"Segra\" {\n" +
-                "    \"uri\" \"http://localhost:1340/\"\n" +
+            return "\"Rembobine\" {\n" +
+                "    \"uri\" \"http://localhost:14340/\"\n" +
                 "    \"timeout\" \"5.0\"\n" +
                 "    \"buffer\" \"0.1\"\n" +
                 "    \"throttle\" \"0.2\"\n" +

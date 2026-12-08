@@ -37,9 +37,9 @@ runtime, so an end user installing the Flatpak needs none of it. Display capture
 and the PipeWire portal source on Wayland.
 
 ### Linux packaging (Flatpak)
-The Flatpak (`packaging/flatpak/tv.segra.Segra.yml`) targets the GNOME 47 runtime and bundles the app
+The Flatpak (`packaging/flatpak/io.github.tarkodev.Rembobine.yml`) targets the GNOME 47 runtime and bundles the app
 plus the OBS recorder (`lib/` + `obs-plugins/` + `data/` + the two helpers) next to the `Rembobine` binary at
-`/app/segra`. A launcher (`packaging/flatpak/segra.sh`) exports `SEGRA_OBS_*` + `LD_LIBRARY_PATH`, which
+`/app/rembobine`. A launcher (`packaging/flatpak/rembobine.sh`) exports `SEGRA_OBS_*` + `LD_LIBRARY_PATH`, which
 makes `LinuxObsRuntime` resolve the bundled OBS with no download and no re-exec. FFmpeg comes from the
 `org.freedesktop.Platform.ffmpeg-full` runtime extension.
 

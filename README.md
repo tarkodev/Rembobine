@@ -108,11 +108,19 @@ focused on gameplay screenshots and more control over recording and playback.
 
   > Replay Buffers are kept when freeing up space. When on, their size is excluded from the limit.
 
-Build Rembobine from source using the setup instructions in [CONTRIBUTING.md](CONTRIBUTING.md).
+## Installing Rembobine
+
+Build Rembobine from source using the [setup instructions](CONTRIBUTING.md). Packaged releases use
+`Rembobine-win-Setup.exe` on Windows and `Rembobine.flatpak` on Linux. On Windows, select
+**Rembobine** in Installed apps to uninstall it. On Linux, use `flatpak uninstall io.github.tarkodev.Rembobine`.
+
+Rembobine keeps its own settings and library. On Windows the settings are in `%AppData%\Rembobine`.
+A fresh profile creates `Videos/Rembobine`, choosing a numbered sibling if the name is already in use.
+You can keep Segra installed with its existing settings, recordings and bookmarks.
 
 ## Upstream Segra
 
-The overview, downloads, and code signing information below describe the original Segra project.
+The overview and code signing information below describe the original Segra project.
 
 <img height="100" src="https://cdn.segra.tv/icon.png"/>
 
@@ -152,33 +160,6 @@ The overview, downloads, and code signing information below describe the origina
 **Segra** (pronounced *"say-grah"*) means **"to win"** in Swedish. We built Segra to help you preserve those moments: the chaotic fun with friends, the clutch plays, and the wins (*segra!*) that deserve their own highlight reel.  
 
 ---
-
-## Installation
-
-### Windows
-1. **Download**: Get `Segra-win-Setup.exe` from the [latest release](https://github.com/Segergren/Segra/releases/latest).  
-2. **Install**: Run the setup.  
-3. **Configure**:  
-   - Set recording directory and video quality.  
-   - Assign hotkeys for clipping/uploading.  
-   - Connect your Segra.tv account.  
-
-### Linux (Alpha)
-Linux support is in early alpha. It might not start at all, and features that work on Windows can be missing or broken. Please do not open GitHub issues for Linux problems yet.
-
-1. Download `Segra.flatpak` from the [latest release](https://github.com/Segergren/Segra/releases/latest).
-2. Install it with `flatpak install Segra.flatpak`.
-
-## Uninstallation
-
-### Windows
-1. Open `Windows Settings`
-2. Go to `Apps` -> `Installed apps`
-3. Search for `Segra`
-4. Click `Uninstall`
-
-### Linux
-Run `flatpak uninstall tv.segra.Segra`.
 
 ## Contributing  
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, dependencies, and dev workflow.

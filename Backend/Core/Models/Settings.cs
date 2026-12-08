@@ -43,8 +43,12 @@ namespace Segra.Backend.Core.Models
             return Shared.PathUtils.Normalize(Path.Combine(videos, "Rembobine"));
         }
 
+        // Select the first-run destination before the gallery and storage maintenance start.
+        internal void InitializeNewContentFolder() =>
+            _contentFolder = Shared.FolderNames.CreateNewContentFolder(DefaultContentFolder());
+
         private string _contentFolder = DefaultContentFolder();
-        private string _cacheFolder = Shared.PathUtils.Normalize(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra"));
+        private string _cacheFolder = Shared.FolderNames.AppDataFolder;
         private string _resolution = "1440p";
         private int _frameRate = 60;
         private bool _stretch4By3 = true;

@@ -16,7 +16,7 @@ namespace Segra.Backend.Core
 {
     internal static class SettingsService
     {
-        public static readonly string SettingsFilePath = PathUtils.Normalize(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra", "settings.json"));
+        public static readonly string SettingsFilePath = PathUtils.Combine(FolderNames.AppDataFolder, "settings.json");
         private static readonly string BackupFilePath = SettingsFilePath + ".bak";
         private static readonly object _saveLock = new();
         private static readonly SemaphoreSlim ContentLoadLock = new(1, 1);
@@ -158,32 +158,6 @@ namespace Segra.Backend.Core
             if (!root.TryGetProperty("enableAccountAndSharing", out _)) settings.EnableAccountAndSharing = enabled;
         }
 
-        private static readonly StringComparison FolderComparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-        private static string LegacyContentFolder(string currentDefault) =>
-            PathUtils.Combine(Path.GetDirectoryName(currentDefault)!, "Segra");
-
-        private static string UpgradeContentFolder(string saved)
-        {
-            string destination = Settings.DefaultContentFolder();
-            string legacy = LegacyContentFolder(destination);
-            if (!string.Equals(PathUtils.Normalize(saved).TrimEnd('/'), legacy, FolderComparison))
-                return saved;
-
-            try
-            {
-                if (Directory.Exists(legacy))
-                    Directory.Move(legacy, destination);
-                return destination;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Log.Warning(ex, "Keeping the recording folder at {Folder}", saved);
-                return saved;
-            }
-        }
-
         private static bool TryLoadSettingsFile(string path)
         {
             try
@@ -265,8 +239,6 @@ namespace Segra.Backend.Core
                                         var value = JsonSerializer.Deserialize(property.Value.GetRawText(), targetProperty.PropertyType, options);
                                         if (value != null)
                                         {
-                                            if (targetProperty.Name == nameof(Settings.ContentFolder) && value is string folder)
-                                                value = UpgradeContentFolder(folder);
                                             targetProperty.SetValue(Settings.Instance, value);
                                         }
                                     }
@@ -1228,17 +1200,6 @@ namespace Segra.Backend.Core
             var contentTypes = Enum.GetValues(typeof(Content.ContentType)).Cast<Content.ContentType>().ToArray();
             var content = new List<Content>();
             int invalidMetadataCount = 0;
-            string destination = Settings.DefaultContentFolder();
-            string legacyPrefix = LegacyContentFolder(destination) + "/";
-            bool upgradedFolder = string.Equals(Settings.Instance.ContentFolder, destination, FolderComparison)
-                && !Directory.Exists(legacyPrefix);
-
-            string? RelocatedFile(string? path)
-            {
-                if (!upgradedFolder || path?.StartsWith(legacyPrefix, FolderComparison) != true) return null;
-                string relocated = PathUtils.Combine(destination, path[legacyPrefix.Length..]);
-                return File.Exists(relocated) ? relocated : null;
-            }
 
             try
             {
@@ -1263,17 +1224,6 @@ namespace Segra.Backend.Core
                         {
                             var metadataContent = File.ReadAllText(serializedMetadataFilePath);
                             var metadata = JsonSerializer.Deserialize<Content>(metadataContent);
-
-                            if (metadata != null && (RelocatedFile(metadata.FilePath) != null ||
-                                RelocatedFile(metadata.Webcam?.FilePath) != null))
-                            {
-                                metadata = await ContentService.UpdateMetadataFile(serializedMetadataFilePath, c =>
-                                {
-                                    c.FilePath = RelocatedFile(c.FilePath) ?? c.FilePath;
-                                    if (c.Webcam != null)
-                                        c.Webcam.FilePath = RelocatedFile(c.Webcam.FilePath) ?? c.Webcam.FilePath;
-                                });
-                            }
 
                             if (metadata?.Bookmarks?.Exists(ContentService.IsDeletedMediaBookmark) == true)
                             {

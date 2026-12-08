@@ -49,8 +49,7 @@ namespace Segra.Backend.Recorder
         private static readonly object _lock = new();
         private static Task<NvencCaps?>? _capsTask;
 
-        private static string CacheFilePath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra", "nvenc_caps.json");
+        private static string CacheFilePath => Path.Combine(FolderNames.AppDataFolder, "nvenc_caps.json");
 
         private static string TestExePath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "obs-nvenc-test.exe");
 

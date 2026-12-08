@@ -1,9 +1,9 @@
 using System.IO;
 
-namespace Segra.Hotkeys
+namespace Rembobine.Hotkeys
 {
     /// <summary>
-    /// A key combination to watch. <c>Id</c> is opaque to the broker: Segra decides what each id
+    /// A key combination to watch. <c>Id</c> is opaque to the broker: Rembobine decides what each id
     /// means (its own <c>HotkeyAction</c> value), so the broker has no idea what a "bookmark" is.
     /// </summary>
     public readonly record struct KeyBinding(int Id, int[] Keys);
@@ -25,21 +25,21 @@ namespace Segra.Hotkeys
     }
 
     /// <summary>
-    /// The wire contract shared by Segra and the uiAccess broker. This file is compiled into both
-    /// (the broker includes it; Segra links it) so the framing cannot drift. Kept to plain
+    /// The wire contract shared by Rembobine and the uiAccess broker. This file is compiled into both
+    /// (the broker includes it; Rembobine links it) so the framing cannot drift. Kept to plain
     /// <see cref="BinaryReader"/>/<see cref="BinaryWriter"/> calls with no action semantics.
     /// </summary>
     public static class HotkeyProtocol
     {
         public const byte Version = 2;
 
-        public const string BrokerExeName = "Segra.Hotkeys.exe";
+        public const string BrokerExeName = "Rembobine.Hotkeys.exe";
 
         /// <summary>Upper bound on bindings per message so a bad client cannot force a huge allocation.</summary>
         public const int MaxBindings = 64;
 
         /// <summary>Per-session pipe so each signed-in user talks to their own broker.</summary>
-        public static string PipeNameForSession(int sessionId) => $"Segra_Hotkeys_{sessionId}";
+        public static string PipeNameForSession(int sessionId) => $"Rembobine_Hotkeys_{sessionId}";
 
         public static void WriteBindings(BinaryWriter writer, IReadOnlyList<KeyBinding> bindings)
         {

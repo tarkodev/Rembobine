@@ -11,7 +11,7 @@ namespace Segra.Backend.Games.Dota2
     internal class Dota2Integration : Integration, IDisposable
     {
         private readonly HttpListener _listener = new();
-        private const string Prefix = "http://127.0.0.1:1341/";
+        private const string Prefix = "http://127.0.0.1:14341/";
         private int _lastValidKills = 0;
         private int _lastValidDeaths = 0;
         private int _lastValidAssists = 0;
@@ -437,7 +437,7 @@ namespace Segra.Backend.Games.Dota2
                     return;
                 }
 
-                string cfgPath = Path.Combine(cfgDir, "gamestate_integration_segra.cfg");
+                string cfgPath = Path.Combine(cfgDir, "gamestate_integration_rembobine.cfg");
                 string expectedContent = GenerateCfg();
 
                 if (File.Exists(cfgPath))
@@ -476,9 +476,9 @@ namespace Segra.Backend.Games.Dota2
 
         private static string GenerateCfg()
         {
-            return "\"Segra\"\n" +
+            return "\"Rembobine\"\n" +
                 "{\n" +
-                "    \"uri\"           \"http://localhost:1341/\"\n" +
+                "    \"uri\"           \"http://localhost:14341/\"\n" +
                 "    \"timeout\"       \"5.0\"\n" +
                 "    \"buffer\"        \"0.1\"\n" +
                 "    \"throttle\"      \"0.1\"\n" +

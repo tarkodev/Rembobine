@@ -101,14 +101,17 @@ jobs:
         run: dotnet publish HotkeyBroker/Segra.Hotkeys/Segra.Hotkeys.csproj -c Release -f net10.0-windows10.0.19041.0 -r win-x64 -o publish --no-restore
         shell: pwsh
 
-      - name: UI smoke test
+      - name: Test first launch alongside Segra and smoke-test the UI
         shell: pwsh
         timeout-minutes: 5
+        env:
+          REMBOBINE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          node ./.github/scripts/smoke-test-ui.mjs ./publish/Rembobine.exe ./smoke-test.png
-          $code = $LASTEXITCODE
-          Copy-Item "$env:APPDATA/Segra/logs.log" ./segra.log -ErrorAction SilentlyContinue
-          exit $code
+          try {
+            ./.github/scripts/test-first-launch-coexistence.ps1 -SourceLayout Standard
+          } finally {
+            Copy-Item "$env:APPDATA/Rembobine/logs.log" ./rembobine.log -ErrorAction SilentlyContinue
+          }
 
       - name: Upload UI smoke test results
         if: failure()
@@ -117,19 +120,19 @@ jobs:
           name: ui-smoke-test
           path: |
             ./smoke-test.png
-            ./segra.log
+            ./rembobine.log
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Upload Segra binaries for signing (Pass 1)
+      - name: Upload Rembobine binaries for signing (Pass 1)
         id: upload_unsigned_exe
         uses: actions/upload-artifact@v7
         with:
-          name: Segra-exe-unsigned
+          name: Rembobine-exe-unsigned
           path: |
             ./publish/Rembobine.exe
             ./publish/Rembobine.dll
-            ./publish/Segra.Hotkeys.exe
+            ./publish/Rembobine.Hotkeys.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -143,7 +146,7 @@ jobs:
               -Body @{
                 token   = '${{ secrets.PUSHOVER_TOKEN }}'
                 user    = '${{ secrets.PUSHOVER_USER }}'
-                title   = 'Segra prerelease'
+                title   = 'Rembobine prerelease'
                 message = 'Packaging v${{ env.new_version }}'
               } | Out-Null
             Write-Host "Pushover notification sent"
@@ -157,7 +160,7 @@ jobs:
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: Segra
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'Rembobine' }}
           signing-policy-slug: release-signing
           artifact-configuration-slug: publish
           github-artifact-id: ${{ steps.upload_unsigned_exe.outputs.artifact-id }}
@@ -170,14 +173,14 @@ jobs:
         run: ./.github/scripts/wait-signpath.ps1 -SignedArtifactUrl '${{ steps.sign_pass1.outputs.signed-artifact-download-url }}' -OutputDirectory ./publish
 
       - name: Package with vpk
-        run: vpk pack -u Segra -v ${{ env.new_version }} -p ./publish -e Rembobine.exe -o ./output --packTitle "Rembobine" --aumid tarkodev.Rembobine --noPortable -i ./Resources/icon.ico -s ./Resources/splash.png --splashProgressColor "#fecb00" --framework webview2,vcredist143-x64
+        run: vpk pack -u Rembobine -v ${{ env.new_version }} -p ./publish -e Rembobine.exe -o ./output --packTitle "Rembobine" --aumid tarkodev.Rembobine --noPortable -i ./Resources/icon.ico -s ./Resources/splash.png --splashProgressColor "#fecb00" --framework webview2,vcredist143-x64
         shell: pwsh
 
       - name: Upload Velopack output for signing (Pass 2)
         id: upload_unsigned_output
         uses: actions/upload-artifact@v7
         with:
-          name: Segra-output-unsigned
+          name: Rembobine-output-unsigned
           path: ./output
           if-no-files-found: error
           retention-days: 1
@@ -192,7 +195,7 @@ jobs:
               -Body @{
                 token   = '${{ secrets.PUSHOVER_TOKEN }}'
                 user    = '${{ secrets.PUSHOVER_USER }}'
-                title   = 'Segra prerelease'
+                title   = 'Rembobine prerelease'
                 message = 'Finalizing v${{ env.new_version }} installer'
               } | Out-Null
             Write-Host "Pushover notification sent"
@@ -206,7 +209,7 @@ jobs:
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: Segra
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'Rembobine' }}
           signing-policy-slug: release-signing
           artifact-configuration-slug: output
           github-artifact-id: ${{ steps.upload_unsigned_output.outputs.artifact-id }}
@@ -221,7 +224,7 @@ jobs:
       - name: Regenerate Velopack manifests
         shell: pwsh
         run: |
-          $nupkg = Get-ChildItem ./output/Segra-*-full.nupkg | Select-Object -First 1
+          $nupkg = Get-ChildItem ./output/Rembobine-*-full.nupkg | Select-Object -First 1
           if (-not $nupkg) { throw "No nupkg found in ./output" }
           $size = $nupkg.Length
           $sha1 = (Get-FileHash $nupkg.FullName -Algorithm SHA1).Hash.ToUpperInvariant()
@@ -255,14 +258,10 @@ jobs:
           git push origin v${{ env.new_version }}
         shell: pwsh
 
-      - name: Name the signed installer for distribution
-        shell: pwsh
-        run: Rename-Item ./output/Segra-win-Setup.exe Rembobine-win-Setup.exe
-
       - name: Upload Release Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Segra
+          name: Rembobine
           path: ./output
           compression-level: 0
           retention-days: 1
@@ -279,13 +278,13 @@ jobs:
       - name: Download Build Artifact (Windows)
         uses: actions/download-artifact@v8
         with:
-          name: Segra
+          name: Rembobine
 
       - name: Download Linux Build Artifact
         uses: actions/download-artifact@v8
         continue-on-error: true
         with:
-          name: Segra-Linux
+          name: Rembobine-Linux
           path: linux
 
       - name: Create GitHub Release (Pre-Release)
@@ -300,7 +299,7 @@ jobs:
             ./RELEASES
             ./releases.win.json
             ./assets.win.json
-            ./Segra-${{ needs.build.outputs.new_version }}-full.nupkg
+            ./Rembobine-${{ needs.build.outputs.new_version }}-full.nupkg
             ./linux/Rembobine.flatpak
 
   # Linux Flatpak, built in parallel with Windows; continue-on-error so it never blocks that build.
@@ -350,7 +349,7 @@ jobs:
       - name: Upload Linux build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Segra-Linux
+          name: Rembobine-Linux
           path: ./output/Rembobine.flatpak
           compression-level: 0
           if-no-files-found: error
@@ -365,7 +364,7 @@ jobs:
       - name: Download Build Artifact
         uses: actions/download-artifact@v8
         with:
-          name: Segra
+          name: Rembobine
 
       - name: Upload installer and binaries to VirusTotal
         shell: bash
@@ -379,8 +378,8 @@ jobs:
           fi
           # The broker and app code are scanned on their own since VirusTotal may not unpack the Velopack installer.
           mkdir -p vt
-          unzip -j -o Segra-*-full.nupkg lib/app/Segra.Hotkeys.exe lib/app/Rembobine.dll -d vt
-          for FILE in ./Rembobine-win-Setup.exe ./vt/Segra.Hotkeys.exe ./vt/Rembobine.dll; do
+          unzip -j -o Rembobine-*-full.nupkg lib/app/Rembobine.Hotkeys.exe lib/app/Rembobine.dll -d vt
+          for FILE in ./Rembobine-win-Setup.exe ./vt/Rembobine.Hotkeys.exe ./vt/Rembobine.dll; do
             if [ ! -f "$FILE" ]; then
               echo "::warning::$FILE not found; skipping"
               continue

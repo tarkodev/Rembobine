@@ -45,7 +45,9 @@ export default function AdvancedSection({
         {!canSelfUpdate && (
           <p className="text-sm opacity-70 mb-4">
             Rembobine updates automatically through Flatpak. To update now, run{' '}
-            <code className="px-1 py-0.5 rounded bg-base-200">flatpak update tv.segra.Segra</code>{' '}
+            <code className="px-1 py-0.5 rounded bg-base-200">
+              flatpak update io.github.tarkodev.Rembobine
+            </code>{' '}
             or use your software center.
           </p>
         )}

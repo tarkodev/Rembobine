@@ -96,11 +96,11 @@ else
 
     # Emit the Linux launcher. It resolves the OBS runtime (a bundled ./lib copy if present,
     # otherwise a system obs-studio install), curates plugins for headless use, and exports the
-    # loader path + OBS paths before starting the app. Named run.sh (not "segra") so it never
-    # collides with the "Segra" binary on a case-insensitive host when cross-publishing from Windows.
+    # loader path + OBS paths before starting the app. Named run.sh (not "rembobine") so it never
+    # collides with the "Rembobine" binary on a case-insensitive host when cross-publishing from Windows.
     cat > publish/run.sh <<'LAUNCHER'
 #!/bin/sh
-# Segra Linux launcher.
+# Rembobine Linux launcher.
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 find_syslib() {
@@ -127,7 +127,7 @@ else
     SYSLIB="$(find_syslib)"
     OBSDATA="$(find_obsdata)"
     if [ -n "$SYSLIB" ] && [ -n "$OBSDATA" ]; then
-        RT="${XDG_CONFIG_HOME:-$HOME/.config}/Segra/obs-runtime"
+        RT="${XDG_CONFIG_HOME:-$HOME/.config}/Rembobine/obs-runtime"
         rm -rf "$RT"; mkdir -p "$RT/lib" "$RT/obs-plugins"
         # libobs core libraries, plus unversioned aliases the loader and OBS graphics module need.
         for so in "$SYSLIB"/libobs*.so*; do
@@ -160,7 +160,7 @@ LAUNCHER
     chmod +x publish/Rembobine 2>/dev/null || true
 
     # OBS resolves its subprocess helpers next to the running executable (readlink /proc/self/exe ->
-    # dirname), NOT in the downloaded OBS bundle. Ship them beside Segra so NVENC probing
+    # dirname), NOT in the downloaded OBS bundle. Ship them beside Rembobine so NVENC probing
     # (obs-nvenc-test) and recording/replay muxing (obs-ffmpeg-mux) work. Built by Obs/build-linux-bundle.sh.
     if [ -d packaging/linux/obs-helpers ]; then
         cp -a packaging/linux/obs-helpers/. publish/

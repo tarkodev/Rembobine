@@ -283,7 +283,7 @@ namespace Segra.Backend.Platform.Linux
                 : Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
         private static string DesktopFilePath =>
-            Path.Combine(ConfigDir, "autostart", "segra.desktop");
+            Path.Combine(ConfigDir, "autostart", "io.github.tarkodev.Rembobine.desktop");
 
         public void SetStartupStatus(bool enable)
         {
@@ -305,12 +305,12 @@ namespace Segra.Backend.Platform.Linux
                         "X-GNOME-Autostart-enabled=true\n" +
                         "Terminal=false\n";
                     File.WriteAllText(path, contents);
-                    Log.Information("Added Segra to autostart (.desktop)");
+                    Log.Information("Added Rembobine to autostart (.desktop)");
                 }
                 else if (File.Exists(path))
                 {
                     File.Delete(path);
-                    Log.Information("Removed Segra from autostart");
+                    Log.Information("Removed Rembobine from autostart");
                 }
             }
             catch (Exception ex)
@@ -333,7 +333,7 @@ namespace Segra.Backend.Platform.Linux
         {
             try
             {
-                string tempPath = Path.Combine(Path.GetTempPath(), $"segra_sfx_{Guid.NewGuid():N}.wav");
+                string tempPath = Path.Combine(Path.GetTempPath(), $"rembobine_sfx_{Guid.NewGuid():N}.wav");
                 File.WriteAllBytes(tempPath, wavData);
 
                 var psi = new ProcessStartInfo("paplay", $"--volume={(int)(Math.Clamp(volume, 0f, 1f) * 65536)} \"{tempPath}\"")

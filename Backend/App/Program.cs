@@ -60,9 +60,9 @@ namespace Segra.Backend.App
         public static PhotinoWindow? Window { get; private set; }
         private static PhotinoApplication? App;
         private static readonly string LogFilePath =
-          Segra.Backend.Shared.PathUtils.Normalize(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra", "logs.log"));
-        private const string PipeName = "Segra_SingleInstance";
-        private const string InstanceMutexName = "SegraApplicationMutex";
+          PathUtils.Combine(FolderNames.AppDataFolder, "logs.log");
+        private const string PipeName = "Rembobine_SingleInstance";
+        private const string InstanceMutexName = "RembobineApplicationMutex";
         private static Mutex? singleInstanceMutex;
         private static Thread? pipeServerThread;
         private static string? appUrl;
@@ -179,11 +179,11 @@ namespace Segra.Backend.App
                         return;
                     }
                     Log.Information($"Updating from version {currentVersion} to {v}");
-                    File.WriteAllText(Path.Combine(Path.GetTempPath(), "segra.tmp"), currentVersion.ToString());
+                    File.WriteAllText(Path.Combine(Path.GetTempPath(), "rembobine.tmp"), currentVersion.ToString());
                 })
                 .OnAfterUpdateFastCallback((v) =>
                 {
-                    string previousVersionPath = Path.Combine(Path.GetTempPath(), "segra.tmp");
+                    string previousVersionPath = Path.Combine(Path.GetTempPath(), "rembobine.tmp");
                     if (File.Exists(previousVersionPath))
                     {
                         string previousVersion = File.ReadAllText(previousVersionPath);
@@ -260,6 +260,8 @@ namespace Segra.Backend.App
                 ContentServer.StartServer();
 
                 IsFirstRun = !SettingsService.LoadSettings();
+                if (IsFirstRun)
+                    Settings.Instance.InitializeNewContentFolder();
                 hasLoadedInitialSettings = true;
 
                 // Runs alongside the window and webview startup instead of delaying them
@@ -300,8 +302,7 @@ namespace Segra.Backend.App
                         // fall back to the default so the app can still start.
                         Log.Error(ex, $"Content folder '{Settings.Instance.ContentFolder}' is not accessible, falling back to default");
                         var unreachableFolder = Settings.Instance.ContentFolder;
-                        Settings.Instance.ContentFolder = Settings.DefaultContentFolder();
-                        Directory.CreateDirectory(Settings.Instance.ContentFolder);
+                        Settings.Instance.ContentFolder = FolderNames.CreateNewContentFolder(Settings.DefaultContentFolder());
                         SettingsService.SaveSettings();
                         _ = Task.Run(() => MessageService.ShowModal(
                             "Recording folder unavailable",
@@ -320,7 +321,7 @@ namespace Segra.Backend.App
                     {
                         Log.Error(ex, $"Cache folder '{Settings.Instance.CacheFolder}' is not accessible, falling back to default");
                         var unreachableCacheFolder = Settings.Instance.CacheFolder;
-                        Settings.Instance.CacheFolder = Shared.PathUtils.Normalize(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra"));
+                        Settings.Instance.CacheFolder = FolderNames.AppDataFolder;
                         Directory.CreateDirectory(Settings.Instance.CacheFolder);
                         SettingsService.SaveSettings();
                         _ = Task.Run(() => MessageService.ShowModal(
@@ -604,7 +605,7 @@ namespace Segra.Backend.App
             }
             catch (Exception ex)
             {
-                Log.Error(ex, "Failed to launch the new Segra instance; staying up");
+                Log.Error(ex, "Failed to launch the new Rembobine instance; staying up");
                 return false;
             }
         }
@@ -711,7 +712,7 @@ namespace Segra.Backend.App
         {
             try
             {
-                var logDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra");
+                var logDirectory = FolderNames.AppDataFolder;
 
                 if (!Directory.Exists(logDirectory))
                     return;
@@ -865,10 +866,8 @@ namespace Segra.Backend.App
             }
             windowBuilder = windowBuilder.SetBrowserControlInitParameters(browserArgs);
 
-            // PhotinoX defaults the WebView2 profile to %LOCALAPPDATA%\PhotinoX; keep using the
-            // Photino.NET path so existing logins and localStorage survive the upgrade.
             windowBuilder = windowBuilder.SetUserDataFolder(
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Photino"));
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "tarkodev", "Rembobine", "WebView2"));
 
             windowBuilder = windowBuilder
                 .SetBrowserAcceleratorKeysEnabled(Settings.Instance.EnableFrontendDebugShortcuts)

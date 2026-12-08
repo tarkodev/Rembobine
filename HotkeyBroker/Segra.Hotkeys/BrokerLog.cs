@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Segra.Hotkeys;
+namespace Rembobine.Hotkeys;
 
 /// <summary>
 /// Minimal append-only log so UIAccess/launch problems on end-user machines are diagnosable even
@@ -11,7 +11,7 @@ internal static class BrokerLog
     private static readonly object Sync = new();
     private static readonly string LogPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Segra",
+        "Rembobine",
         "hotkey-broker.log");
 
     public static void Info(string message) => Write("INF", message);

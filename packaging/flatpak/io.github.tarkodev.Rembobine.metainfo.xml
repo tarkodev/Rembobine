@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>tv.segra.Segra</id>
+  <id>io.github.tarkodev.Rembobine</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-2.0-only</project_license>
 
@@ -15,7 +15,7 @@
     </p>
   </description>
 
-  <launchable type="desktop-id">tv.segra.Segra.desktop</launchable>
+  <launchable type="desktop-id">io.github.tarkodev.Rembobine.desktop</launchable>
 
   <categories>
     <category>AudioVideo</category>
@@ -33,8 +33,8 @@
   <url type="homepage">https://github.com/tarkodev/Rembobine</url>
   <url type="bugtracker">https://github.com/tarkodev/Rembobine/issues</url>
 
-  <developer id="tv.segra">
-    <name>Segergren</name>
+  <developer id="io.github.tarkodev">
+    <name>tarkodev</name>
   </developer>
 
   <content_rating type="oars-1.1"/>

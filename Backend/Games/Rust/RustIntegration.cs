@@ -112,11 +112,11 @@ namespace Segra.Backend.Games.Rust
                     return;
                 }
 
-                string backupPath = keysPath + ".segra-backup";
+                string backupPath = keysPath + ".rembobine-backup";
                 if (!File.Exists(backupPath))
                     File.Copy(keysPath, backupPath);
 
-                string tempPath = keysPath + ".segra-tmp";
+                string tempPath = keysPath + ".rembobine-tmp";
                 File.WriteAllText(tempPath, string.Join(newline, lines));
                 File.Move(tempPath, keysPath, overwrite: true);
                 Log.Information($"[Rust] Added {CombatLogCommand} to binds: {string.Join(", ", changedKeys)}");

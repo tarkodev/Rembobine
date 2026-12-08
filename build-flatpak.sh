@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the Segra Flatpak, one artifact for every distro.
+# Builds the Rembobine Flatpak, one artifact for every distro.
 #
 #   SEGRA_VERSION=1.7.0 OBS_VERSION=32.2.2 ./build-flatpak.sh
 #
@@ -14,7 +14,7 @@ VERSION="${SEGRA_VERSION:-1.0.0}"
 OBS_VERSION="${OBS_VERSION:-32.2.2}"
 # Exported so csproj's BuildFrontendAssets target stamps the frontend build with the same version.
 export SEGRA_VERSION="$VERSION"
-APP_ID="tv.segra.Segra"
+APP_ID="io.github.tarkodev.Rembobine"
 MANIFEST="packaging/flatpak/${APP_ID}.yml"
 STAGING="flatpak-staging"
 
@@ -49,15 +49,15 @@ cat "$RUNTIME_LOG"; rm -f "$RUNTIME_LOG"
 echo "=== 3/4 Stage payload -> $STAGING ==="
 rm -rf "$STAGING"
 mkdir -p "$STAGING/payload"
-# App (Segra binary + .NET runtime + wwwroot)
+# App (Rembobine binary + .NET runtime + wwwroot)
 cp -a publish/. "$STAGING/payload/"
-# OBS runtime (lib/ + obs-plugins/ + data/) unpacked NEXT TO the Segra binary so LinuxObsRuntime's
+# OBS runtime (lib/ + obs-plugins/ + data/) unpacked NEXT TO the Rembobine binary so LinuxObsRuntime's
 # self-contained-bundle path (appDir/lib/libobs.so.0) resolves it with no download.
 tar xzf "$OBS_TARBALL" -C "$STAGING/payload"
-# The two subprocess helpers, beside the Segra binary (libobs finds them via /proc/self/exe).
+# The two subprocess helpers, beside the Rembobine binary (libobs finds them via /proc/self/exe).
 cp -a packaging/linux/obs-helpers/obs-nvenc-test packaging/linux/obs-helpers/obs-ffmpeg-mux "$STAGING/payload/"
 # The ffmpeg CLI (clips/thumbnails/waveforms): neither the GNOME runtime nor the ffmpeg-full
-# extension ships the binary, so bundle the host's, beside Segra where FFmpegService looks first.
+# extension ships the binary, so bundle the host's, beside Rembobine where FFmpegService looks first.
 cp -L "$(command -v ffmpeg)" "$STAGING/payload/ffmpeg"
 chmod +x "$STAGING/payload/Rembobine" "$STAGING/payload/obs-nvenc-test" "$STAGING/payload/obs-ffmpeg-mux" "$STAGING/payload/ffmpeg"
 
@@ -105,7 +105,7 @@ done < <(awk '$2 == "=>" && $3 == "not" && $4 == "found" {print $1}' <<<"$LDD_OU
 [ -z "$MISSING" ] || { echo "error: unresolved plugin deps not bundled:$MISSING (install them on the build host and rebuild)"; exit 1; }
 echo "bundled $(ls "$LIBDST" | grep -cvE '^libobs') media libs into payload/lib"
 # Flatpak metadata + launcher + icon the manifest installs
-cp packaging/flatpak/segra.sh "$STAGING/"
+cp packaging/flatpak/rembobine.sh "$STAGING/"
 cp "packaging/flatpak/${APP_ID}.desktop" "$STAGING/"
 sed -e "s/@VERSION@/$VERSION/" -e "s/@DATE@/$(date -u +%Y-%m-%d)/" \
     "packaging/flatpak/${APP_ID}.metainfo.xml" > "$STAGING/${APP_ID}.metainfo.xml"
