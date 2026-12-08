@@ -138,11 +138,11 @@ namespace Segra.Backend.Core.Models
         {
             return new List<Hotkey>
             {
-                new Hotkey(new List<int> { 119 }, HotkeyAction.CreateBookmark, true), // 119 is F8
+                new Hotkey(new List<int> { 121 }, HotkeyAction.CreateBookmark, true), // F10
                 new Hotkey(new List<int> { 120 }, HotkeyAction.ToggleRecording, true), // 120 is F9
-                new Hotkey(new List<int> { 121 }, HotkeyAction.SaveReplayBuffer, true), // 121 is F10
+                new Hotkey(new List<int> { 119 }, HotkeyAction.SaveReplayBuffer, true), // F8
                 new Hotkey(new List<int> { 122 }, HotkeyAction.TogglePreview, true), // 122 is F11
-                new Hotkey([], HotkeyAction.TakeScreenshot)
+                new Hotkey(new List<int> { 118 }, HotkeyAction.TakeScreenshot), // F7
             };
         }
 
@@ -1183,12 +1183,12 @@ namespace Segra.Backend.Core.Models
             {
                 _hotkeys = value ?? GetDefaultHotkeys();
 
-                // Ensure all default actions exist
+                // Expose actions missing from older profiles without binding a key the user may already use.
                 foreach (var defaultHotkey in GetDefaultHotkeys())
                 {
                     if (!_hotkeys.Any(k => k.Action == defaultHotkey.Action))
                     {
-                        _hotkeys.Add(defaultHotkey);
+                        _hotkeys.Add(new Hotkey([], defaultHotkey.Action));
                     }
                 }
             }

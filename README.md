@@ -35,7 +35,7 @@ focused on gameplay screenshots and more control over recording and playback.
 - [x] Add `Rembobine.exe --quit` on Windows for local updates. It requests the same shutdown as **Quit Rembobine**
   in the system tray and waits for the app to exit. It also succeeds if Rembobine is already closed.
 - [x] Add **📷 Screenshots** below **Highlights** and a configurable **Take Screenshot** hotkey. It saves a PNG
-  from the active game recording or replay buffer. Assign a key under **Settings → Hotkeys**.
+  from the active game recording or replay buffer.
 - [x] Add **Save Frame as Screenshot** to the paused video player. Both capture methods save to the same gallery
   and play a shutter sound at the configured **Sound Effects Volume**.
 - [x] Add image import, game filters, sorting, and a dedicated screenshot viewer with navigation, zoom, and fullscreen.
@@ -109,6 +109,9 @@ focused on gameplay screenshots and more control over recording and playback.
   > Replay Buffers are kept when freeing up space. When on, their size is excluded from the limit.
 
 ## Installing Rembobine
+
+On a new profile, press **F7** to take a screenshot, **F8** to save a replay, or **F10** to add a bookmark.
+You can change these under **Settings → Hotkeys**. Existing profiles keep their saved hotkeys.
 
 Build Rembobine from source using the [setup instructions](CONTRIBUTING.md). Packaged releases use
 `Rembobine-win-Setup.exe` on Windows and `Rembobine.flatpak` on Linux. On Windows, select

@@ -617,11 +617,11 @@ export const initialSettings: Settings = {
   menuItems: DEFAULT_MENU_ITEMS,
   defaultMenuItem: 'Full Sessions',
   keybindings: [
-    { keys: [119], action: HotkeyAction.CreateBookmark, enabled: true }, // 119 is F8
+    { keys: [121], action: HotkeyAction.CreateBookmark, enabled: true }, // F10
     { keys: [120], action: HotkeyAction.ToggleRecording, enabled: true }, // 120 is F9
-    { keys: [121], action: HotkeyAction.SaveReplayBuffer, enabled: true }, // 121 is F10
+    { keys: [119], action: HotkeyAction.SaveReplayBuffer, enabled: true }, // F8
     { keys: [122], action: HotkeyAction.TogglePreview, enabled: true }, // 122 is F11
-    { keys: [], action: HotkeyAction.TakeScreenshot, enabled: true },
+    { keys: [118], action: HotkeyAction.TakeScreenshot, enabled: true }, // F7
   ],
   games: [],
   autoRecordGames: true,
