@@ -40,7 +40,7 @@ namespace Segra.Backend.Core.Models
             }
             if (string.IsNullOrEmpty(videos))
                 videos = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            return Shared.PathUtils.Normalize(Path.Combine(videos, "Segra"));
+            return Shared.PathUtils.Normalize(Path.Combine(videos, "Rembobine"));
         }
 
         private string _contentFolder = DefaultContentFolder();
