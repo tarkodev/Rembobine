@@ -49,6 +49,10 @@ focused on gameplay screenshots and more control over recording and playback.
 - [x] Add **Show Import in Clips and Highlights** under **Settings → Preferences → Interface**. It is off by default.
   When enabled, the **Import** button on each page adds MP4 files to that library.
 - [x] Rename the replay library to **Replay Buffers** in the sidebar, page heading, and menu customization.
+- [x] Copy screenshots on Windows as both an image and a file. New captures are copied by default.
+  Press Ctrl+C to copy a saved screenshot from its viewer or the gallery.
+- [x] Link frames saved from the player to screenshot bookmarks on the source timeline.
+  Hover over a screenshot to see its source video filename.
 
 ### Playback, bookmarks, and clips
 
@@ -58,10 +62,16 @@ focused on gameplay screenshots and more control over recording and playback.
 - [x] Show overlapping bookmarks individually. Hover to preview the saved replay, clip, or kill/goal highlight range.
   Click to select a range and jump to its start. Seeking keeps it selected, and hovering another range previews it temporarily.
 - [x] Jump to the exact timestamp of a manual or screenshot bookmark. Preserve playback or pause when seeking
-  or navigating between media. Click the video or press Space to resume.
+  or navigating between media. Click the video or press Space or K to toggle playback. Hold Space for 2× playback.
+- [x] Click a segment boundary or bookmark triangle on the timeline ruler to seek to its exact position.
+  New segments are sized to the visible timeline. Playback can pause on the last frame of a segment.
+- [x] Include the displayed start and end frames in clip exports. Edit the clip card or cancel the export
+  from the library while it runs.
+- [x] Use **Lossless Cut** to export selected segments as new Full Sessions and keep the original recording.
+  Follow progress in the library. **Cut & Delete** requires a separate confirmation to delete the original.
 - [x] Carry gameplay bookmarks into exported clips and highlights at their positions in the finished video.
-- [x] Add **Date Clips by the End of the Selected Footage** (off by default). Use the recorded end time for
-  clip sorting, automatic filenames, and Windows file dates when the source time is available.
+- [x] Add **Use Recording Time for Clips and Screenshots** (off by default). When the recording time is known,
+  use the end of the clip selection or the selected screenshot frame for library dates, filenames, and file dates.
 - [x] Add **Replay Saved** and **Screenshot Saved** bookmarks to the current **Full Session** after each successful
   save. The bookmark menu opens the media, and **Back** returns to the same playback position in the session.
 - [x] Add **Tools** to the right of **Delete** in the video player to compress a clip or highlight,
