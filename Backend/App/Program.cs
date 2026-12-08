@@ -261,7 +261,7 @@ namespace Segra.Backend.App
 
                 IsFirstRun = !SettingsService.LoadSettings();
                 if (IsFirstRun)
-                    Settings.Instance.InitializeNewContentFolder();
+                    Settings.Instance.UseDefaultContentFolder();
                 hasLoadedInitialSettings = true;
 
                 // Runs alongside the window and webview startup instead of delaying them
@@ -302,7 +302,7 @@ namespace Segra.Backend.App
                         // fall back to the default so the app can still start.
                         Log.Error(ex, $"Content folder '{Settings.Instance.ContentFolder}' is not accessible, falling back to default");
                         var unreachableFolder = Settings.Instance.ContentFolder;
-                        Settings.Instance.ContentFolder = FolderNames.CreateNewContentFolder(Settings.DefaultContentFolder());
+                        Settings.Instance.UseDefaultContentFolder();
                         SettingsService.SaveSettings();
                         _ = Task.Run(() => MessageService.ShowModal(
                             "Recording folder unavailable",

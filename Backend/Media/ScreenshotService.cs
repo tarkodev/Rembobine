@@ -957,13 +957,13 @@ namespace Segra.Backend.Media
             return result;
         }
 
-        private static string MetadataDirectory(string root)
+        internal static string MetadataDirectory(string root, string? cache = null)
         {
             // Maps contain relative image paths. Keep separate libraries independent when switching content folders.
             string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
             if (OperatingSystem.IsWindows()) path = path.ToUpperInvariant();
             string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path)));
-            return Path.Combine(FolderNames.CacheFolder, FolderNames.Metadata, FolderNames.Screenshots, key);
+            return Path.Combine(cache ?? FolderNames.CacheFolder, FolderNames.Metadata, FolderNames.Screenshots, key);
         }
 
         private static void WriteMap<T>(string directory, string fileName, Dictionary<string, T> values)

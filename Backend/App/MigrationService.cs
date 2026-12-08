@@ -14,7 +14,7 @@ internal static class MigrationService
     private record Migration(string Id, Action Apply);
 
     private static string appDataDir = FolderNames.AppDataFolder;
-    private static string MigrationsFolder = Path.Combine(appDataDir, ".migrations");
+    internal static readonly string MigrationsFolder = Path.Combine(appDataDir, ".migrations");
     private static string AppliedPath => Path.Combine(MigrationsFolder, "applied.json");
 
     private static readonly TaskCompletionSource<bool> _migrationsComplete = new();
@@ -180,17 +180,27 @@ internal static class MigrationService
         }
     }
 
+    // The existing library is indexed in place. Historical upgrades renamed source files,
+    // moved old assets, and rewrote MP4 metadata. Only future upgrades apply to this profile.
+    public static void InitializeForExistingLibrary(string contentFolder)
+    {
+        Directory.CreateDirectory(MigrationsFolder);
+        ContentMigrationService.PreserveExistingCleanupFiles(contentFolder);
+
+        var applied = LoadApplied();
+        foreach (var migration in GetMigrations())
+        {
+            applied.Add(migration.Id);
+            if (migration.Id == "0025_restore_clip_events") break;
+        }
+        SaveApplied(applied);
+    }
+
     private static void SaveApplied(HashSet<string> applied)
     {
-        try
-        {
-            var json = System.Text.Json.JsonSerializer.Serialize(new { applied = applied.ToArray() });
-            File.WriteAllText(AppliedPath, json);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Failed saving applied migrations state");
-        }
+        var json = JsonSerializer.Serialize(new { applied = applied.ToArray() });
+        File.WriteAllText(AppliedPath + ".tmp", json);
+        File.Move(AppliedPath + ".tmp", AppliedPath, true);
     }
 
     private static void EnsureStateStorage()

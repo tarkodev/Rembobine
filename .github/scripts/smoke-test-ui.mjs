@@ -1,12 +1,13 @@
 // Launches the published Rembobine.exe, attaches to its WebView2 over CDP and fails unless the
 // main menu renders, the backend answers over its websocket, and no frontend asset or script fails.
-// Usage: node smoke-test-ui.mjs <path to Rembobine.exe> [screenshot.png]
+// Usage: node smoke-test-ui.mjs <path to Rembobine.exe> [screenshot.png] [expected clip title]
 import { spawn, execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const exe = resolve(process.argv[2]);
 const screenshotPath = process.argv[3] ?? 'smoke-test.png';
+const expectedClipTitle = process.argv[4];
 const port = 9222;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -175,6 +176,15 @@ try {
     }, 10_000);
     if (shown === true) console.log(`Page ok: ${label}`);
     else if (shown !== 'problems') fail(`Page "${label}" never showed its "${heading}" heading`);
+    if (expectedClipTitle && label === 'Clips' && shown === true) {
+      const hasClip = `[...document.querySelectorAll('[data-content-id]')].some(card => card.textContent.includes(${JSON.stringify(expectedClipTitle)}))`;
+      const indexed = await waitFor(async () => {
+        if (problems.length > 0) return 'problems';
+        const res = await cdp.send('Runtime.evaluate', { expression: hasClip, returnByValue: true });
+        return res.result?.result?.value === true;
+      }, 45_000);
+      if (indexed !== true) fail(`Existing recording "${expectedClipTitle}" never appeared in Clips`);
+    }
     if (problems.length > 0) break;
   }
 

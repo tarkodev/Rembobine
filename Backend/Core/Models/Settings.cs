@@ -43,9 +43,18 @@ namespace Segra.Backend.Core.Models
             return Shared.PathUtils.Normalize(Path.Combine(videos, "Rembobine"));
         }
 
-        // Select the first-run destination before the gallery and storage maintenance start.
-        internal void InitializeNewContentFolder() =>
-            _contentFolder = Shared.FolderNames.CreateNewContentFolder(DefaultContentFolder());
+        internal void UseDefaultContentFolder()
+        {
+            string folder = Shared.FolderNames.OpenDefaultContentFolder(DefaultContentFolder());
+            if (Directory.EnumerateFileSystemEntries(folder).Any())
+            {
+                // A missing profile must not apply fresh retention limits to existing recordings.
+                MigrationService.InitializeForExistingLibrary(folder);
+                UnlimitedStorage = true;
+                AutoDeleteOldContent = false;
+            }
+            _contentFolder = folder;
+        }
 
         private string _contentFolder = DefaultContentFolder();
         private string _cacheFolder = Shared.FolderNames.AppDataFolder;

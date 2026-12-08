@@ -102,6 +102,21 @@ namespace Segra.Backend.Core
 
         public static bool LoadSettings()
         {
+            if (OperatingSystem.IsWindows() && !File.Exists(SettingsFilePath) && !File.Exists(BackupFilePath))
+            {
+                string library = Settings.DefaultContentFolder();
+                string manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Segra", "current", "sq.version");
+                string oldProfile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Segra");
+                var recovered = LegacyRembobineProfile.Recover(manifest, oldProfile, FolderNames.AppDataFolder, library);
+                if (recovered != null)
+                {
+                    MigrationService.InitializeForExistingLibrary(library);
+                    LegacyRembobineProfile.WriteOnce(SettingsFilePath, recovered.ToJsonString());
+                    Log.Information("Recovered the legacy Rembobine profile for {Library}", library);
+                }
+            }
+
             if (File.Exists(SettingsFilePath))
             {
                 if (TryLoadSettingsFile(SettingsFilePath))

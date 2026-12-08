@@ -11,16 +11,17 @@ namespace Segra.Backend.Shared
         public static readonly string AppDataFolder = PathUtils.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Rembobine");
 
-        // An unconfigured profile cannot know who owns an existing library. Reserve a new directory, even if an existing one is empty.
-        internal static string CreateNewContentFolder(string preferredPath)
+        internal static string OpenDefaultContentFolder(string preferredPath)
         {
-            for (int number = 1; ; number++)
-            {
-                string candidate = number == 1 ? preferredPath : $"{preferredPath} ({number})";
-                if (Path.Exists(candidate)) continue;
+            if (Directory.Exists(preferredPath) &&
+                !File.GetAttributes(preferredPath).HasFlag(FileAttributes.ReparsePoint))
+                return PathUtils.Normalize(preferredPath);
 
-                return PathUtils.Normalize(Directory.CreateDirectory(candidate).FullName);
-            }
+            // If a file or link blocks the default name, create a fresh fallback without following it.
+            string candidate = preferredPath;
+            for (int number = 2; Path.Exists(candidate); number++)
+                candidate = $"{preferredPath} ({number})";
+            return PathUtils.Normalize(Directory.CreateDirectory(candidate).FullName);
         }
 
         // Media folder names

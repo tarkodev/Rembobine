@@ -72,6 +72,68 @@ namespace Segra.Backend.Media
             return result;
         }
 
+        private static string PreservedFilesPath =>
+            Path.Combine(MigrationService.MigrationsFolder, "preserved-cleanup-files.json");
+
+        private static HashSet<string> ReadPreservedFiles()
+        {
+            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            try
+            {
+                return new(System.Text.Json.JsonSerializer.Deserialize<string[]>(File.ReadAllText(PreservedFilesPath))!, comparer);
+            }
+            catch (FileNotFoundException) { return new(comparer); }
+            catch (DirectoryNotFoundException) { return new(comparer); }
+        }
+
+        private static bool IsCleanupDirectory(string folder) =>
+            Directory.Exists(folder) && !File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint);
+
+        private static IEnumerable<string> FindPartialCopies(string folder, SearchOption option) =>
+            Directory.EnumerateFiles(folder, "*" + TempSuffix, new EnumerationOptions
+            {
+                RecurseSubdirectories = option == SearchOption.AllDirectories,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = false
+            });
+
+        // Old webcam files can still belong to sessions whose sidecars haven't been recovered.
+        // Our ownership of a partial copy in a pre-existing library is also unknown.
+        internal static void PreserveExistingCleanupFiles(string contentFolder)
+        {
+            var preserved = ReadPreservedFiles();
+            int before = preserved.Count;
+            string webcam = Path.Combine(contentFolder, FolderNames.Webcam);
+            if (IsCleanupDirectory(webcam))
+                preserved.UnionWith(Directory.EnumerateFiles(webcam).Select(Path.GetFullPath));
+            foreach (var type in Enum.GetValues<Content.ContentType>())
+            {
+                string folder = FolderNames.GetVideoFolderPath(contentFolder, type);
+                if (IsCleanupDirectory(folder))
+                    preserved.UnionWith(FindPartialCopies(folder, SearchOption.AllDirectories)
+                        .Select(Path.GetFullPath));
+            }
+            if (preserved.Count == before) return;
+
+            File.WriteAllText(PreservedFilesPath + ".tmp", System.Text.Json.JsonSerializer.Serialize(preserved));
+            File.Move(PreservedFilesPath + ".tmp", PreservedFilesPath, true);
+        }
+
+        private static bool TryGetPreservedFiles(out HashSet<string> files)
+        {
+            try
+            {
+                files = ReadPreservedFiles();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Skipping automatic cleanup: could not read the list of preserved files");
+                files = [];
+                return false;
+            }
+        }
+
         /// <summary>
         /// Deletes partial copies left behind when the app was closed during a cross-drive move.
         /// The originals were never touched, so only the temp files need to go.
@@ -101,12 +163,9 @@ namespace Segra.Backend.Media
             var leftovers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (folder, option) in searches)
             {
-                if (!Directory.Exists(folder))
-                    continue;
-
                 try
                 {
-                    leftovers.UnionWith(Directory.EnumerateFiles(folder, "*" + TempSuffix, option));
+                    if (IsCleanupDirectory(folder)) leftovers.UnionWith(FindPartialCopies(folder, option));
                 }
                 catch (Exception ex)
                 {
@@ -114,7 +173,7 @@ namespace Segra.Backend.Media
                 }
             }
 
-            if (leftovers.Count == 0)
+            if (leftovers.Count == 0 || !TryGetPreservedFiles(out var preserved))
                 return;
 
             // A migration started since the scan may own one of these files, so only delete while none is running
@@ -125,6 +184,7 @@ namespace Segra.Backend.Media
 
                 foreach (string leftover in leftovers)
                 {
+                    if (preserved.Contains(FullPathOrSelf(leftover))) continue;
                     try
                     {
                         File.Delete(leftover);
@@ -453,7 +513,7 @@ namespace Segra.Backend.Media
                 return;
 
             string webcamFolder = PathUtils.Combine(contentFolder, FolderNames.Webcam);
-            if (!Directory.Exists(webcamFolder))
+            if (!IsCleanupDirectory(webcamFolder) || !TryGetPreservedFiles(out var preserved))
                 return;
 
             DateTime recentCutoff = DateTime.Now - LeftoverCleanupDelay;
@@ -466,7 +526,7 @@ namespace Segra.Backend.Media
                 if (_isMigrating)
                     return;
 
-                var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var referenced = new HashSet<string>(preserved, StringComparer.OrdinalIgnoreCase);
                 try
                 {
                     foreach (var type in Enum.GetValues<Content.ContentType>())

@@ -115,7 +115,10 @@ Build Rembobine from source using the [setup instructions](CONTRIBUTING.md). Pac
 **Rembobine** in Installed apps to uninstall it. On Linux, use `flatpak uninstall io.github.tarkodev.Rembobine`.
 
 Rembobine keeps its own settings and library. On Windows the settings are in `%AppData%\Rembobine`.
-A fresh profile creates `Videos/Rembobine`, choosing a numbered sibling if the name is already in use.
+On first launch, Rembobine opens `Videos/Rembobine` and indexes the recordings already there.
+It creates that folder if needed. When a previous Windows build of Rembobine used the same library,
+the app can restore its settings, titles and bookmarks into its own profile. Automatic deletion by
+size or age is disabled when adopting existing recordings. You can set a limit again in Settings.
 You can keep Segra installed with its existing settings, recordings and bookmarks.
 
 ## Upstream Segra
