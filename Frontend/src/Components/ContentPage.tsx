@@ -10,6 +10,7 @@ import { useLayoutEffect, useRef, useState, useMemo, useEffect, useCallback } fr
 import type { LucideIcon } from 'lucide-react';
 import { Merge } from 'lucide-react';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
+import { timeStringToSeconds } from '../Utils/NumberUtils';
 import ContentFilters, { ALL_GAMES, matchesGameFilter, SortOption } from './ContentFilters';
 import { useSettings } from '../Context/SettingsContext';
 import { useModal } from '../Context/ModalContext';
@@ -125,11 +126,8 @@ export default function ContentPage({
           return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
         case 'size':
           return (b.fileSizeKb ?? 0) - (a.fileSizeKb ?? 0);
-        case 'duration': {
-          const toSecs = (dur: string) =>
-            dur.split(':').reduce((acc, t) => 60 * acc + (parseInt(t, 10) || 0), 0);
-          return toSecs(b.duration) - toSecs(a.duration);
-        }
+        case 'duration':
+          return timeStringToSeconds(b.duration) - timeStringToSeconds(a.duration);
         case 'game': {
           const byGame = a.game.localeCompare(b.game);
           return byGame !== 0

@@ -545,21 +545,24 @@ namespace Segra.Backend.Media
         public static TimeSpan ExtractDuration(string ffmpegOutput)
         {
             const string durationKeyword = "Duration: ";
-            int startIndex = ffmpegOutput.IndexOf(durationKeyword);
-            if (startIndex != -1)
-            {
-                startIndex += durationKeyword.Length;
-                int endIndex = ffmpegOutput.IndexOf(",", startIndex);
-                if (endIndex != -1)
-                {
-                    string durationString = ffmpegOutput.Substring(startIndex, endIndex - startIndex).Trim();
-                    if (TimeSpan.TryParse(durationString, out var duration))
-                    {
-                        return duration;
-                    }
-                }
-            }
-            return TimeSpan.Zero;
+            int startIndex = ffmpegOutput.IndexOf(durationKeyword, StringComparison.Ordinal);
+            if (startIndex == -1) return TimeSpan.Zero;
+
+            startIndex += durationKeyword.Length;
+            int endIndex = ffmpegOutput.IndexOf(',', startIndex);
+            if (endIndex == -1) return TimeSpan.Zero;
+
+            // FFmpeg reports total hours, even after 24 hours. TimeSpan's hour component stops at 23.
+            var timestamp = ffmpegOutput.AsSpan(startIndex, endIndex - startIndex).Trim();
+            int colon = timestamp.IndexOf(':');
+            if (colon < 1 ||
+                !int.TryParse(timestamp[..colon], NumberStyles.None, CultureInfo.InvariantCulture, out int hours) ||
+                !TimeSpan.TryParseExact(timestamp[(colon + 1)..], [@"mm\:ss", @"mm\:ss\.FFFFFFF"],
+                    CultureInfo.InvariantCulture, out var remainder) ||
+                hours > (TimeSpan.MaxValue.Ticks - remainder.Ticks) / TimeSpan.TicksPerHour)
+                return TimeSpan.Zero;
+
+            return TimeSpan.FromHours(hours) + remainder;
         }
 
         // HDR transfer as ffmpeg reports it in the stream info: PQ = smpte2084, HLG = arib-std-b67.
@@ -816,8 +819,7 @@ namespace Segra.Backend.Media
 
             foreach (double position in _thumbnailPositions)
             {
-                TimeSpan seek = TimeSpan.FromTicks((long)(duration.Ticks * position));
-                string seekTime = seek.ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture);
+                string seekTime = (duration.TotalSeconds * position).ToString("F3", CultureInfo.InvariantCulture);
 
                 // Writes the JPEG and pipes a tiny grayscale copy of the same frame to measure brightness.
                 var arguments = new[]

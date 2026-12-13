@@ -4,6 +4,7 @@ import { GripVertical, Merge } from 'lucide-react';
 import { Content, ContentType } from '../Models/types';
 import { useAppState } from '../Context/AppStateContext';
 import { contentTypeToFolderName, getThumbnailUrl } from '../Utils/FileUtils';
+import { timeStringToSeconds } from '../Utils/NumberUtils';
 import Button from './Button';
 
 interface MergeModalProps {
@@ -19,10 +20,6 @@ const NOUNS: Record<ContentType, string> = {
   Clip: 'clips',
   Highlight: 'highlights',
 };
-
-// Durations arrive as "hh:mm:ss.fffffff"
-const toSeconds = (duration: string) =>
-  duration.split(':').reduce((total, part) => total * 60 + (parseFloat(part) || 0), 0);
 
 const formatSeconds = (seconds: number) => {
   const total = Math.round(seconds);
@@ -52,7 +49,7 @@ export default function MergeModal({ items, slow, onMerge, onClose }: MergeModal
   }, []);
 
   const type = items[0]?.type ?? 'Clip';
-  const totalSeconds = order.reduce((sum, item) => sum + toSeconds(item.duration), 0);
+  const totalSeconds = order.reduce((sum, item) => sum + timeStringToSeconds(item.duration), 0);
 
   const thumbnailUrl = (item: Content) => {
     const thumbnailPath = `${cacheFolder}/thumbnails/${contentTypeToFolderName(item.type)}/${item.id}.jpeg`;
@@ -111,7 +108,7 @@ export default function MergeModal({ items, slow, onMerge, onClose }: MergeModal
                 </div>
               </div>
               <span className="shrink-0 text-sm text-gray-300 tabular-nums">
-                {formatSeconds(toSeconds(item.duration))}
+                {formatSeconds(timeStringToSeconds(item.duration))}
               </span>
               <GripVertical size={18} className="shrink-0 text-gray-500" />
             </Reorder.Item>
