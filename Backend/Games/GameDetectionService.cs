@@ -48,9 +48,46 @@ namespace Segra.Backend.Games
             }
         }
 
-        internal static void PauseAutoRecording(int pid)
+        // A discarded recording stays paused across app updates, only for this process lifetime.
+        private static readonly string DiscardedProcesses = Path.Combine(FolderNames.AppDataFolder, "discarded-processes.json");
+        private static readonly Dictionary<int, DateTime> _discarded = new();
+
+        private static void RestoreDiscardedProcesses()
         {
-            _manuallyStoppedGames[pid] = ProcessStartTime(pid);
+            if (!File.Exists(DiscardedProcesses)) return;
+            try
+            {
+                var entries = JsonSerializer.Deserialize<Dictionary<int, DateTime>>(File.ReadAllText(DiscardedProcesses));
+                if (entries == null) return;
+                foreach (var (pid, start) in entries)
+                    if (ProcessStartTime(pid) == start)
+                        _manuallyStoppedGames[pid] = _discarded[pid] = start;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Log.Warning(ex, "Could not restore discarded recording pauses");
+            }
+        }
+
+        private static void UpdateDiscardedProcess(int pid, DateTime? start)
+        {
+            lock (_discarded)
+            {
+                if (start.HasValue) _discarded[pid] = start.Value;
+                else if (!_discarded.Remove(pid)) return;
+                try { File.WriteAllText(DiscardedProcesses, JsonSerializer.Serialize(_discarded)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warning(ex, "Could not persist discarded recording pause");
+                }
+            }
+        }
+
+        internal static void PauseAutoRecording(int pid, bool remember = false)
+        {
+            var started = ProcessStartTime(pid);
+            _manuallyStoppedGames[pid] = started;
+            if (remember && started.HasValue) UpdateDiscardedProcess(pid, started);
             Log.Information("Paused automatic recording for game process {Pid} after manual stop", pid);
 #if !WINDOWS
             if (_recordingSteamInstallPath is string installPath)
@@ -124,6 +161,7 @@ namespace Segra.Backend.Games
                 return;
 
             _running = true;
+            RestoreDiscardedProcesses();
 
             try
             {
@@ -614,6 +652,7 @@ namespace Segra.Backend.Games
             if (userInitiated)
             {
                 _manuallyStoppedGames.TryRemove(pid, out _);
+                UpdateDiscardedProcess(pid, null);
 #if !WINDOWS
                 if (steamInstallPath != null)
                     _manuallyStoppedSteamInstalls.TryRemove(steamInstallPath, out _);

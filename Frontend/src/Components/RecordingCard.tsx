@@ -1,13 +1,16 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { PreRecording, Recording, GameResponse, GameSetting, Display } from '../Models/types';
-import { Ellipsis, Ban, Eye, EyeOff } from 'lucide-react';
+import { Ellipsis, Ban, Eye, EyeOff, Trash2 } from 'lucide-react';
 import { Gamepad2, Monitor, AppWindow } from 'lucide';
 import { MorphIcon } from 'morphicons/react';
 import { useSettings, useSettingsUpdater } from '../Context/SettingsContext';
 import { useAppState } from '../Context/AppStateContext';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import Button from './Button';
+import ConfirmationModal from './ConfirmationModal';
+import { useModal } from '../Context/ModalContext';
+import { useSegments } from '../Context/SegmentsContext';
 import DropdownSelect from './DropdownSelect';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -33,6 +36,10 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
   const gameListEntry = state.gameList.find((g) => g.name === gameName);
   const canBlockGame = !!gameListEntry && gameListEntry.executables.length > 0;
   const canTogglePreview = !!recording && !preRecording && recording.endTime == null;
+  const { openModal, closeModal } = useModal();
+  const { segments } = useSegments();
+  const filePath = canTogglePreview ? recording?.filePath : undefined;
+  const hasDraft = !!filePath && segments.some((segment) => segment.filePath === filePath);
   const previewEnabled = canTogglePreview && state.recordingPreviewEnabled;
 
   // Monitor dropdown next to the Display capture indicator: manual recordings only, when several
@@ -322,6 +329,37 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
                       >
                         {previewEnabled ? <EyeOff size={20} /> : <Eye size={20} />}
                         <span>{previewEnabled ? 'Disable' : 'Enable'} Recording Preview</span>
+                      </Button>
+                    </li>
+                  )}
+                  {filePath && (
+                    <li className="mt-1 border-t border-base-400 pt-1">
+                      <Button
+                        variant="menuDanger"
+                        disabled={hasDraft}
+                        title={
+                          hasDraft
+                            ? 'Save or remove the clip segments from this recording first.'
+                            : undefined
+                        }
+                        onClick={() => {
+                          (document.activeElement as HTMLElement).blur();
+                          openModal(
+                            <ConfirmationModal
+                              title="Discard recording?"
+                              description={`This will stop and permanently delete the current recording of ${gameName} and its bookmarks. Saved clips, replays and screenshots will be kept.`}
+                              confirmText="Discard"
+                              onConfirm={() => {
+                                closeModal();
+                                sendMessageToBackend('DiscardRecording', { filePath });
+                              }}
+                              onCancel={closeModal}
+                            />,
+                          );
+                        }}
+                      >
+                        <Trash2 size={20} />
+                        <span>Discard Recording</span>
                       </Button>
                     </li>
                   )}

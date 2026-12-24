@@ -2403,9 +2403,15 @@ namespace Segra.Backend.Recorder
 
         // expectedPid: skip the stop if the tracked recording has since moved to a different PID.
         // userRequested: a user or exit stop, which also cancels a start still waiting for its game window.
-        public static async Task StopRecording(int? expectedPid = null, bool userRequested = false)
+        public static Task StopRecording(int? expectedPid = null, bool userRequested = false) =>
+            StopRecordingCore(expectedPid, userRequested, null);
+
+        internal static Task DiscardRecording(Recording recording) =>
+            StopRecordingCore(null, true, recording);
+
+        private static async Task StopRecordingCore(int? expectedPid, bool userRequested, Recording? discard)
         {
-            if (userRequested)
+            if (userRequested && discard == null)
             {
                 var state = AppState.Instance;
                 if ((state.Recording?.Pid ?? state.PreRecording?.Pid) is int gamePid)
@@ -2414,6 +2420,7 @@ namespace Segra.Backend.Recorder
             }
 
             Recording? session = null;
+            string? reservedPath = null;
             bool discardSession = false;
             try
             {
@@ -2436,6 +2443,20 @@ namespace Segra.Backend.Recorder
                             Log.Information($"StopRecording({expectedPid}) skipped: recording is now tracking PID {currentPid}.");
                             return;
                         }
+                    }
+
+                    if (discard != null)
+                    {
+                        if (!ReferenceEquals(discard, AppState.Instance.Recording) || discard.EndTime != null ||
+                            string.IsNullOrEmpty(discard.FilePath)) return;
+                        if (!TryBeginDiscard(discard.FilePath))
+                        {
+                            _ = ShowModal("Recording in use", "Finish exporting your clip and close this recording in the player before discarding it.", "warning");
+                            return;
+                        }
+                        reservedPath = discard.FilePath;
+                        if (discard.Pid is int pid) GameDetectionService.PauseAutoRecording(pid, remember: true);
+                        CancelPendingStart();
                     }
 
                     // Mark as stopping to prevent concurrent stop attempts
@@ -2494,20 +2515,45 @@ namespace Segra.Backend.Recorder
                     SyncAlwaysOnBuffer();
                 }
 
-                await FinishStoppedRecording(session, discardSession);
+                if (reservedPath != null && session != null)
+                {
+                    // Explicit discard bypasses match splitting, highlights and unrelated retention cleanup.
+                    using var work = BackgroundWork.Begin();
+                    try
+                    {
+                        await DeleteDiscardedSession(session);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Log.Warning(ex, "Could not discard {Path}", reservedPath);
+                        await ShowModal("Recording stopped", "Could not delete the recording. Check file access and try again from the library.", "error");
+                        if (File.Exists(reservedPath)) await FinishStoppedRecording(session, false, skipCleanup: true);
+                    }
+                    StorageService.UpdateRecordingDriveSpaceInState();
+                }
+                else
+                    await FinishStoppedRecording(session, discardSession);
             }
             finally
             {
+                if (reservedPath != null) EndDiscard(reservedPath);
                 if (session != null)
                     AppState.Instance.EndFinishingRecording();
             }
+        }
+
+        private static async Task DeleteDiscardedSession(Recording session)
+        {
+            await session.FinishLinkedBookmarksAsync();
+            File.Delete(session.FilePath!);
+            ContentService.DeleteWebcamFile(session.Webcam?.FilePath);
         }
 
         // Runs outside the recorder lock so a new recording can start meanwhile
         // The stopped session while it is being saved, so its card can still open it
         internal static Recording? FinishingSession { get; private set; }
 
-        private static async Task FinishStoppedRecording(Recording? session, bool discardSession)
+        private static async Task FinishStoppedRecording(Recording? session, bool discardSession, bool skipCleanup = false)
         {
             using var work = BackgroundWork.Begin();
             await _finishLock.WaitAsync();
@@ -2538,7 +2584,7 @@ namespace Segra.Backend.Recorder
                             ? GameUtils.GetIgdbIdFromExePath(session.ExePath)
                             : null;
                         WebcamLayer? webcam = await FinishWebcamLayer(session.Webcam, session.Webcam?.FilePath, filePath);
-                        var matchSessions = Settings.Instance.SplitSessionsIntoMatches
+                        var matchSessions = !skipCleanup && Settings.Instance.SplitSessionsIntoMatches
                             ? await MatchSplitService.SplitAsync(session, filePath, webcam, igdbId, keepOnlyBookmarked: discardSession)
                             : null;
                         if (matchSessions != null)
@@ -2572,6 +2618,7 @@ namespace Segra.Backend.Recorder
                 }
 
                 await SettingsService.LoadContentFromFolderIntoState(false);
+                if (skipCleanup) return;
                 await StorageService.EnsureStorageBelowLimit();
                 await StorageService.DeleteExpiredContent();
 

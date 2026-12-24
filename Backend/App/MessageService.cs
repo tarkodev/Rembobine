@@ -153,14 +153,19 @@ namespace Segra.Backend.App
                             break;
                         case "CreateClip":
                             root.TryGetProperty("Parameters", out JsonElement clipParameterElement);
-                            _ = Task.Run(() => HandleCreateClip(clipParameterElement));
+                            var live = LiveContent;
+                            bool usesLive = live != null && clipParameterElement.TryGetProperty("Segments", out var parts) &&
+                                parts.EnumerateArray().Any(part => part.GetProperty("contentId").GetString() == live.Id);
+                            if (!QueueSourceRead(usesLive ? live!.FilePath : null, () => HandleCreateClip(clipParameterElement)))
+                                await ShowModal("Source unavailable", "Recording is being discarded.", "error");
                             break;
                         case "OpenRecordingSnapshot":
                             var snapshotParams = root.GetProperty("Parameters");
                             string snapshotPath = snapshotParams.GetProperty("filePath").GetString()!;
                             int snapshotRequestId = snapshotParams.GetProperty("requestId").GetInt32();
                             double bookmarkTime = snapshotParams.TryGetProperty("bookmarkTime", out var time) ? time.GetDouble() : 0;
-                            _ = Task.Run(() => HandleOpenRecordingSnapshot(snapshotPath, snapshotRequestId, bookmarkTime));
+                            if (!QueueSourceRead(snapshotPath, () => HandleOpenRecordingSnapshot(snapshotPath, snapshotRequestId, bookmarkTime)))
+                                await SendFrontendMessage("RecordingSnapshotFailed", new { requestId = snapshotRequestId, message = "Recording is being discarded." });
                             break;
                         case "VideoViewState":
                             if (root.TryGetProperty("Parameters", out JsonElement videoViewElement) &&
@@ -385,6 +390,11 @@ namespace Segra.Backend.App
                             break;
                         case "StopRecording":
                             _ = Task.Run(() => OBSService.StopRecording(userRequested: true));
+                            break;
+                        case "DiscardRecording":
+                            if (root.GetProperty("Parameters").GetProperty("filePath").GetString() is { Length: > 0 } path &&
+                                AppState.Instance.Recording is { EndTime: null } current && current.FilePath == path)
+                                _ = Task.Run(() => OBSService.DiscardRecording(current));
                             break;
                         case "ToggleRecordingPreview":
                             RecordingPreviewService.Toggle();
@@ -1038,6 +1048,45 @@ namespace Segra.Backend.App
         private static readonly Dictionary<string, int> _viewCounts = new(StringComparer.OrdinalIgnoreCase);
         // A snapshot sent to the player that hasn't reported its view yet
         private static string? _openingFilePath;
+        private static readonly Dictionary<string, int> _liveReaders = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> _discarding = new(StringComparer.OrdinalIgnoreCase);
+
+        // Reserve the source before queuing work, including the gap before the player reports its view.
+        private static bool QueueSourceRead(string? path, Func<Task> read)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                _ = Task.Run(read);
+                return true;
+            }
+            string key = PathUtils.Normalize(path);
+            lock (_viewCounts)
+            {
+                if (_discarding.Contains(key)) return false;
+                _liveReaders[key] = _liveReaders.GetValueOrDefault(key) + 1;
+            }
+            _ = Task.Run(async () =>
+            {
+                try { await read(); }
+                finally
+                {
+                    lock (_viewCounts)
+                        if (--_liveReaders[key] == 0) _liveReaders.Remove(key);
+                }
+            });
+            return true;
+        }
+
+        internal static bool TryBeginDiscard(string path)
+        {
+            lock (_viewCounts)
+                return !IsViewing(path) && !_liveReaders.ContainsKey(path) && _discarding.Add(path);
+        }
+
+        internal static void EndDiscard(string path)
+        {
+            lock (_viewCounts) _discarding.Remove(path);
+        }
 
         public static bool IsViewing(string filePath)
         {
