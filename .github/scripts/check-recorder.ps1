@@ -66,7 +66,14 @@ if ($history.Seconds -or $history.Issue -ne 'unavailable') { throw 'Missing sour
 $history.Observe($frame,[NullString]::Value,120000)
 $history.Observe($frame,[NullString]::Value,240000)
 if ($history.Issue -or $history.Seconds) { throw 'Hidden card time counted as a frozen preview' }
-Write-Output 'Capture preview state, sampled durations and the desktop audio fallback matrix passed.'
+$history.ObserveFrame($frame, [NullString]::Value, 300000, [byte[]]@(10,20,30))
+foreach ($n in 1,2,3) {
+    $history.ObserveFrame([byte[]]@($n,1,7), [NullString]::Value, 300000+15000*$n, [byte[]]@((10+$n),20,30))
+}
+if ($history.Issue -ne 'unchanged' -or $history.Seconds -ne 45) { throw 'Rounding noise hid a frozen image' }
+$history.ObserveFrame($frame, [NullString]::Value, 360000, [byte[]]@(14,20,30))
+if ($history.Issue -or $history.Seconds) { throw 'A slow fade was mistaken for a frozen image' }
+Write-Output 'Capture preview state, sampled durations, rounding noise and the desktop audio fallback matrix passed.'
 
 # A stopped output may have a normal-looking index. Leave its source out of the
 # catalog and copy its own markers only to a fully validated recovery.

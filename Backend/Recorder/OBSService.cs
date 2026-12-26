@@ -3284,6 +3284,7 @@ namespace Segra.Backend.Recorder
                     recording.IsUsingWindowCapture = false;
                     recording.CaptureUnavailable = false;
                 }
+                if (recording.CaptureUnavailable) LiveThumbnailService.OnSourceLost(recording);
                 _ = MessageService.SendStateToFrontend("Game capture status changed");
             }
             catch (Exception ex) { Log.Warning(ex, "Could not check the game capture source"); }

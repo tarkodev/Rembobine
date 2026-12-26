@@ -24,7 +24,7 @@ namespace Segra.Backend.Media
         private static int _refreshing;
 #endif
 
-        private readonly record struct Sample(byte[]? Jpeg, string? Issue);
+        private readonly record struct Sample(byte[]? Jpeg, string? Issue, byte[]? Pixels = null);
 
         // A missing thumbnail, a dark sample and an unchanged image mean different
         // things. They are hints for the user, never reasons to discard video.
@@ -37,15 +37,36 @@ namespace Segra.Backend.Media
             private long? _previous;
             private string? _lastIssue;
 
-            public void Observe(byte[]? jpeg, string? issue, long now)
+            private byte[]? _reference;
+
+            public void Observe(byte[]? jpeg, string? issue, long now) =>
+                ObserveFrame(jpeg, issue, now, null);
+
+            // Compare against the first frame in the run, not the last one. A slow
+            // fade must not count as a freeze just because each step is small.
+            public void ObserveFrame(byte[]? jpeg, string? issue, long now, byte[]? pixels)
             {
-                if (_previous == null || now - _previous > 35000 || issue != _lastIssue
-                    || !jpeg.AsSpan().SequenceEqual(Image)) _since = now;
+                bool similar = pixels == null
+                    ? _reference == null && jpeg.AsSpan().SequenceEqual(Image)
+                    : Similar(pixels, _reference);
+                if (_previous == null || now - _previous > 35000 || issue != _lastIssue || !similar)
+                {
+                    _since = now;
+                    _reference = pixels;
+                }
                 Image = jpeg;
                 _previous = now;
                 _lastIssue = issue;
                 Seconds = (int)Math.Max(0, (now - _since) / 1000);
                 Issue = issue ?? (Seconds >= 45 ? "unchanged" : null);
+            }
+
+            private static bool Similar(byte[] frame, byte[]? reference)
+            {
+                if (reference == null || frame.Length != reference.Length) return false;
+                for (int i = 0; i < frame.Length; i++)
+                    if (Math.Abs(frame[i] - reference[i]) > 3) return false;
+                return true;
             }
         }
 
@@ -67,6 +88,16 @@ namespace Segra.Backend.Media
             {
                 _filePath = null;
                 _history = new();
+            }
+        }
+
+        internal static void OnSourceLost(Recording recording)
+        {
+            lock (_lock)
+            {
+                if (!ReferenceEquals(AppState.Instance.Recording, recording) || _filePath != recording.FilePath) return;
+                _history = new();
+                _lastCheck = 0;
             }
         }
 
@@ -108,13 +139,18 @@ namespace Segra.Backend.Media
         private static async Task<bool> Capture(Recording recording, string filePath, bool reportFailure)
         {
             if (!ReferenceEquals(AppState.Instance.Recording, recording)) return true;
-            var sample = await TryCapture(filePath);
+            History requested;
+            lock (_lock) requested = _history;
+            var sample = recording.CaptureUnavailable
+                ? new Sample(null, "unavailable")
+                : await TryCapture(filePath);
             string? issue;
             int seconds;
             lock (_lock)
             {
-                if (!ReferenceEquals(AppState.Instance.Recording, recording) || _filePath != filePath) return true;
-                _history.Observe(sample.Jpeg, sample.Issue, Environment.TickCount64);
+                if (!ReferenceEquals(AppState.Instance.Recording, recording) || _filePath != filePath ||
+                    !ReferenceEquals(_history, requested)) return true;
+                _history.ObserveFrame(sample.Jpeg, sample.Issue, Environment.TickCount64, sample.Pixels);
                 (issue, seconds) = (_history.Issue, _history.Seconds);
             }
             if (sample.Jpeg != null || reportFailure)
@@ -132,9 +168,31 @@ namespace Segra.Backend.Media
             try
             {
                 var image = EncodeJpeg(screenshot.Pixels, (int)screenshot.Width, (int)screenshot.Height);
-                return Task.FromResult(new Sample(image, null));
+                return Task.FromResult(new Sample(image, null,
+                    SampleColors(screenshot.Pixels, (int)screenshot.Width, (int)screenshot.Height)));
             }
             catch { return Task.FromResult(new Sample(null, "unavailable")); }
+        }
+
+        // A still D3D surface can produce several distinct JPEG bitstreams. Keep
+        // a small RGB grid before compression and ignore alpha and rounding noise.
+        private static byte[] SampleColors(byte[] bgra, int width, int height)
+        {
+            const int columns = 160, rows = 90;
+            var grid = new byte[columns * rows * 3];
+            int target = 0;
+            for (int y = 0; y < rows; y++)
+            {
+                int row = ((2 * y + 1) * height / (2 * rows)) * width;
+                for (int x = 0; x < columns; x++)
+                {
+                    int source = (row + (2 * x + 1) * width / (2 * columns)) * 4;
+                    grid[target++] = bgra[source];
+                    grid[target++] = bgra[source + 1];
+                    grid[target++] = bgra[source + 2];
+                }
+            }
+            return grid;
         }
 
         // True when no sampled pixel is brighter than near-black

@@ -28,6 +28,7 @@ export default function LiveSessionCard({
   const [thumbnailLoaded, setThumbnailLoaded] = useState(() => !!thumbnailUrl);
   const [previewWarning, setPreviewWarning] = useState('');
   const [ignored, setIgnored] = useState<string>();
+  const lostSource = !isFinishing && recording.captureUnavailable === true;
   const card = useRef<HTMLDivElement>(null);
   const { opening, openSnapshot, failure } = useRecordingSnapshot();
   const { setSelectedVideo } = useSelectedVideo();
@@ -57,6 +58,12 @@ export default function LiveSessionCard({
     if (!filePath || !card.current) return;
     let visible = false;
     setPreviewWarning('');
+    if (lostSource) {
+      setLiveThumbnail(filePath);
+      setThumbnailLoaded(false);
+      setThumbnailUrl(undefined);
+      return;
+    }
     setThumbnailLoaded(!!getLiveThumbnail(filePath));
     const update = () => {
       if (visible && !document.hidden && !isFinishing)
@@ -74,7 +81,7 @@ export default function LiveSessionCard({
       const span = content.seconds > 0 ? ` over ${content.seconds} s` : '';
       setPreviewWarning(
         content.issue === 'unchanged'
-          ? `Sampled previews are identical${span}.`
+          ? `Sampled previews look unchanged${span}.`
           : content.issue === 'black'
             ? `Sampled previews are near black${span}.`
             : content.issue === 'unavailable'
@@ -99,7 +106,7 @@ export default function LiveSessionCard({
       document.removeEventListener('visibilitychange', update);
       window.removeEventListener('websocket-message', handleMessage as EventListener);
     };
-  }, [filePath, isFinishing]);
+  }, [filePath, isFinishing, lostSource]);
 
   return (
     <div
@@ -113,7 +120,7 @@ export default function LiveSessionCard({
         <div
           className={`absolute inset-0 rounded-none bg-base-200/75 transition-opacity duration-200 ${thumbnailLoaded ? 'opacity-0' : 'opacity-100'}`}
         ></div>
-        {thumbnailUrl && (
+        {!lostSource && thumbnailUrl && (
           <img
             src={thumbnailUrl}
             alt="thumbnail"
@@ -138,24 +145,32 @@ export default function LiveSessionCard({
             REC
           </span>
         )}
-        {previewWarning && ignored !== filePath && !isFinishing && !opening && !failure && (
-          <div
-            className="absolute inset-x-0 bottom-0 bg-black/85 p-2 text-center text-sm text-warning"
-            role="status"
-          >
-            <p>{previewWarning} Check the capture source.</p>
-            <button
-              type="button"
-              className="text-xs underline text-gray-200"
-              onClick={(event) => {
-                event.stopPropagation();
-                setIgnored(filePath);
-              }}
+        {(lostSource || previewWarning) &&
+          ignored !== filePath &&
+          !isFinishing &&
+          !opening &&
+          !failure && (
+            <div
+              className="absolute inset-x-0 bottom-0 bg-black/85 p-2 text-center text-sm text-warning"
+              role="status"
             >
-              Hide for this session
-            </button>
-          </div>
-        )}
+              <p>
+                {lostSource
+                  ? 'Waiting for the game video to return.'
+                  : `${previewWarning} Check the capture source.`}
+              </p>
+              <button
+                type="button"
+                className="text-xs underline text-gray-200"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setIgnored(filePath);
+                }}
+              >
+                Hide for this session
+              </button>
+            </div>
+          )}
         {failure && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 p-2 text-sm text-white">
             <span role="alert">{failure}</span>

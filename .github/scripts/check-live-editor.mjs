@@ -85,6 +85,9 @@ export async function checkLiveEditor(page, session) {
   await page.getByText("Session active. Replay unavailable.").waitFor();
   await page.getByText(/Game video lost/).waitFor();
   await page.getByText("Desktop audio fallback active").waitFor();
+  await page.getByText("Waiting for the game video to return.").waitFor();
+  await receive("LiveThumbnailReady", {filePath:recording.filePath,available:true});
+  await page.getByText("Waiting for the game video to return.").waitFor();
   await receive("State", { recording, content:[session] });
   await page.getByText(/Game video lost/).waitFor({state:"detached"});
   await receive("ReplayBufferSaveStarted",{ queued:true });
@@ -96,7 +99,7 @@ export async function checkLiveEditor(page, session) {
   await receive("LiveThumbnailReady", { filePath: recording.filePath, available: true });
   await page.getByText(/Preview is black/).waitFor({state:"detached"});
   await receive("LiveThumbnailReady", {filePath:recording.filePath, available:true, issue:"unchanged", seconds:45});
-  await page.getByText(/Sampled previews are identical over 45 s/).waitFor();
+  await page.getByText(/Sampled previews look unchanged over 45 s/).waitFor();
   await receive("LiveThumbnailReady", {filePath:recording.filePath, available:false, issue:"black", seconds:60});
   await page.getByText(/Sampled previews are near black over 60 s/).waitFor();
   await button("Hide for this session").click();
