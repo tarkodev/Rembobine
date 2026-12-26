@@ -21,8 +21,9 @@ export function useScreenshotTooltip() {
       videos.set(video.id, name);
       if (video.type === 'Session') indexBookmarks(video.bookmarks ?? [], name);
     }
-    const liveName = recording?.filePath && getFileName(recording.filePath);
-    if (liveName) indexBookmarks(recording?.bookmarks ?? [], liveName);
+    const liveFile = recording?.activeFile ?? recording;
+    const liveName = liveFile?.filePath && getFileName(liveFile.filePath);
+    if (liveName) indexBookmarks(liveFile?.bookmarks ?? [], liveName);
     return (screenshot: Screenshot) =>
       videos.get(screenshot.sourceVideoId ?? '') ??
       screenshot.sourceVideoFileName ??

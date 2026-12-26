@@ -421,7 +421,7 @@ namespace Segra.Backend.Recorder
                     webcam: webcam, replayEndedAt: endedAt);
                 var replay = await PendingVideo.ReadPublished(savedPath, Content.ContentType.Buffer, bufferId);
                 published = true;
-                bookmark?.Complete(replay.Id);
+                bookmark?.CompleteReplay(replay.Id, endedAt, replay.Duration);
                 _ = SendFrontendMessage("ReplayBufferSaved", new
                 {
                     duration = replay.Duration.TotalSeconds,
@@ -501,7 +501,14 @@ namespace Segra.Backend.Recorder
                     .ToList();
 
                 // Subscribe before taking the snapshot so none fall in between; duplicates are skipped by id
-                recording.BookmarkAdded += b => _ = Task.Run(() => ContentService.AddBookmarks(contentId, InReplay([b])));
+                recording.BookmarkAdded += b =>
+                {
+                    // A long recording can have hundreds of saved replays. Only
+                    // queue work for an event inside this particular replay.
+                    if (b.Type is BookmarkType.ReplaySaved or BookmarkType.ScreenshotSaved or BookmarkType.ClipSaved ||
+                        b.Time < startedAt - recording.StartTime || b.Time > endedAt - recording.StartTime) return;
+                    _ = Task.Run(() => ContentService.AddBookmarks(contentId, InReplay([b])));
+                };
                 await ContentService.AddBookmarks(contentId, InReplay(recording.GetBookmarks()));
             }
             catch (Exception ex)
@@ -4642,6 +4649,7 @@ namespace Segra.Backend.Recorder
                 return;
 
             recording.AddSplitFile(nextFile, DateTime.Now - recording.StartTime);
+            AppState.Instance.NotifyRecordingUpdated();
             Log.Information($"Recording continues in {nextFile}");
             MatchSplitService.SaveFinishedFile(recording, _activeEffectiveSettings?.DiscardSessionsWithoutBookmarks ?? Settings.Instance.DiscardSessionsWithoutBookmarks);
         }

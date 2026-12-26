@@ -190,7 +190,14 @@ namespace Segra.Backend.App
                             var snapshotRecording = AppState.Instance.Recording?.FilePath == snapshotPath
                                 ? AppState.Instance.Recording : OBSService.FinishingSession;
                             var snapshotSource = snapshotRecording?.FilePath == snapshotPath ? snapshotRecording?.CurrentFile.Path : null;
-                            if (!QueueSourceReads([snapshotPath, snapshotSource ?? snapshotPath], () => HandleOpenRecordingSnapshot(snapshotPath, snapshotRequestId, bookmarkTime)))
+                            string? expectedFile = snapshotParams.TryGetProperty("expectedFile", out var linked) ? linked.GetString() : null;
+                            if (expectedFile != null && snapshotSource != null && !VideoAccess.Same(expectedFile, snapshotSource))
+                            {
+                                await SendFrontendMessage("RecordingSnapshotFailed", new { requestId = snapshotRequestId, message = "The recording switched files. Retry after the previous part is saved." });
+                                break;
+                            }
+                            if (!QueueSourceReads([snapshotPath, snapshotSource ?? snapshotPath], () =>
+                                HandleOpenRecordingSnapshot(snapshotPath, snapshotSource ?? expectedFile, snapshotRequestId, bookmarkTime)))
                                 await SendFrontendMessage("RecordingSnapshotFailed", new { requestId = snapshotRequestId, message = "Recording is being discarded." });
                             break;
                         case "VideoViewState":
@@ -1220,7 +1227,7 @@ namespace Segra.Backend.App
 
         // Builds a normal MP4 index for the in-progress Hybrid MP4 session, served without copying the file.
         // A session that is still being saved is complete on disk and served as is.
-        private static async Task HandleOpenRecordingSnapshot(string expectedPath, int requestId, double bookmarkTime)
+        private static async Task HandleOpenRecordingSnapshot(string expectedPath, string? expectedFile, int requestId, double bookmarkTime)
         {
             var recording = AppState.Instance.Recording;
             bool finished = recording?.FilePath != expectedPath;
@@ -1229,9 +1236,10 @@ namespace Segra.Backend.App
             // After a split only the file being written can be watched, with times moved to its start
             (string? source, TimeSpan fileStart) = recording?.CurrentFile ?? (null, TimeSpan.Zero);
             bookmarkTime = Math.Max(0, bookmarkTime - fileStart.TotalSeconds);
-            if (recording == null || recording.FilePath != expectedPath || string.IsNullOrEmpty(source) || !File.Exists(source))
+            if (recording == null || recording.FilePath != expectedPath || string.IsNullOrEmpty(source) || !File.Exists(source) ||
+                (expectedFile != null && !VideoAccess.Same(source, expectedFile)))
             {
-                var saved = AppState.Instance.Content.FirstOrDefault(c => c.Type == Content.ContentType.Session && c.FilePath == expectedPath);
+                var saved = AppState.Instance.Content.FirstOrDefault(c => c.Type == Content.ContentType.Session && c.FilePath == (expectedFile ?? expectedPath));
                 if (saved != null)
                     await SendFrontendMessage("RecordingSnapshotReady", new { requestId, session = saved });
                 else
@@ -1281,10 +1289,8 @@ namespace Segra.Backend.App
                     Id = $"live-{Guid.NewGuid()}",
                     Type = Content.ContentType.Session,
                     Game = recording!.Game,
-                    Bookmarks = recording.GetBookmarks()
-                        .Where(b => b.Time >= fileStart)
-                        .Select(b => fileStart == TimeSpan.Zero ? b : b.AtTime(b.Time - fileStart, preserveId: true))
-                        .ToList(),
+                    Bookmarks = recording.GetBookmarks().Select(b => b.ForFile(fileStart, fileStart + duration))
+                        .OfType<Bookmark>().ToList(),
                     Matches = recording.GetMatches().Where(m => m.EndTime > fileStart).Select(m => { var shifted = m.Shifted(-fileStart); shifted.StartTime = shifted.StartTime < TimeSpan.Zero ? TimeSpan.Zero : shifted.StartTime; return shifted; }).ToList() is { Count: > 0 } matches ? matches : null,
                     FileName = Path.GetFileNameWithoutExtension(source),
                     FilePath = source,

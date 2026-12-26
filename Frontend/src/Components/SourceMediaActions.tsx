@@ -108,7 +108,14 @@ export default function SourceMediaActions({
       );
     };
     if (link.source) navigate(link.source);
-    else if (recording?.filePath) openSnapshot(recording.filePath, navigate, link.end);
+    else if (recording?.filePath) {
+      openSnapshot(
+        recording.filePath,
+        navigate,
+        link.end + (recording.activeFile?.startSeconds ?? 0),
+        recording.activeFile?.filePath ?? recording.filePath,
+      );
+    }
   }
 
   const canOpenSession = !!excerptAt(clipTime, true);

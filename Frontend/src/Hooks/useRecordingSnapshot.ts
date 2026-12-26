@@ -52,6 +52,7 @@ export function useRecordingSnapshot() {
     filePath: string,
     onReady: (session: Content) => void,
     bookmarkTime?: number,
+    expectedFile?: string,
   ) {
     if (pending.current) return;
     if (!isConnected) {
@@ -63,7 +64,12 @@ export function useRecordingSnapshot() {
     timer.current = window.setTimeout(() => cancel('Opening the recording took too long.'), 30000);
     pending.current = { id: requestId, onReady };
     setOpening(true);
-    sendMessageToBackend('OpenRecordingSnapshot', { filePath, requestId, bookmarkTime });
+    sendMessageToBackend('OpenRecordingSnapshot', {
+      filePath,
+      requestId,
+      bookmarkTime,
+      expectedFile,
+    });
   }
 
   return { opening, openSnapshot, failure };

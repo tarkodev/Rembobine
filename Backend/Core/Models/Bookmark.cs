@@ -37,6 +37,22 @@ namespace Segra.Backend.Core.Models
             LegacyClipDuration = null;
         }
 
+        // A replay or a clip can span a file change. Each file keeps its own
+        // intersection and the corresponding position within the saved media.
+        internal Bookmark? ForFile(TimeSpan origin, TimeSpan? end)
+        {
+            if (Type is not (BookmarkType.ClipSaved or BookmarkType.ReplaySaved) || ClipStart is not TimeSpan from)
+                return Time >= origin && (!end.HasValue || Time < end) ? AtTime(Time - origin, preserveId: true) : null;
+
+            var left = from < origin ? origin : from;
+            var right = end.HasValue && Time > end ? end.Value : Time;
+            if (left >= right) return null;
+            var part = AtTime(right - origin, preserveId: true);
+            part.ClipStart = left - origin;
+            part.ClipOffset = (ClipOffset ?? 0) + (left - from).TotalSeconds;
+            return part;
+        }
+
         public Bookmark AtTime(TimeSpan time, bool preserveId = false) => new()
         {
             Id = preserveId ? Id : Random.Shared.Next(1, int.MaxValue),

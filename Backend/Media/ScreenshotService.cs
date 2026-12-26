@@ -182,17 +182,18 @@ namespace Segra.Backend.Media
 
             bool projectReplay = source.Type == Content.ContentType.Buffer && position <= source.Duration;
             Bookmark? liveMark = null;
-            if (liveSource && string.Equals(recording?.FilePath, livePath, PathComparison))
-                liveMark = direct;
-            else if (projectReplay && recording != null)
+            if (projectReplay && recording != null)
                 liveMark = FrameBookmarks(recording.GetBookmarks(), TimeSpan.MaxValue).FirstOrDefault();
 
-            using var pending = liveMark == null ? null : recording?.BeginLinkedBookmark(liveMark);
+            using var pending = liveSource && source.Id == sourceVideoId
+                ? recording?.BeginSnapshotLink(source, direct, out _)
+                : liveMark == null ? null : recording?.BeginLinkedBookmark(liveMark);
             var frameTimeUtc = Settings.Instance.ClipUseRecordingEndTime
                 ? RecordedFrameTime.Resolve(source, position, library, recording) : null;
             string mediaId = await SaveImage(frameTimeUtc);
             direct.MediaId = mediaId;
             pending?.Complete(mediaId);
+            if (liveSource && pending != null) source.ApplyBookmark(direct.Id, direct);
             var target = liveSource ? SavedSession() : source;
             if (target != null && (!liveSource || pending == null))
                 await ContentService.AddBookmarks(target.Id, [direct]);

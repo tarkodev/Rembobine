@@ -199,6 +199,7 @@ export interface Bookmark {
 
 export interface Recording {
   bookmarks?: Bookmark[];
+  activeFile?: { filePath: string; startSeconds: number; bookmarks: Bookmark[] };
   startTime: Date;
   endTime: Date;
   game: string;

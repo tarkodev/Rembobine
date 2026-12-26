@@ -88,6 +88,6 @@ export function findSourceExcerpts(
       collect(source.bookmarks ?? [], source);
     }
   }
-  if (recording?.filePath) collect(recording.bookmarks ?? []);
+  if (recording?.filePath) collect(recording.activeFile?.bookmarks ?? recording.bookmarks ?? []);
   return matches;
 }

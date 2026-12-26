@@ -24,16 +24,17 @@ internal sealed class ClipBookmarks : IDisposable
 
         if (source == null && segment.ContentId?.StartsWith("live-", StringComparison.Ordinal) == true)
         {
-            if (recording?.FilePath != null && string.Equals(path, PathUtils.Normalize(recording.FilePath), PathComparison))
+            var snapshot = MessageService.LiveContent;
+            if (snapshot?.Id == segment.ContentId && string.Equals(path, snapshot.FilePath, PathComparison) &&
+                recording != null && recording.BeginSnapshotLink(snapshot, direct, out var absolute) is { } pending)
             {
-                _sourceBookmarks[segment] = recording.GetBookmarks().ToArray();
-                links.Add(new(direct, null, path, recording.BeginLinkedBookmark(direct)));
+                _sourceBookmarks[segment] = snapshot.GetBookmarks();
+                links.Add(new(absolute, null, path, pending));
             }
             else
             {
                 var finished = library.FirstOrDefault(c => c.Type == Content.ContentType.Session &&
                     string.Equals(PathUtils.Normalize(c.FilePath), path, PathComparison));
-                var snapshot = MessageService.LiveContent;
                 _sourceBookmarks[segment] = finished?.GetBookmarks() ??
                     (snapshot?.Id == segment.ContentId ? snapshot.GetBookmarks() : []);
                 links.Add(new(direct, null, path, null));

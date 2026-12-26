@@ -66,7 +66,7 @@ namespace Segra.Backend.Media
         {
             public readonly SemaphoreSlim Lock = new(1, 1);
             public int SavedFiles;
-            // Where the next file starts in the recording, measured from the saved files
+            // Fall back to the measured duration only if a split had no timestamp.
             public TimeSpan NextStart;
         }
 
@@ -144,7 +144,9 @@ namespace Segra.Backend.Media
                     int i = progress.SavedFiles;
                     // Where the next file starts by the clock, for when this one can't be measured
                     TimeSpan? nextStart = i + 1 < files.Count ? files[i + 1].Start : null;
-                    progress.NextStart = await SaveSplitFileAsync(session, files[i].Path, progress.NextStart, nextStart, igdbId, keepOnlyBookmarked, saved);
+                    // Keep the same origin used by the live player and its links.
+                    TimeSpan start = files[i].Start > TimeSpan.Zero ? files[i].Start : progress.NextStart;
+                    progress.NextStart = await SaveSplitFileAsync(session, files[i].Path, start, nextStart, igdbId, keepOnlyBookmarked, saved);
                 }
                 return saved;
             }
@@ -158,8 +160,6 @@ namespace Segra.Backend.Media
         private static async Task<TimeSpan> SaveSplitFileAsync(Recording session, string file, TimeSpan fileStart, TimeSpan? nextStart, int? igdbId, bool keepOnlyBookmarked, List<SplitSession> saved)
         {
             Log.Information($"Saving {file}");
-            List<GameMatch> allMatches = session.GetMatches();
-            List<Bookmark> allBookmarks = session.GetBookmarks();
             bool splitIntoMatches = session.SplitIntoMatches;
             if (!File.Exists(file))
             {
@@ -167,11 +167,15 @@ namespace Segra.Backend.Media
                 return nextStart ?? fileStart;
             }
             await EnsureFileReady(file);
+            await session.PendingLinksAsync();
+            List<GameMatch> allMatches = session.GetMatches();
+            List<Bookmark> allBookmarks = session.GetBookmarks();
             TimeSpan duration = await FFmpegService.GetVideoDuration(file);
             if (duration <= TimeSpan.Zero)
             {
                 Log.Warning($"Could not read the length of {file}, saving it without matches");
-                if (await SaveWholeAsync(session, file, fileStart, nextStart ?? fileStart, [], [], igdbId) is SplitSession unplaced)
+                var unplacedBookmarks = allBookmarks.Select(b => b.ForFile(fileStart, nextStart)).OfType<Bookmark>().ToList();
+                if (await SaveWholeAsync(session, file, fileStart, nextStart ?? fileStart, unplacedBookmarks, [], igdbId) is SplitSession unplaced)
                     saved.Add(unplaced);
                 return nextStart ?? fileStart;
             }
@@ -188,10 +192,17 @@ namespace Segra.Backend.Media
                     return shifted;
                 })
                 .ToList();
+            // A point belongs to the file which was current when it was
+            // created. Ranges can straddle the split and belong to both.
             List<Bookmark> bookmarks = allBookmarks
-                .Where(b => b.Time >= offset && b.Time < fileEnd)
-                .Select(b => b.AtTime(b.Time - offset))
+                .Select(b => b.ForFile(offset, nextStart ?? fileEnd))
+                .OfType<Bookmark>()
                 .ToList();
+            foreach (var b in bookmarks)
+            {
+                if (b.Time > duration) b.Time = duration;
+                if (b.ClipStart > duration) b.ClipStart = duration;
+            }
             bool hasManualBookmark = bookmarks.Any(b => b.Type == BookmarkType.Manual);
 
             // Menus between matches, or a file without the manual bookmark it needs to be kept

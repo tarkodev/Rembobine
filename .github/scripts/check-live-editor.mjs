@@ -85,7 +85,10 @@ export async function checkLiveEditor(page, session) {
   const second = await sent("OpenRecordingSnapshot",1);
   assert.notEqual(first.requestId, second.requestId);
   await receive("RecordingSnapshotReady", {requestId:first.requestId, session});
-  const snapshot = {...session, ...recording, id:"live-test", type:"Session"};
+  const activeFile = { filePath: "X:/second.mp4", startSeconds: 97200, bookmarks: [] };
+  const split = { ...recording, activeFile };
+  await receive("State", { recording:split });
+  const snapshot = {...session, ...recording, id:"live-test", type:"Session", filePath:activeFile.filePath};
   await receive("RecordingSnapshotReady", {requestId:second.requestId,session:snapshot});
   await page.waitForFunction(() => document.querySelector("video")?.readyState >= 2);
   await page.locator("video").first().evaluate(async video => {
@@ -106,5 +109,26 @@ export async function checkLiveEditor(page, session) {
   assert.deepEqual(await sent("AddBookmark",1),edit);
   await receive("BookmarkEditResult",{contentId:snapshot.id,id:edit.Id,saved:true,bookmark:{id:edit.Id,type:"Manual",time:"00:00:02.5000000"}});
   await marker.waitFor();
-  console.log("Recovery acknowledgments, reconnect, failed live open, retry and live bookmarks passed.");
+  // A new screenshot in a 27-hour recording must appear inside file two at
+  // its local timestamp. Following its reverse link must not jump to the end.
+  const mark = { id: 604, time: "00:00:04", type: "ScreenshotSaved", mediaId: "test-frame" };
+  const photo = { mediaId: mark.mediaId, fileName: "second.png", filePath: "X:/second.png", title: "Split frame",
+    game: recording.game, isImported: false, createdAt: session.createdAt, fileSizeBytes: 200 };
+  await receive("State", { recording:{ ...split, bookmarks:[{ ...mark, time:"1.03:00:04" }],
+    activeFile: { ...activeFile, bookmarks:[mark] } }, screenshots:[photo], content:[session] });
+  await page.locator('[data-bookmark-control="604"]').first().click();
+  await button("Open Screenshot").click();
+  await page.getByRole("img", {name: "Split frame", exact: true}).waitFor();
+  await page.locator("header").getByRole("button", {name:"Tools"}).click();
+  await button("Open Full Session").click();
+  const linked = await sent("OpenRecordingSnapshot",2);
+  assert.equal(linked.filePath, recording.filePath);
+  assert.equal(linked.expectedFile, activeFile.filePath);
+  assert.equal(linked.bookmarkTime, 97204);
+  await receive("RecordingSnapshotReady", {requestId:linked.requestId,session:{...snapshot,id:"live-next",bookmarks:[mark]}});
+  await page.waitForFunction(() => {
+    const v = document.querySelector("video");
+    return v?.readyState >= 2 && !v.seeking && v.currentTime >= 3.99 && v.currentTime < 4.5;
+  });
+  console.log("Recovery acknowledgments, reconnect, live opens, bookmarks and split screenshot navigation passed.");
 }

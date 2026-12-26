@@ -1435,6 +1435,28 @@ namespace Segra.Backend.Core.Models
             }
         }
 
+        // Attach a link to the same file the player opened, while keeping the
+        // point returned to the viewer on its local timeline.
+        internal PendingMediaBookmark? BeginSnapshotLink(Content snapshot, Bookmark local, out Bookmark absolute)
+        {
+            absolute = local;
+            lock (_filesLock)
+            {
+                var (path, start) = CurrentFile;
+                if (path == null || !VideoAccess.Same(path, snapshot.FilePath) ||
+                    snapshot.RecordingStartedAt?.ToUniversalTime() != StartTime.ToUniversalTime() + start ||
+                    local.Time < TimeSpan.Zero || local.Time > snapshot.Duration) return null;
+                absolute = local.AtTime(start + local.Time, preserveId: true);
+                return BeginLinkedBookmark(absolute);
+            }
+        }
+
+        // Wait for links reserved before a file split. The new file keeps accepting saves.
+        internal Task PendingLinksAsync()
+        {
+            lock (_bookmarksLock) return Task.WhenAll(_pendingLinkedBookmarks);
+        }
+
         internal Task FinishLinkedBookmarksAsync()
         {
             lock (_bookmarksLock)
@@ -1451,6 +1473,18 @@ namespace Segra.Backend.Core.Models
 
             internal Recording Recording => recording;
             internal Task Finished => _finished.Task;
+
+            internal void CompleteReplay(string mediaId, DateTime endedAt, TimeSpan duration)
+            {
+                var end = endedAt - recording.StartTime;
+                if (end > TimeSpan.Zero && duration > TimeSpan.Zero)
+                {
+                    bookmark.Time = end;
+                    bookmark.ClipStart = end > duration ? end - duration : TimeSpan.Zero;
+                    bookmark.ClipOffset = duration > end ? (duration - end).TotalSeconds : 0;
+                }
+                Complete(mediaId);
+            }
 
             internal void Complete(string? mediaId)
             {
@@ -1559,6 +1593,23 @@ namespace Segra.Backend.Core.Models
             lock (_filesLock)
             {
                 return [(FilePath!, TimeSpan.Zero), .. _splitFiles];
+            }
+        }
+
+        internal record FileLinks(string FilePath, double StartSeconds, Bookmark[] Bookmarks);
+
+        // The game clock spans every file. Links in the current player's
+        // timeline are local to the active file, including after a split.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public FileLinks? ActiveFile
+        {
+            get
+            {
+                var (path, start) = CurrentFile;
+                if (path == null || start <= TimeSpan.Zero) return null;
+                return new FileLinks(path, start.TotalSeconds, GetBookmarks()
+                    .Where(b => b.MediaId != null)
+                    .Select(b => b.ForFile(start, null)).OfType<Bookmark>().ToArray());
             }
         }
 

@@ -111,9 +111,10 @@ try {
         $snap.Bookmarks[0].Time.TotalSeconds -ne 2.5 -or $rec.GetBookmarks()[0].Id -ne 17) { throw 'Wrong live session clock' }
     Invoke-Bookmark @{ContentId=$snap.Id;Id=17} -Delete
     if ($rec.GetBookmarks().Count -or $snap.Bookmarks.Count) { throw 'Live bookmark removal failed' }
-    $rec.AddSplitFile((Join-Path $folder 'later.mp4'),[timespan]::FromHours(28))
+    . (Join-Path $PSScriptRoot 'check-live-links.ps1')
+    $beforeStale = $rec.GetBookmarks().Count
     Invoke-Bookmark @{ContentId=$snap.Id;Type='Manual';TimeUs=3000000;Id=18}
-    if ($rec.GetBookmarks().Count) { throw 'Stale snapshot affected a new part' }
+    if ($rec.GetBookmarks().Count -ne $beforeStale) { throw 'Stale snapshot affected a new part' }
     Write-Host 'Live bookmark creation, split offsets, removal and stale-snapshot rejection passed.'
 
     $live = $assembly.GetType('Segra.Backend.Media.LiveMp4',$true)

@@ -74,8 +74,7 @@ internal static class InterruptedRecording
             RecordingStartedAt = recording.StartTime.ToUniversalTime() + start,
             AudioTrackNames = recording.AudioTrackNames,
             AudioTrackTypes = recording.AudioTrackTypes,
-            Bookmarks = recording.GetBookmarks().Where(b => b.Time >= start && (!end.HasValue || b.Time < end))
-                .Select(b => b.AtTime(b.Time - start)).ToList(),
+            Bookmarks = recording.GetBookmarks().Select(b => b.ForFile(start, end)).OfType<Bookmark>().ToList(),
             Matches = recording.GetMatches().Where(m => m.EndTime > start && (!end.HasValue || m.StartTime < end))
                 .Select(m => m.Shifted(-start)).ToList()
         }, synchronizedCamera ?? recording.Webcam, synchronizedCamera != null);

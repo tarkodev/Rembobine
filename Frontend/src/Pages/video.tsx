@@ -2066,9 +2066,10 @@ export default function VideoComponent({ video }: { video: Content }) {
     const snapshot = bookmarks.filter(
       (b) => !bookmarkMediaNames[b.type] || !b.mediaId || getBookmarkMedia(b),
     );
+    const liveFile = recording?.activeFile ?? recording;
     const source =
-      recording?.filePath === video.filePath
-        ? recording
+      liveFile?.filePath === video.filePath
+        ? liveFile
         : appState.content.find((c) => c.type === 'Session' && c.filePath === video.filePath);
     const ids = new Set(snapshot.map((b) => b.id));
     const added = source?.bookmarks?.filter(
