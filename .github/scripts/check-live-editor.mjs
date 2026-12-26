@@ -88,7 +88,7 @@ export async function checkLiveEditor(page, session) {
   const activeFile = { filePath: "X:/second.mp4", startSeconds: 97200, bookmarks: [] };
   const split = { ...recording, activeFile };
   await receive("State", { recording:split });
-  const snapshot = {...session, ...recording, id:"live-test", type:"Session", filePath:activeFile.filePath};
+  const snapshot = {...session, ...recording, id:"live-test", type:"Session", filePath:activeFile.filePath, recordingStartedAt:"2026-01-03T08:01:00Z"};
   await receive("RecordingSnapshotReady", {requestId:second.requestId,session:snapshot});
   await page.waitForFunction(() => document.querySelector("video")?.readyState >= 2);
   await page.locator("video").first().evaluate(async video => {
@@ -97,6 +97,13 @@ export async function checkLiveEditor(page, session) {
     video.currentTime = 2.5;
     await done;
   });
+  await receive("WaveformFailed", {id:snapshot.id, type:snapshot.type});
+  await button("Retry waveform").click();
+  assert.equal((await sent("RetryWaveform")).Id, snapshot.id);
+  await receive("WaveformProgress", {id:snapshot.id, type:snapshot.type,percent:45});
+  await page.getByText("Preparing audio waveform 45%").waitFor();
+  await receive("WaveformCreated", {id:snapshot.id, type:snapshot.type});
+  await button("Retry waveform").waitFor({state:"detached"});
   await button("Add bookmark").click();
   const edit = await sent("AddBookmark");
   assert.equal(edit.ContentId, snapshot.id);
@@ -109,6 +116,7 @@ export async function checkLiveEditor(page, session) {
   assert.deepEqual(await sent("AddBookmark",1),edit);
   await receive("BookmarkEditResult",{contentId:snapshot.id,id:edit.Id,saved:true,bookmark:{id:edit.Id,type:"Manual",time:"00:00:02.5000000"}});
   await marker.waitFor();
+  await button("Add Segment").click();
   // A new screenshot in a 27-hour recording must appear inside file two at
   // its local timestamp. Following its reverse link must not jump to the end.
   const mark = { id: 604, time: "00:00:04", type: "ScreenshotSaved", mediaId: "test-frame" };
@@ -116,6 +124,14 @@ export async function checkLiveEditor(page, session) {
     game: recording.game, isImported: false, createdAt: session.createdAt, fileSizeBytes: 200 };
   await receive("State", { recording:{ ...split, bookmarks:[{ ...mark, time:"1.03:00:04" }],
     activeFile: { ...activeFile, bookmarks:[mark] } }, screenshots:[photo], content:[session] });
+  await page.locator('[data-bookmark-control="604"]').first().click();
+  await button("Open Screenshot").click();
+  await page.getByRole("img", {name: "Split frame", exact: true}).waitFor();
+  const views = () => page.evaluate(() => window.testMessages.filter(m => m.Method === "VideoViewState").at(-1).Parameters.Views);
+  assert.deepEqual(await views(),[snapshot.filePath]);
+  await button("Back").click();
+  await page.waitForFunction(() => document.querySelector("video")?.readyState >= 2);
+  assert.deepEqual(await views(),[snapshot.filePath]);
   await page.locator('[data-bookmark-control="604"]').first().click();
   await button("Open Screenshot").click();
   await page.getByRole("img", {name: "Split frame", exact: true}).waitFor();
@@ -130,5 +146,16 @@ export async function checkLiveEditor(page, session) {
     const v = document.querySelector("video");
     return v?.readyState >= 2 && !v.seeking && v.currentTime >= 3.99 && v.currentTime < 4.5;
   });
-  console.log("Recovery acknowledgments, reconnect, live opens, bookmarks and split screenshot navigation passed.");
+  await page.keyboard.press("Escape");
+  await page.getByRole("img", {name: "Split frame", exact: true}).waitFor();
+  assert.deepEqual(await views(),[snapshot.filePath]);
+  await button("Back").click();
+  await page.waitForFunction(() => document.querySelector("video")?.currentSrc.includes("live=live-next"));
+  await page.getByRole("button", {name:/^Create Clips?$/}).click();
+  const draft = (await sent("CreateClip")).Segments[0];
+  assert.equal(draft.contentId,"live-next");
+  assert.equal(draft.startTime, 2.5);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => window.testMessages.filter(m => m.Method === "VideoViewState").at(-1).Parameters.Views.length === 0);
+  console.log("Recovery acknowledgments, reconnect, live opens, waveform retry, view lifetime, bookmarks and split screenshot navigation passed.");
 }

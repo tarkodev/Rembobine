@@ -77,17 +77,34 @@ export const SegmentsProvider = ({ children }: { children: ReactNode }) => {
       const active = segments.find((draft) => draft.id === activeSegmentId);
       if (active?.contentId === result.sourceId && !rebaseSegments([active], result, clear).length)
         setActiveSegmentId((id) => (id === active.id ? null : id));
-    } else if (method === 'State' && Array.isArray(content.content)) {
-      const library: Content[] = content.content;
+    } else if (
+      (method === 'State' && Array.isArray(content.content)) ||
+      (method === 'RecordingSnapshotReady' && content.session)
+    ) {
+      const library: Content[] = method === 'State' ? content.content : [content.session];
       setSegments((drafts) => {
         let changed = false;
         const updated = drafts.map((draft) => {
-          const video = library.find((item) => item.id === draft.contentId);
-          if (!video || (video.filePath === draft.filePath && video.title === draft.title))
+          const video =
+            draft.contentId.startsWith('live-') && draft.recordingStartedAt
+              ? library.find(
+                  (item) =>
+                    item.type === 'Session' &&
+                    item.recordingStartedAt === draft.recordingStartedAt &&
+                    item.filePath.replace(/\\/g, '/') === draft.filePath.replace(/\\/g, '/'),
+                )
+              : library.find((item) => item.id === draft.contentId);
+          if (
+            !video ||
+            (video.id === draft.contentId &&
+              video.filePath === draft.filePath &&
+              video.title === draft.title)
+          )
             return draft;
           changed = true;
           return {
             ...draft,
+            contentId: video.id,
             title: video.title,
             fileName: video.fileName,
             filePath: video.filePath,

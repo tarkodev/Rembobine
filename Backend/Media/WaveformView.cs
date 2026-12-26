@@ -21,6 +21,12 @@ internal sealed class WaveformView
     private static Entry? cached;
     private static readonly System.Threading.Timer release = new(_ => Interlocked.Exchange(ref cached, null));
 
+    internal static void Release(string path)
+    {
+        if (Volatile.Read(ref cached) is { } entry && VideoAccess.Same(entry.Path, path))
+            Interlocked.CompareExchange(ref cached, null, entry);
+    }
+
     internal static async Task<byte[]> RenderAsync(string path, double totalWidth, int left, int width)
     {
         if (!double.IsFinite(totalWidth) || totalWidth <= 0 || totalWidth > int.MaxValue ||

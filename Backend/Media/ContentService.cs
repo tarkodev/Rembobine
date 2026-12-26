@@ -490,6 +490,15 @@ namespace Segra.Backend.Media
             }
         }
 
+        private static async Task<string> CacheIdentity(string path, Content.ContentType type, string id)
+        {
+            // The old filename-based migration creates caches before it assigns
+            // IDs. Current items must still own both their metadata and their MP4.
+            if (!Guid.TryParseExact(id, "N", out _) && !File.Exists(FolderNames.GetMetadataFilePath(type, id)))
+                return LibraryVideoIndex.ReadIdentity(path) ?? throw new IOException("Missing media for legacy cache.");
+            return (await PendingVideo.ReadPublished(path, type, id)).LibraryFileIdentity!;
+        }
+
         public static async Task CreateThumbnail(string filePath, Content.ContentType type, string? id)
         {
             using var job = VideoAccess.TryStartCache(filePath);
@@ -517,8 +526,10 @@ namespace Segra.Backend.Media
                     return;
                 }
 
+                var identity = await CacheIdentity(filePath, type, id);
                 temp = $"{thumbnailFilePath}.{Guid.NewGuid():N}.tmp.jpeg";
                 await FFmpegService.CreateThumbnailFile(filePath, temp, token: job.Token);
+                if (identity != await CacheIdentity(filePath, type, id)) return;
                 job.Token.ThrowIfCancellationRequested();
                 File.Move(temp, thumbnailFilePath, true);
                 Log.Information($"Thumbnail successfully created at: {thumbnailFilePath}");
@@ -561,11 +572,46 @@ namespace Segra.Backend.Media
             }
         }
 
-        public static async Task CreateWaveformFile(string videoFilePath, Content.ContentType type, string? id)
+        // A live cache belongs to one player snapshot. Closing it must never
+        // cancel a library job for the same recording or purge a neighbor.
+        internal sealed class LiveWaveform
+        {
+            private readonly CancellationTokenSource _stop = new();
+            private readonly Task _work;
+            internal CancellationToken Token => _stop.Token;
+            internal bool Finished => _work.IsCompleted;
+            internal (string Path, VideoFile.Stamp Stamp)? Published { get; set; }
+            internal LiveWaveform(Content source)
+            {
+                _work = Task.Run(() => CreateWaveformCore(source.FilePath, source.Type, source.Id, this));
+            }
+
+            internal async Task ReleaseAsync()
+            {
+                try
+                {
+                    await _stop.CancelAsync();
+                    await _work;
+                    if (Published is { } own)
+                    {
+                        WaveformView.Release(own.Path);
+                        if (File.Exists(own.Path)) VideoFile.RemoveUnindexed(own.Path, own.Stamp);
+                    }
+                }
+                catch (Exception ex) { Log.Warning(ex, "Unable to release a live waveform"); }
+                finally { _stop.Dispose(); }
+            }
+        }
+
+        public static Task CreateWaveformFile(string videoFilePath, Content.ContentType type, string? id) =>
+            CreateWaveformCore(videoFilePath, type, id, null);
+
+        private static async Task CreateWaveformCore(string videoFilePath, Content.ContentType type, string? id, LiveWaveform? live)
         {
             using var job = VideoAccess.TryStartCache(videoFilePath);
             if (job == null) return;
-            var token = job.Token;
+            using var linked = live == null ? null : CancellationTokenSource.CreateLinkedTokenSource(live.Token, job.Token);
+            var token = linked?.Token ?? job.Token;
             string? waveformJsonPathTemp = null;
             bool started = false, admitted = false;
             try
@@ -575,23 +621,6 @@ namespace Segra.Backend.Media
                     Log.Warning($"Skipping waveform for {videoFilePath}: no content id");
                     return;
                 }
-                if (!FFmpegService.FFmpegExists())
-                {
-                    Log.Error($"FFmpeg executable not found at: {FFmpegService.GetFFmpegPath()}");
-                    return;
-                }
-                if (!File.Exists(videoFilePath))
-                {
-                    Log.Error($"Video file not found at: {videoFilePath}");
-                    return;
-                }
-
-                string waveformFolderPath = FolderNames.GetWaveformsFolderPath(type);
-                if (!Directory.Exists(waveformFolderPath))
-                {
-                    Directory.CreateDirectory(waveformFolderPath);
-                }
-
                 if (!WaveformProgress.TryAdd((type, id), 0)) return;
                 started = true;
                 Task SendProgress(int percent) =>
@@ -605,8 +634,13 @@ namespace Segra.Backend.Media
                 await SendProgress(0);
                 await WaveformSlots.WaitAsync(token);
                 admitted = true;
+                if (!FFmpegService.FFmpegExists() || !File.Exists(videoFilePath))
+                    throw new FileNotFoundException("Missing waveform input or FFmpeg.");
+                string waveformFolderPath = FolderNames.GetWaveformsFolderPath(type);
+                Directory.CreateDirectory(waveformFolderPath);
                 waveformJsonPathTemp = PathUtils.Combine(waveformFolderPath, $"{id}.{Guid.NewGuid():N}.peaks.tmp");
                 string waveformJsonPath = FolderNames.GetWaveformFilePath(type, id);
+                var identity = live == null ? await CacheIdentity(videoFilePath, type, id) : null;
 
                 // Decode audio to raw mono 16-bit PCM at a modest sample rate for efficiency.
                 // A Full Mix track already contains every source, so only multi-track files
@@ -654,6 +688,7 @@ namespace Segra.Backend.Media
                     }
                 }, sampleRate, audioStreamCount, token);
 
+                if (data.Count == 0) throw new InvalidDataException("No audio samples for this waveform.");
                 Report(99);
 
                 var wrapper = new
@@ -668,8 +703,16 @@ namespace Segra.Backend.Media
                 };
                 await using (var output = new FileStream(waveformJsonPathTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
                     await JsonSerializer.SerializeAsync(output, wrapper, cancellationToken: token);
+                if (live == null && identity != await CacheIdentity(videoFilePath, type, id))
+                    throw new IOException("The source changed while its waveform was being prepared.");
                 token.ThrowIfCancellationRequested();
-                File.Move(waveformJsonPathTemp, waveformJsonPath, true);
+                if (live != null)
+                {
+                    var stamp = VideoFile.Inspect(waveformJsonPathTemp) ?? throw new IOException("Cannot verify the live waveform.");
+                    File.Move(waveformJsonPathTemp, waveformJsonPath);
+                    live.Published = (waveformJsonPath, stamp);
+                }
+                else File.Move(waveformJsonPathTemp, waveformJsonPath, true);
                 Log.Information($"Waveform JSON successfully created at: {waveformJsonPath}");
                 await MessageService.SendFrontendMessage("WaveformCreated", new { id, type = type.ToString() });
             }
@@ -677,6 +720,8 @@ namespace Segra.Backend.Media
             catch (Exception ex)
             {
                 Log.Error($"Error creating waveform JSON: {ex.Message}");
+                if (started && !token.IsCancellationRequested)
+                    await MessageService.SendFrontendMessage("WaveformFailed", new { id, type = type.ToString() });
             }
             finally
             {

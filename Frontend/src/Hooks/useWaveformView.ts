@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 
 // Request one byte per visible bar plus a viewport on either side. Scrolling
 // inside this buffer needs no redraw. Abort obsolete reads on seek or close.
@@ -9,6 +9,7 @@ export function useWaveformView(
   totalWidth: number,
   version: number,
 ) {
+  const [unavailable, setUnavailable] = useState<string | null>(null);
   useEffect(() => {
     const canvas = canvasRef.current;
     const scroller = scrollRef.current;
@@ -36,9 +37,11 @@ export function useWaveformView(
       fetch(`${url}&pixels=${totalWidth}&left=${left}&width=${width}`, { signal })
         .then(async (response) => {
           if (!response.ok || response.headers.get('content-type') !== 'application/octet-stream')
-            return;
+            throw new Error('Waveform unavailable');
           const bars = new Uint8Array(await response.arrayBuffer());
-          if (signal.aborted || bars.length !== width + 1) return;
+          if (signal.aborted) return;
+          if (bars.length !== width + 1) throw new Error('Incomplete waveform');
+          setUnavailable(null);
           canvas.width = width;
           canvas.style.left = `${left}px`;
           ctx.fillStyle = '#49515b';
@@ -48,10 +51,10 @@ export function useWaveformView(
             ctx.fillRect(i, canvas.height - height, 1, height);
           }
         })
-        .catch((error) => {
+        .catch(() => {
           if (!signal.aborted) {
             first = last = 0;
-            console.error('Error loading waveform', error);
+            setUnavailable(url);
           }
         });
     }
@@ -68,4 +71,5 @@ export function useWaveformView(
       scroller.removeEventListener('scroll', schedule);
     };
   }, [canvasRef, scrollRef, url, totalWidth, version]);
+  return !!url && unavailable === url;
 }

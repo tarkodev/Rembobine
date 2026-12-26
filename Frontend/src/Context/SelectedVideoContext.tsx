@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from 'react';
 import type { Content, Screenshot } from '../Models/types';
+import { sendMessageToBackend } from '../Utils/MessageUtils';
 
 export type LinkedMedia =
   | {
@@ -52,6 +53,58 @@ const SelectedVideoContext = createContext<SelectedVideoContextProps | undefined
 export const SelectedVideoProvider = ({ children }: { children: ReactNode }) => {
   const [selection, setSelection] = useState<VideoSelection>({ video: null, playlist: [] });
   const videoRef = useRef<HTMLVideoElement>(null);
+
+  // Keep the live index while a linked screenshot or clip has a Back link
+  // to the player. A closed history must not keep an entire day of media indexed.
+  const heldSnapshots = useRef(new Set<string>());
+  useEffect(() => {
+    const next = new Set<string>();
+    for (let item: VideoSelection | undefined = selection; item; item = item.previous) {
+      if (item.video?.id.startsWith('live-')) next.add(item.video.filePath);
+    }
+    for (const path of next) {
+      if (!heldSnapshots.current.has(path))
+        sendMessageToBackend('VideoViewState', { FilePath: path, Open: true });
+    }
+    for (const path of heldSnapshots.current) {
+      if (!next.has(path)) sendMessageToBackend('VideoViewState', { FilePath: path, Open: false });
+    }
+    heldSnapshots.current = next;
+  }, [selection]);
+
+  useEffect(
+    () => () => {
+      for (const path of heldSnapshots.current)
+        sendMessageToBackend('VideoViewState', { FilePath: path, Open: false });
+      heldSnapshots.current.clear();
+    },
+    [],
+  );
+
+  // Reopening a linked part builds a new index and invalidates the old player's
+  // ID. Preserve each history position, but use the current same-take snapshot.
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const { method, content } = (event as CustomEvent).detail;
+      if (method !== 'RecordingSnapshotReady') return;
+      const snapshot: Content = content.session;
+      if (!snapshot?.id.startsWith('live-') || !snapshot.recordingStartedAt) return;
+      function refresh(item: VideoSelection): VideoSelection {
+        const previous = item.previous && refresh(item.previous);
+        const old = item.video;
+        const video =
+          old?.id.startsWith('live-') &&
+          old.filePath === snapshot.filePath &&
+          old.recordingStartedAt === snapshot.recordingStartedAt
+            ? snapshot
+            : old;
+        return video === old && previous === item.previous ? item : { ...item, video, previous };
+      }
+      setSelection(refresh);
+    };
+    window.addEventListener('websocket-message', receive);
+    return () => window.removeEventListener('websocket-message', receive);
+  }, []);
 
   // A live snapshot is absent from the regular library State message. Keep
   // its confirmed edits even when it is on the Back stack.

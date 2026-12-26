@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using System.Web;
 using Segra.Backend.Auth;
+using Segra.Backend.App;
 using Segra.Backend.Media;
 using Segra.Backend.Shared;
 using Segra.Backend.Core.Models;
@@ -283,10 +284,21 @@ namespace Segra.Backend.Api
 
             if (fileName.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
             {
-                // The session being recorded is served through its rebuilt index
-                var live = LiveMp4.Find(fileName);
-                if (live != null && AppState.Instance.Recording?.CurrentFile.Path is string recordingPath && LiveMp4.SamePath(recordingPath, fileName))
+                // An older HTTP range request must never pick up bytes from a
+                // different index while the active file continues to grow.
+                if (query["live"] is string snapshotId &&
+                    AppState.Instance.Recording?.CurrentFile.Path is string recordingPath && VideoAccess.Same(recordingPath, fileName))
+                {
+                    LiveMp4? live;
+                    lock (VideoAccess.Gate)
+                        live = MessageService.LiveContent?.Id == snapshotId ? LiveMp4.Find(fileName) : null;
+                    if (live == null)
+                    {
+                        response.StatusCode = (int)HttpStatusCode.Gone;
+                        return;
+                    }
                     await StreamLiveVideo(live, context);
+                }
                 else
                     await StreamVideoFile(fileName, context, query["playback"] == "1");
             }

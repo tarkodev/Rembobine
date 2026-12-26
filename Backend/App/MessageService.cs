@@ -61,6 +61,7 @@ namespace Segra.Backend.App
             "BookmarkEditResult",
             "VideoFileRewritten",
             "WaveformCreated",
+            "WaveformFailed",
             "WaveformProgress",
             "RecoveryPrompt",
             "RecoveryResult",
@@ -196,7 +197,7 @@ namespace Segra.Backend.App
                                 await SendFrontendMessage("RecordingSnapshotFailed", new { requestId = snapshotRequestId, message = "The recording switched files. Retry after the previous part is saved." });
                                 break;
                             }
-                            if (!QueueSourceReads([snapshotPath, snapshotSource ?? snapshotPath], () =>
+                            if (!QueueSourceReads([snapshotPath, snapshotSource ?? expectedFile ?? snapshotPath], () =>
                                 HandleOpenRecordingSnapshot(snapshotPath, snapshotSource ?? expectedFile, snapshotRequestId, bookmarkTime)))
                                 await SendFrontendMessage("RecordingSnapshotFailed", new { requestId = snapshotRequestId, message = "Recording is being discarded." });
                             break;
@@ -495,7 +496,25 @@ namespace Segra.Backend.App
                             StorageService.UpdateRecordingDriveSpaceInState();
                             break;
                         case "GetWaveformProgress":
-                            await ContentService.SendActiveWaveforms();
+                            await SendWaveformState();
+                            break;
+                        case "RetryWaveform":
+                            var retryId = root.GetProperty("Parameters").GetProperty("Id").GetString();
+                            var retryVideo = AppState.Instance.Content.FirstOrDefault(c => c.Id == retryId);
+                            if (retryVideo != null && IsViewing(retryVideo.FilePath))
+                                ContentService.QueueWaveform(retryVideo.FilePath, retryVideo.Type, retryVideo.Id);
+                            else
+                            {
+                                lock (VideoAccess.Gate)
+                                {
+                                    if (LiveContent is { } snapshot && snapshot.Id == retryId && IsViewing(snapshot.FilePath)
+                                        && _snapshotWaveform is { Finished: true, Published: null } failed)
+                                    {
+                                        _snapshotWaveform = new(snapshot);
+                                        _ = failed.ReleaseAsync();
+                                    }
+                                }
+                            }
                             break;
                         case "NewConnection":
                             Log.Information("NewConnection command received.");
@@ -508,7 +527,7 @@ namespace Segra.Backend.App
                             await SendStateToFrontend("New connection");
                             await RecordingPreviewService.SendStateToFrontend();
 
-                            await ContentService.SendActiveWaveforms();
+                            await SendWaveformState();
                             await SessionCutService.SendActive();
 
                             // Empty until games.json has loaded, which sends the list itself
@@ -1157,6 +1176,8 @@ namespace Segra.Backend.App
         private static readonly HashSet<string> _views = new(VideoAccess.Paths);
         private static long _viewRevision;
         private static string? _openingFilePath;
+        private static ContentService.LiveWaveform? _snapshotWaveform;
+        private static readonly SemaphoreSlim SnapshotBuilder = new(1, 1);
 
         private static bool QueueSourceRead(string? path, Func<Task> read) =>
             QueueSourceReads(string.IsNullOrEmpty(path) ? [] : [path], read);
@@ -1221,13 +1242,61 @@ namespace Segra.Backend.App
 
         private static void OnViewClosed()
         {
-            _ = Task.Delay(2000).ContinueWith(_ => MatchSplitService.DeletePendingOriginal());
+            _ = Task.Delay(2000).ContinueWith(_ =>
+            {
+                ReleaseClosedSnapshot();
+                MatchSplitService.DeletePendingOriginal();
+            });
             BackgroundWork.ScheduleMemoryRelease();
+        }
+
+        private static async Task SendWaveformState()
+        {
+            await ContentService.SendActiveWaveforms();
+            string? method = null;
+            Content? item;
+            lock (VideoAccess.Gate)
+            {
+                item = LiveContent;
+                if (_snapshotWaveform is { Finished: true } waveform)
+                    method = waveform.Published == null ? "WaveformFailed" : "WaveformCreated";
+            }
+            if (method != null && item != null)
+                await SendFrontendMessage(method, new { id = item.Id, type = item.Type.ToString() });
+        }
+
+        private static void ReleaseClosedSnapshot()
+        {
+            ContentService.LiveWaveform? old;
+            lock (VideoAccess.Gate)
+            {
+                if (LiveContent == null || IsViewing(LiveContent.FilePath)) return;
+                // Keep the small bookmark snapshot for an export that is in flight.
+                // Each open HTTP response owns its own reference until its last byte.
+                LiveMp4.Current = null;
+                old = _snapshotWaveform;
+                _snapshotWaveform = null;
+            }
+            if (old != null) _ = old.ReleaseAsync();
+            BackgroundWork.ScheduleMemoryRelease();
+        }
+
+        // Two launch surfaces can request the same large index at once. Never
+        // let the older result arrive late and replace the active player's index.
+        private static async Task HandleOpenRecordingSnapshot(string expectedPath, string? expectedFile, int requestId, double bookmarkTime)
+        {
+            if (!SnapshotBuilder.Wait(0))
+            {
+                await SendFrontendMessage("RecordingSnapshotFailed", new { requestId, message = "Another recording view is opening. Retry in a moment." });
+                return;
+            }
+            try { await OpenSnapshot(expectedPath, expectedFile, requestId, bookmarkTime); }
+            finally { SnapshotBuilder.Release(); }
         }
 
         // Builds a normal MP4 index for the in-progress Hybrid MP4 session, served without copying the file.
         // A session that is still being saved is complete on disk and served as is.
-        private static async Task HandleOpenRecordingSnapshot(string expectedPath, string? expectedFile, int requestId, double bookmarkTime)
+        private static async Task OpenSnapshot(string expectedPath, string? expectedFile, int requestId, double bookmarkTime)
         {
             var recording = AppState.Instance.Recording;
             bool finished = recording?.FilePath != expectedPath;
@@ -1249,15 +1318,7 @@ namespace Segra.Backend.App
 
             try
             {
-                string waveformDir = FolderNames.GetWaveformsFolderPath(Content.ContentType.Session);
-                if (Directory.Exists(waveformDir))
-                {
-                    foreach (var old in Directory.GetFiles(waveformDir, "live-*.peaks.json"))
-                    {
-                        try { File.Delete(old); } catch { }
-                    }
-                }
-
+                LiveMp4? live = null;
                 long dataLength;
                 TimeSpan duration;
                 if (finished)
@@ -1268,7 +1329,7 @@ namespace Segra.Backend.App
                 else
                 {
                     var started = DateTime.Now;
-                    var live = LiveMp4.TryBuild(source);
+                    live = LiveMp4.TryBuild(source);
                     // A just-saved bookmark can be in the fragment OBS is still writing.
                     for (int retry = 0; retry < 3 && (live == null || live.Duration.TotalSeconds < bookmarkTime); retry++)
                     {
@@ -1278,7 +1339,9 @@ namespace Segra.Backend.App
                     }
                     if (live == null)
                         throw new InvalidDataException("The recording has no complete fragments yet");
-                    LiveMp4.Current = live;
+                    if (!ReferenceEquals(recording, AppState.Instance.Recording) ||
+                        recording.CurrentFile.Path is not string currentPath || !VideoAccess.Same(source, currentPath))
+                        throw new IOException("The recording changed files during indexing.");
                     Log.Information($"Live index built in {(DateTime.Now - started).TotalMilliseconds:F0} ms ({live.Duration}, {live.Header.Length / 1024} KB index)");
                     dataLength = live.DataLength;
                     duration = live.Duration;
@@ -1302,17 +1365,18 @@ namespace Segra.Backend.App
                     AudioTrackNames = recording.AudioTrackNames,
                     AudioTrackTypes = recording.AudioTrackTypes,
                 };
+                ContentService.LiveWaveform? old;
                 lock (VideoAccess.Gate)
                 {
+                    LiveMp4.Current = live;
                     LiveContent = content;
                     _openingFilePath = VideoAccess.Key(source);
+                    old = _snapshotWaveform;
+                    _snapshotWaveform = Settings.Instance.ShowAudioWaveformInTimeline ? new(content) : null;
                 }
-                await SendFrontendMessage("RecordingSnapshotReady", new { requestId, session = content });
+                if (old != null) _ = old.ReleaseAsync();
                 _ = ReleaseUnopenedSnapshot(content);
-
-                // The video page refetches its waveform on WaveformCreated
-                if (Settings.Instance.ShowAudioWaveformInTimeline)
-                    _ = Task.Run(() => ContentService.CreateWaveformFile(source, Content.ContentType.Session, content.Id));
+                await SendFrontendMessage("RecordingSnapshotReady", new { requestId, session = content });
             }
             catch (Exception ex)
             {
@@ -1336,6 +1400,7 @@ namespace Segra.Backend.App
                     return;
                 _openingFilePath = null;
             }
+            ReleaseClosedSnapshot();
             MatchSplitService.DeletePendingOriginal();
         }
 

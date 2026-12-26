@@ -84,6 +84,7 @@ export default function SourceMediaActions({
           addSegment({
             id: Date.now(),
             contentId: source.id,
+            recordingStartedAt: source.recordingStartedAt,
             type: source.type,
             startTime: link.start,
             endTime: link.end,

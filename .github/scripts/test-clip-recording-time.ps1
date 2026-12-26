@@ -133,6 +133,8 @@ try {
     $reclip = Invoke-Export @{ id = 4; contentId = $combined.Id; startTime = 1.25; endTime = 3.2 }
     Assert-Events $reclip @('Kill@0.25','Goal@1.5')
 
+    # Finish the scheduled edits before injecting a legacy profile or taking hashes.
+    [void]$embeddedMetadata::FlushAsync().GetAwaiter().GetResult()
     # Simulate old exports: keep the parent-child provenance and a bookmark added by the player.
     $metadataFolder = $assembly.GetType('Segra.Backend.Shared.FolderNames', $true)
     foreach ($item in $state.Content) {
@@ -220,13 +222,18 @@ try {
     $sourceB.Game = 'Blocked'
     $blocked = Join-Path $library 'Clips' 'Blocked'
     [IO.File]::WriteAllText($blocked, 'unrelated')
+    [void]$embeddedMetadata::FlushAsync().GetAwaiter().GetResult()
     $savedBefore = (Get-FileHash -LiteralPath $sourceB.FilePath).Hash
+    $neighbor = $metadataFolder::GetMetadataFilePath($sourceB.Type,$sourceB.Id)
+    $neighborBefore = (Get-FileHash -LiteralPath $neighbor).Hash
     $earlier = Invoke-Export @($session, $replay) 'separate' 1
+    [void]$embeddedMetadata::FlushAsync().GetAwaiter().GetResult()
     $links = @($state.Content | Where-Object Id -eq $sessionId | ForEach-Object {$_.GetBookmarks()} | Where-Object MediaId -eq $earlier.Id)
     if (![IO.File]::Exists($earlier.FilePath) -or $links.Count -ne 1 -or [IO.File]::ReadAllText($blocked) -ne 'unrelated' -or
         (Get-ChildItem -LiteralPath $library -Filter '*.partial' -Recurse -Force)) { throw 'Partial export lost its completed clip or link' }
     # The source MP4 can legitimately acquire a linked chapter during export.
-    if (!(Test-Path -LiteralPath $sourceA.FilePath) -or (Get-FileHash -LiteralPath $sourceB.FilePath).Hash -ne $savedBefore) {
+    if (!(Test-Path -LiteralPath $sourceA.FilePath) -or (Get-FileHash -LiteralPath $neighbor).Hash -ne $neighborBefore -or
+        (Get-FileHash -LiteralPath $sourceB.FilePath).Hash -ne $savedBefore) {
         throw 'A failed segment changed the unrelated source'
     }
     Write-Output 'A later publication failure kept the completed clip, its bookmark and neighboring files.'

@@ -122,8 +122,15 @@ const fetchThumbnailAtTime = async (videoPath: string, timeInSeconds: number): P
     throw new Error(`Failed to fetch thumbnail: ${response.statusText}`);
   }
 
+  // Like the instant canvas thumbnail, let the segment own the bytes.
+  // Removed or superseded drafts should not leave a Blob URL registered.
   const blob = await response.blob();
-  return URL.createObjectURL(blob);
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => resolve(reader.result as string);
+    reader.readAsDataURL(blob);
+  });
 };
 
 export default function VideoComponent({ video }: { video: Content }) {
@@ -222,6 +229,7 @@ export default function VideoComponent({ video }: { video: Content }) {
   const waveformCanvasRef = useRef<HTMLCanvasElement>(null);
   const [waveformPercent, setWaveformPercent] = useState<number | null>(null);
   const [waveformVersion, setWaveformVersion] = useState(0);
+  const [waveformFailed, setWaveformFailed] = useState(false);
 
   // Audio tracks
   const audioTracks = useAudioTracks(videoRef, video);
@@ -578,7 +586,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     settings.showAudioWaveformInTimeline && (!video.id.startsWith('live-') || waveformVersion > 0)
       ? `${getContentFileUrl(waveformPath)}&type=${video.type.toLowerCase()}`
       : null;
-  useWaveformView(
+  const waveformMissing = useWaveformView(
     waveformCanvasRef,
     scrollContainerRef,
     waveformUrl,
@@ -619,8 +627,6 @@ export default function VideoComponent({ video }: { video: Content }) {
       // Only apply if this is the latest request for this segment
       if (thumbnailReqTokenRef.current.get(id) === nextToken) {
         setSegmentThumbnail(id, thumbnailUrl);
-      } else {
-        URL.revokeObjectURL(thumbnailUrl);
       }
     } catch {
       if (thumbnailReqTokenRef.current.get(id) === nextToken) {
@@ -1499,6 +1505,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     const newSegment: Segment = {
       id: Date.now(),
       contentId: video.id,
+      recordingStartedAt: video.recordingStartedAt,
       type: video.type,
       startTime: start,
       endTime: end,
@@ -1674,13 +1681,17 @@ export default function VideoComponent({ video }: { video: Content }) {
       if (content?.id !== video.id || content.type?.toLowerCase() !== video.type.toLowerCase())
         return;
       if (method === 'WaveformProgress') setWaveformPercent(content.percent ?? null);
+      if (method === 'WaveformFailed') setWaveformFailed(true);
       if (method === 'WaveformCreated') {
+        setWaveformFailed(false);
         setWaveformPercent(null);
         setWaveformVersion((v) => v + 1);
       }
     };
 
     setWaveformPercent(null);
+    setWaveformFailed(false);
+    setWaveformVersion(0);
     window.addEventListener('websocket-message', handleMessage as EventListener);
     sendMessageToBackend('GetWaveformProgress');
     return () => window.removeEventListener('websocket-message', handleMessage as EventListener);
@@ -2807,6 +2818,23 @@ export default function VideoComponent({ video }: { video: Content }) {
               </div>
             </div>
           </div>
+          {settings.showAudioWaveformInTimeline &&
+            waveformPercent === null &&
+            (waveformFailed || waveformMissing) && (
+              <div role="status" className="flex shrink-0 items-center gap-2 px-2 text-xs">
+                <span>Audio waveform unavailable</span>
+                <button
+                  className="link link-primary py-1"
+                  onClick={() => {
+                    if (video.id.startsWith('live-') && !waveformFailed)
+                      setWaveformVersion((v) => v + 1);
+                    else sendMessageToBackend('RetryWaveform', { Id: video.id });
+                  }}
+                >
+                  Retry waveform
+                </button>
+              </div>
+            )}
           {settings.showAudioWaveformInTimeline && waveformPercent !== null && (
             <div className="flex shrink-0 items-center gap-2 px-2 text-xs tabular-nums">
               <span>Preparing audio waveform {waveformPercent}%</span>

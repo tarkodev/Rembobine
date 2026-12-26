@@ -89,6 +89,12 @@ try {
     if ($files::DeleteContent($changed.Path,$session,$changed.Id,$false,$false).GetAwaiter().GetResult() -or
         (Get-FileHash -LiteralPath $changed.Path).Hash -ne $digest) { throw 'A stale card deleted a replacement video' }
 
+    $thumb = $folders::GetThumbnailFilePath($session,$changed.Id)
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($thumb)) | Out-Null
+    [IO.File]::WriteAllText($thumb,'original')
+    [void]$files::CreateThumbnail($changed.Path,$session,$changed.Id).GetAwaiter().GetResult()
+    if ([IO.File]::ReadAllText($thumb) -ne 'original') { throw 'Wrong thumbnail after source replacement' }
+
     $unknown = Join-Path $game 'untracked.mp4'
     $note = Join-Path $game 'notes.txt'
     [IO.File]::Copy($sample,$unknown)
@@ -162,6 +168,7 @@ try {
     [void]$wave.GetAwaiter().GetResult()
     if ([IO.File]::Exists($long) -or (Get-ChildItem -LiteralPath $cache -File -Recurse -Filter "$id*")) { throw 'Orphan cache left after waveform' }
     Write-Output 'Concurrent waveform deletion passed without leaving files.'
+    & (Join-Path $PSScriptRoot 'check-live-cache.ps1')
     & (Join-Path $PSScriptRoot 'check-output-integrity.ps1')
     & (Join-Path $PSScriptRoot 'check-recorder.ps1')
     & (Join-Path $PSScriptRoot 'check-screenshot-links.ps1')

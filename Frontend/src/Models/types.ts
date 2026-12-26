@@ -26,6 +26,7 @@ export interface Content {
   fileSizeKb: number;
   duration: string;
   createdAt: string;
+  recordingStartedAt?: string;
   exportedAt?: string | null;
   uploadUrl?: string;
   igdbId?: number;
@@ -673,6 +674,7 @@ export const initialSettings: Settings = {
 export interface Segment {
   id: number;
   contentId: string;
+  recordingStartedAt?: string;
   type: ContentType;
   startTime: number;
   endTime: number;

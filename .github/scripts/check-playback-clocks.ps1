@@ -79,6 +79,26 @@ try {
     [IO.File]::WriteAllBytes($clockFile,$raw[0..($pos+3)])
     Assert-PlaybackRange '' 200 $raw[0..($pos+3)]
     Write-Output 'Legacy audio clock, raw stream, partial and suffix requests, changed and truncated files passed.'
+
+    # Reopening a growing file changes offsets. A late byte range from the old player
+    # must not be answered with the new index, or leak into a copy of the raw file.
+    $growing = $rec.CurrentFile.Item1
+    [IO.File]::WriteAllBytes($growing,[byte[]]@(1,2,3,4))
+    $index = [Activator]::CreateInstance($live)
+    $index.SourcePath = $growing
+    $index.Header = [byte[]]@(55,56,57)
+    $index.DataLength = 4
+    $live::Current = $index
+    $snap.FilePath = $growing
+    $endpoint = "http://localhost:$port/api/content?input=" + [Uri]::EscapeDataString($growing)
+    $rawSource = $endpoint
+    Assert-PlaybackRange '' 200 ([byte[]]@(1,2,3,4)) -Original
+    $endpoint = "$rawSource&live=$($snap.Id)"
+    Assert-PlaybackRange 'bytes=1-4' 206 ([byte[]]@(56,57,1,2)) -Original
+    $endpoint = "$rawSource&live=live-obsolete"
+    Assert-PlaybackRange 'bytes=1-4' 410 @() -Original
+    $live::Current = $null
+    Write-Output 'Live ranges, raw download and stale snapshot rejection passed.'
 } finally {
     $client.Dispose()
     [void]$state.Content.Remove($entry)
