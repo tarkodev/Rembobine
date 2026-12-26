@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <UpstreamSegraTag>v2.1.0-beta.2</UpstreamSegraTag>
+    <UpstreamSegraCommit>ab99d533fda09fe8e84bd551f6f4d04a46801b41</UpstreamSegraCommit>
+  </PropertyGroup>
+</Project>

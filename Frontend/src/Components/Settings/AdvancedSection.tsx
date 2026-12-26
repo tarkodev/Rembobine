@@ -4,6 +4,7 @@ import DropdownSelect from '../DropdownSelect';
 import { Settings as SettingsType } from '../../Models/types';
 import { sendMessageToBackend } from '../../Utils/MessageUtils';
 import Button from '../Button';
+import { useUpdate } from '../../Context/UpdateContext';
 import { useAppState } from '../../Context/AppStateContext';
 
 interface AdvancedSectionProps {
@@ -11,7 +12,6 @@ interface AdvancedSectionProps {
   updateSettings: (updates: Partial<SettingsType>) => void;
   openReleaseNotesModal: (version: string | null) => void;
   checkForUpdates: () => void;
-  // False on Linux (Flatpak): show update guidance instead of the in-app updater controls.
   canSelfUpdate: boolean;
 }
 
@@ -37,12 +37,34 @@ export default function AdvancedSection({
   canSelfUpdate,
 }: AdvancedSectionProps) {
   const appState = useAppState();
+  const { localBuild, revision, segraVersion } = useUpdate();
+  const buildName = localBuild
+    ? 'Local build' + (revision ? ' · ' + revision : '')
+    : __APP_VERSION__ === 'Developer Preview'
+      ? __APP_VERSION__
+      : 'v' + __APP_VERSION__;
 
   return (
     <>
       <div className="p-4 bg-base-300 rounded-lg shadow-md border border-base-400">
         <h2 className="text-xl font-semibold mb-4">Updates</h2>
-        {!canSelfUpdate && (
+        <div className="mb-4 text-sm flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="font-medium">Rembobine · {buildName}</span>
+          {segraVersion && (
+            <span className="badge badge-outline text-xs">Segra {segraVersion}</span>
+          )}
+          {appState.installedOBSVersion && (
+            <span className="badge badge-outline text-xs">OBS {appState.installedOBSVersion}</span>
+          )}
+        </div>
+        {localBuild && (
+          <p className="text-sm mb-4 text-base-content/80">
+            Automatic updates are off for this build. Run{' '}
+            <code className="px-1 py-0.5 rounded bg-base-200 select-text">npm run segra</code> in
+            the Rembobine repository to check for upstream changes.
+          </p>
+        )}
+        {!canSelfUpdate && !localBuild && (
           <p className="text-sm opacity-70 mb-4">
             Rembobine updates automatically through Flatpak. To update now, run{' '}
             <code className="px-1 py-0.5 rounded bg-base-200">
@@ -52,7 +74,7 @@ export default function AdvancedSection({
           </p>
         )}
         {/* OBS Version is hidden when the recorder is fixed for this install (bundled or already downloaded) */}
-        {(canSelfUpdate || appState.availableOBSVersions.length > 0) && (
+        {!localBuild && (canSelfUpdate || appState.availableOBSVersions.length > 0) && (
           <div className="grid grid-cols-2 gap-4 mb-4">
             {canSelfUpdate && (
               <div className="form-control">
@@ -189,10 +211,6 @@ export default function AdvancedSection({
               <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span className="leading-none">Logs</span>
             </Button>
-          </div>
-          <div>
-            Rembobine{' '}
-            {__APP_VERSION__ === 'Developer Preview' ? __APP_VERSION__ : 'v' + __APP_VERSION__}
           </div>
         </div>
       </div>

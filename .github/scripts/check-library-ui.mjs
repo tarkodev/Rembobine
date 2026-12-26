@@ -6,6 +6,21 @@ export async function checkLibraryUi(page, session) {
   }, [method, content]);
   const button = (name) => page.getByRole("button", { name, exact: true });
   await page.goto("http://editor.test/");
+  await receive("State",{installedOBSVersion:"33.0.3-segra",availableOBSVersions:[{version:"33.0.0"}]});
+  await receive("AppVersion",{canSelfUpdate:false,localBuild:true,revision:"0123456789",segraVersion:"v2.1.0-beta.2"});
+  await button("Settings").click();
+  await page.getByText("Rembobine · Local build · 0123456789").waitFor();
+  await page.getByText("Segra v2.1.0-beta.2").waitFor();
+  await page.getByText("OBS 33.0.3-segra").waitFor();
+  assert.equal(await page.getByText("OBS Version",{exact:true}).count(),0);
+  await page.getByText("npm run segra",{exact:true}).waitFor();
+  assert.equal(await button("Check for Updates").count(),0);
+  assert.equal(await page.getByText(/through Flatpak/).count(),0);
+  await receive("AppVersion",{canSelfUpdate:false,localBuild:false});
+  await page.getByText(/through Flatpak/).waitFor();
+  await receive("AppVersion",{canSelfUpdate:true,localBuild:false});
+  await button("Check for Updates").waitFor();
+  await button("Full Sessions").click();
   await receive("Settings",{confirmBeforeDeleting:false});
   const screenshots = [0,1].map(n=>({
     fileName: n+".png",filePath:"X:/"+n+".png",game:session.game,title:"Capture "+n,

@@ -185,6 +185,7 @@ namespace Segra.Backend.App
             try
             {
                 Log.Information("Application starting up...");
+                Log.Information("Rembobine build {Revision}, Segra base {Base}", UpdateService.BuildRevision ?? "unversioned", UpdateService.UpstreamSegra);
 
 #if WINDOWS
                 WebView2RuntimeService.LogRuntimeVersion();

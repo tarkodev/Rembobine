@@ -1145,7 +1145,7 @@ namespace Segra.Backend.Core
                 hasChanges = true;
             }
 
-            if (settings.SelectedOBSVersion != updatedSettings.SelectedOBSVersion)
+            if (settings.SelectedOBSVersion != updatedSettings.SelectedOBSVersion && !UpdateService.IsLocalBuild)
             {
                 Log.Information($"SelectedOBSVersion changed from '{settings.SelectedOBSVersion ?? "Automatic"}' to '{updatedSettings.SelectedOBSVersion ?? "Automatic"}'");
                 settings.SelectedOBSVersion = updatedSettings.SelectedOBSVersion;

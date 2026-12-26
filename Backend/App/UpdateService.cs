@@ -21,10 +21,17 @@ namespace Segra.Backend.App
         public static UpdateManager UpdateManager { get; private set; } = new(Source);
 
 #if LOCAL_BUILD
-        private static readonly bool IsLocalBuild = true;
+        internal static readonly bool IsLocalBuild = true;
 #else
-        private static readonly bool IsLocalBuild = false;
+        internal static readonly bool IsLocalBuild = false;
 #endif
+
+        private static string? ReadBuildLabel(string key) => System.Reflection.Assembly.GetExecutingAssembly()
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+            .Cast<System.Reflection.AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == key)?.Value;
+
+        internal static readonly string? UpstreamSegra = ReadBuildLabel("UpstreamSegra");
+        internal static readonly string? BuildRevision = ReadBuildLabel("RembobineRevision");
 
         // Falls back to the assembly version when Velopack has no metadata (dev builds, Flatpak).
         public static NuGet.Versioning.SemanticVersion GetCurrentVersion()
@@ -346,6 +353,7 @@ namespace Segra.Backend.App
 
         public static async Task<bool> ForceReinstallCurrentVersionAsync(CancellationToken ct = default)
         {
+            if (IsLocalBuild) return false;
             await _updateGate.WaitAsync(ct);
             try
             {

@@ -36,6 +36,13 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);Inspector\**;HotkeyBroker\**;artifacts\**</DefaultItemExcludes>
   </PropertyGroup>
 
+  <Import Project="SegraVersion.props" />
+  <ItemGroup>
+    <AssemblyMetadata Include="UpstreamSegra" Value="$(UpstreamSegraTag)" />
+    <AssemblyMetadata Include="UpstreamCommit" Value="$(UpstreamSegraCommit)" />
+    <AssemblyMetadata Include="RembobineRevision" Value="$(RembobineRevision)" Condition="'$(RembobineRevision)' != ''" />
+  </ItemGroup>
+
   <!-- Windows-only build settings -->
   <PropertyGroup Condition="'$(TargetFramework)' == 'net10.0-windows10.0.19041.0'">
     <OutputType>WinExe</OutputType>

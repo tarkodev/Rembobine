@@ -128,6 +128,7 @@ export interface State {
   displays: Display[];
   webcams: Webcam[];
   codecs: Codec[];
+  installedOBSVersion?: string;
   availableOBSVersions: OBSVersion[];
   isCheckingForUpdates: boolean;
   gameList: GameListEntry[];

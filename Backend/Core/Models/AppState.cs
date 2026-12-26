@@ -305,6 +305,9 @@ namespace Segra.Backend.Core.Models
             }
         }
 
+        [JsonPropertyName("installedOBSVersion")]
+        public string? InstalledOBSVersion => OBSService.InstalledOBSVersion;
+
         [JsonPropertyName("availableOBSVersions")]
         public List<OBSVersion> AvailableOBSVersions
         {

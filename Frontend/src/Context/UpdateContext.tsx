@@ -21,7 +21,9 @@ export interface UpdateProgress {
 interface UpdateContextType {
   updateInfo: UpdateProgress | null;
   releaseNotes: ReleaseNote[];
-  // False on Linux (Flatpak); defaults to true until the backend's AppVersion message arrives.
+  localBuild: boolean;
+  revision?: string;
+  segraVersion?: string;
   canSelfUpdate: boolean;
   openReleaseNotesModal: (filterVersion?: string | null) => void;
   clearUpdateInfo: () => void;
@@ -33,7 +35,10 @@ const UpdateContext = createContext<UpdateContextType | undefined>(undefined);
 export function UpdateProvider({ children }: { children: ReactNode }) {
   const [updateInfo, setUpdateInfo] = useState<UpdateProgress | null>(null);
   const [releaseNotes, setReleaseNotes] = useState<ReleaseNote[]>([]);
-  const [canSelfUpdate, setCanSelfUpdate] = useState<boolean>(true);
+  const [canSelfUpdate, setCanSelfUpdate] = useState<boolean>(false);
+  const [localBuild, setLocalBuild] = useState(false);
+  const [revision, setRevision] = useState<string>();
+  const [segraVersion, setSegraVersion] = useState<string>();
   const { openModal, closeModal } = useModal();
   const versionCheckHandled = useRef(false);
   const { showReleaseNotes } = useSettings();
@@ -81,6 +86,10 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         if (typeof message.content.canSelfUpdate === 'boolean') {
           setCanSelfUpdate(message.content.canSelfUpdate);
         }
+
+        setLocalBuild(message.content.localBuild === true);
+        setRevision(message.content.revision || undefined);
+        setSegraVersion(message.content.segraVersion || undefined);
 
         // Open "What's New" when the version changed since the last run. Compared against a
         // persisted record, not __APP_VERSION__: unstamped builds never match the backend.
@@ -143,6 +152,9 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         updateInfo,
         releaseNotes,
         canSelfUpdate,
+        localBuild,
+        revision,
+        segraVersion,
         openReleaseNotesModal,
         clearUpdateInfo,
         checkForUpdates,

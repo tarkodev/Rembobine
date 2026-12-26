@@ -508,7 +508,7 @@ namespace Segra.Backend.App
                             if (GameUtils.GetGameList().Count > 0)
                                 await SendGameList();
 
-                            // canSelfUpdate: false on Linux/Flatpak, where the package manager owns updates.
+                            // Local builds have no release channel. Flatpak uses the package manager.
                             // Informational version, not GetName().Version: it keeps the -beta.N suffix,
                             // which the frontend's What's New check needs on Flatpak (no Velopack metadata).
                             string appVersion = UpdateService.UpdateManager.CurrentVersion?.ToString()
@@ -518,8 +518,11 @@ namespace Segra.Backend.App
                             await SendFrontendMessage("AppVersion", new
                             {
                                 version = appVersion,
+                                segraVersion = UpdateService.UpstreamSegra,
+                                revision = UpdateService.BuildRevision,
+                                localBuild = UpdateService.IsLocalBuild,
 #if WINDOWS
-                                canSelfUpdate = true,
+                                canSelfUpdate = !UpdateService.IsLocalBuild,
 #else
                                 canSelfUpdate = false,
 #endif

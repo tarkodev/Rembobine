@@ -4810,6 +4810,14 @@ namespace Segra.Backend.Recorder
 
             throw new Exception("No OBS runtime found");
 #else
+            // A local build owns its installed runtime. Reinstalling the Velopack
+            // version to swap OBS could replace the fork and its local changes.
+            if (UpdateService.IsLocalBuild && (isUpdate || IsOBSInstalled()))
+            {
+                Log.Information("Using local OBS bundle");
+                return;
+            }
+
             if (isUpdate)
             {
                 // We need to reinstall the Segra app to apply the update, because all OBS resources are placed in the app directory

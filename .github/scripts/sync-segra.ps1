@@ -95,6 +95,21 @@ $exitCode = $LASTEXITCODE
 if ($exitCode -gt 1 -or !(Test-Path -LiteralPath (git -C $folder rev-parse --path-format=absolute --git-path MERGE_HEAD))) {
     throw "Merge preparation failed. Inspect the isolated worktree $folder. The original checkout is unchanged."
 }
+# Stamp the candidate in the integration checkout only. Packaging and local
+# builds share the same source label even in a clone without upstream tags.
+if (Invoke-SourceGit -C $folder status --porcelain -- SegraVersion.props) {
+    throw 'The upstream merge touches SegraVersion.props. Review and set the pin manually in the integration worktree.'
+}
+$stamp = @"
+<Project>
+  <PropertyGroup>
+    <UpstreamSegraTag>$version</UpstreamSegraTag>
+    <UpstreamSegraCommit>$revision</UpstreamSegraCommit>
+  </PropertyGroup>
+</Project>
+"@
+[IO.File]::WriteAllText((Join-Path $folder 'SegraVersion.props'), $stamp + [Environment]::NewLine)
+Invoke-SourceGit -C $folder add -- SegraVersion.props
 Write-Host "Review the merge in $folder on $branch."
 if ($exitCode -eq 1) { Write-Warning 'Resolve the conflicts there and stage your resolutions before testing.' }
 Write-Host 'Run pwsh -File .github/scripts/test-integration.ps1 from that folder. Review and commit the merge there.'
