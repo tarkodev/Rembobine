@@ -157,17 +157,28 @@ try {
     & $ffmpeg -nostdin -loglevel error -stream_loop -1 -i $loop -f lavfi -i 'color=s=64x36:r=1/60:d=10800' -map 1:v -map 0:a -c:a copy -c:v libx264 -threads:v 1 -g 1 -bf 0 -video_track_timescale 1000 -t 10800 $long
     if ($LASTEXITCODE) { throw 'Cannot generate waveform source' }
     $id = $files::CreateMetadataFile($long,$session,'Example').GetAwaiter().GetResult()
-    $wave = $files::CreateWaveformFile($long,$session,$id)
-    $timeout = [datetime]::UtcNow.AddSeconds(4)
-    while (!$wave.IsCompleted -and [datetime]::UtcNow -lt $timeout) {
-        try { [IO.File]::Open($long,'Open','Read','None').Dispose() } catch [IO.IOException] { break }
-        [Threading.Thread]::Sleep(5)
+    $digest = (Get-FileHash -LiteralPath $long).Hash
+    $trash = Get-BackendType 'Media.MediaTrash'
+    foreach ($action in 'Rembobine','Permanent') {
+        $settings.ManualDeleteMode = $action
+        $wave = $files::CreateWaveformFile($long,$session,$id)
+        $timeout = [datetime]::UtcNow.AddSeconds(4)
+        while (!$wave.IsCompleted -and [datetime]::UtcNow -lt $timeout) {
+            try { [IO.File]::Open($long,'Open','Read','None').Dispose() } catch [IO.IOException] { break }
+            [Threading.Thread]::Sleep(5)
+        }
+        if ($wave.IsCompleted) { throw 'Waveform finished before the deletion test' }
+        if (!$files::DeleteContent($long,$session,$id,$false,$false).GetAwaiter().GetResult()) { throw 'Waveform blocked deletion' }
+        [void]$wave.GetAwaiter().GetResult()
+        if ([IO.File]::Exists($long) -or (Get-ChildItem -LiteralPath $cache -File -Recurse -Filter "$id*")) { throw 'Orphan cache left after waveform' }
+        if ($action -eq 'Rembobine') {
+            $entries = $trash.GetMethod('List',$flags).Invoke($null,@()).Items
+            if ($entries.Count -ne 1 -or !$entries[0].CanPurge) { throw 'Waveform deletion did not create an intact trash entry' }
+            [void]$trash.GetMethod('RestoreAsync',$flags).Invoke($null,@($entries[0].Id)).GetAwaiter().GetResult()
+            if ((Get-FileHash -LiteralPath $long).Hash -ne $digest) { throw 'Restore changed the waveform source' }
+        }
     }
-    if ($wave.IsCompleted) { throw 'Waveform finished before the deletion test' }
-    if (!$files::DeleteContent($long,$session,$id,$false,$false).GetAwaiter().GetResult()) { throw 'Waveform blocked deletion' }
-    [void]$wave.GetAwaiter().GetResult()
-    if ([IO.File]::Exists($long) -or (Get-ChildItem -LiteralPath $cache -File -Recurse -Filter "$id*")) { throw 'Orphan cache left after waveform' }
-    Write-Output 'Concurrent waveform deletion passed without leaving files.'
+    Write-Output 'Concurrent waveform cancellation, trash, exact restore and permanent deletion passed.'
     & (Join-Path $PSScriptRoot 'check-chapter-retry.ps1')
     & (Join-Path $PSScriptRoot 'check-live-cache.ps1')
     & (Join-Path $PSScriptRoot 'check-output-integrity.ps1')
