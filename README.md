@@ -124,6 +124,30 @@ the app can restore its settings, titles and bookmarks into its own profile. Aut
 size or age is disabled when adopting existing recordings. You can set a limit again in Settings.
 You can keep Segra installed with its existing settings, recordings and bookmarks.
 
+## Updating the fork from Segra
+
+Run `npm run segra` in the repository to check the latest Segra tag, including betas.
+Use `npm run segra -- -Channel Stable` for final releases only. The command checks
+the merge without changing your checkout. It keeps Segra's tags separate from release tags
+used to publish Rembobine. The app updater still follows Rembobine releases.
+
+1. With a clean checkout, run `npm run segra -- -Prepare`. To pin a version, add
+   `-Tag v2.1.0-beta.2` or the tag printed by the check. This creates a separate
+   Git worktree in `artifacts/segra-<tag>` and starts a merge on `integrate/segra-<tag>`.
+2. In that worktree, review the upstream changes and stage any conflict resolutions.
+   Check the fork's identity, settings, library and capture behavior. Run `npm run verify`
+   on Windows. The tests use synthetic files and a headless browser. They leave the
+   installed app alone. Inspect `git diff --cached`, then use `git commit --no-edit`.
+3. Return to the original checkout and run `git merge --ff-only integrate/segra-<tag>`
+   with the printed branch name. Use `git lfs push origin main` before `git push origin main`
+   if new OBS bundles were added. Remove the clean worktree with
+   `git worktree remove artifacts/segra-<tag>` once you are done.
+
+Use Git 2.43+, Git LFS and PowerShell 7.6. Verification also needs the .NET 10 SDK,
+Node.js 24 with npm, FFmpeg on PATH, and Edge or another Chromium executable
+(`BROWSER_PATH`). Only test upstream changes you have reviewed. To cancel a pending
+merge, use `git merge --abort` inside the integration worktree.
+
 ## Upstream Segra
 
 The overview and code signing information below describe the original Segra project.

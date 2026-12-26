@@ -5,10 +5,13 @@
   "type": "module",
   "scripts": {
     "prepare": "husky",
+    "segra": "pwsh -NoLogo -NoProfile -File .github/scripts/sync-segra.ps1",
+    "verify": "pwsh -NoLogo -NoProfile -File .github/scripts/test-integration.ps1",
     "precommit:lint-staged": "lint-staged"
   },
   "devDependencies": {
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.3"
+    "lint-staged": "^17.6.3",
+    "playwright": "1.62.1"
   }
 }
