@@ -178,6 +178,7 @@ try {
     return canvas?.getContext("2d").getImageData(1, 24, 1, 1).data[3] === 255;
   });
   const player = page.locator("video").first();
+  assert.equal(await player.evaluate((v) => new URL(v.src).searchParams.get("playback")), "1");
   const expectPausedAt = (time) =>
     page.waitForFunction(
       (t) => {

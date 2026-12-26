@@ -1,4 +1,4 @@
-import { getContentFileUrl } from '../Utils/FileUtils';
+import { getVideoPlaybackUrl } from '../Utils/FileUtils';
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import type { ISOFile } from 'mp4box';
 import { Content } from '../Models/types';
@@ -595,8 +595,7 @@ export function useAudioTracks(
         master.connect(ctx.destination);
       }
 
-      const live = video.id.startsWith('live-') ? `&live=${video.id}` : '';
-      const url = `${getContentFileUrl(video.filePath)}${live}`;
+      const url = getVideoPlaybackUrl(video.filePath, video.type, video.id);
       fetchUrlRef.current = url;
 
       // Probe file size via a tiny ranged GET. ContentServer exposes Content-Range
@@ -886,6 +885,8 @@ export function useAudioTracks(
     };
   }, [
     video.filePath,
+    video.type,
+    video.id,
     video.audioTrackNames?.join('|'),
     pumpDecoders,
     onDecoderOutput,

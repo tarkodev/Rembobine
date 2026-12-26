@@ -576,14 +576,14 @@ namespace Segra.Backend.Games
 
                 // Capture once: teardown can null PreRecording on another thread between the check and the dereference.
                 var preRecording = AppState.Instance.PreRecording;
-                if (preRecording != null && GameUtils.IsGameExePath(exePath)
-                    && GameSettingsService.FindForExePath(exePath)?.Record != false)
+                if (preRecording != null && !string.Equals(preRecording.Exe, exePath, StringComparison.OrdinalIgnoreCase)
+                    && GameUtils.IsGameExePath(exePath) && GameSettingsService.FindForExePath(exePath)?.Record != false)
                 {
-                    // A pending catalog game only hands off to its own executables.
+                    // Repeated helper launches of the same exe already match OBS's window selector.
+                    // Resetting it for each PID can interrupt the hook while a game starts.
                     string pendingExe = preRecording.Exe ?? "";
                     var pendingEntry = GameUtils.ResolveEntryFromExePath(pendingExe);
-                    if (string.Equals(pendingExe, exePath, StringComparison.OrdinalIgnoreCase)
-                        || (pendingEntry != null && pendingEntry == GameUtils.ResolveEntryFromExePath(exePath))
+                    if ((pendingEntry != null && pendingEntry == GameUtils.ResolveEntryFromExePath(exePath))
                         || (GameSettingsService.FindForExePath(pendingExe) is { } customGame && customGame == GameSettingsService.FindForExePath(exePath)))
                     {
                         preRecording.Exe = exePath;

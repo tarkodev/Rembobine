@@ -288,7 +288,7 @@ namespace Segra.Backend.Api
                 if (live != null && AppState.Instance.Recording?.CurrentFile.Path is string recordingPath && LiveMp4.SamePath(recordingPath, fileName))
                     await StreamLiveVideo(live, context);
                 else
-                    await StreamVideoFile(fileName, context);
+                    await StreamVideoFile(fileName, context, query["playback"] == "1");
             }
             else if (fileName.EndsWith(".peaks.json", StringComparison.OrdinalIgnoreCase) && query["pixels"] != null)
             {
@@ -390,120 +390,91 @@ namespace Segra.Backend.Api
             }
         }
 
-        private static async Task StreamVideoFile(string fileName, HttpListenerContext context)
+        // The player and its MP4 index reader make single byte-range requests,
+        // including suffixes when the recording's index is at the end.
+        private static bool SetVideoRange(HttpListenerContext context, long length, out long start, out long end)
         {
             var response = context.Response;
-
-            string rangeHeader = context.Request.Headers["Range"] ?? "";
-            long start = 0;
-            long end;
-
-            using (var fs = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1,
-                FileOptions.Asynchronous | FileOptions.SequentialScan))
+            string header = context.Request.Headers["Range"] ?? "";
+            if (!TryVideoRange(header, length, out start, out end))
             {
-                long fileLength = fs.Length;
-                end = fileLength - 1;
+                response.StatusCode = (int)HttpStatusCode.RequestedRangeNotSatisfiable;
+                response.AddHeader("Content-Range", $"bytes */{length}");
+                return false;
+            }
+            response.StatusCode = header.Length == 0 ? (int)HttpStatusCode.OK : (int)HttpStatusCode.PartialContent;
+            response.ContentType = "video/mp4";
+            response.AddHeader("Accept-Ranges", "bytes");
+            response.AddHeader("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges");
+            if (header.Length > 0) response.AddHeader("Content-Range", $"bytes {start}-{end}/{length}");
+            response.ContentLength64 = end - start + 1;
+            return true;
+        }
 
-                if (!string.IsNullOrEmpty(rangeHeader) && rangeHeader.StartsWith("bytes="))
+        internal static bool TryVideoRange(string header, long length, out long start, out long end)
+        {
+            static bool Number(ReadOnlySpan<char> digits, out long number) =>
+                long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out number);
+
+            start = 0;
+            end = length - 1;
+            if (length <= 0) return false;
+            if (header.Length == 0) return true;
+            if (!header.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase)) return false;
+            var bytes = header.AsSpan(6).Trim();
+            int split = bytes.IndexOf('-');
+            if (split < 0) return false;
+            if (split == 0)
+            {
+                if (!Number(bytes[1..], out var suffix) || suffix <= 0) return false;
+                start = Math.Max(0, length - suffix);
+                return true;
+            }
+            if (!Number(bytes[..split], out start) || start >= length) return false;
+            if (split + 1 < bytes.Length)
+            {
+                if (!Number(bytes[(split + 1)..], out var last) || last < start) return false;
+                end = Math.Min(last, end);
+            }
+            return true;
+        }
+
+        private static async Task StreamVideoFile(string fileName, HttpListenerContext context, bool playback)
+        {
+            using var fs = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            if (!SetVideoRange(context, fs.Length, out long start, out long end)) return;
+
+            var item = playback ? AppState.Instance.Content.FirstOrDefault(c =>
+                c.Type == Content.ContentType.Session && !c.IsImported && c.Duration.TotalHours >= 6 &&
+                string.Equals(fileName, TryGetFullPath(c.FilePath), StringComparison.OrdinalIgnoreCase)) : null;
+            var clocks = EmbeddedMetadataService.GetPlaybackClocks(fs, item);
+            if (clocks.Length > 0) context.Response.AddHeader("Cache-Control", "no-store");
+            fs.Position = start;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(StreamBufferSize);
+            try
+            {
+                for (long position = start; position <= end;)
                 {
-                    string[] rangeParts = rangeHeader.Substring(6).Split('-');
-                    if (rangeParts.Length > 0 && !string.IsNullOrEmpty(rangeParts[0]))
-                    {
-                        long.TryParse(rangeParts[0], out start);
-                    }
-                    if (rangeParts.Length > 1 && !string.IsNullOrEmpty(rangeParts[1]))
-                    {
-                        long.TryParse(rangeParts[1], out end);
-                    }
+                    int read = await fs.ReadAsync(buffer.AsMemory(0, (int)Math.Min(StreamBufferSize, end - position + 1)));
+                    if (read == 0) break;
+                    foreach (var clock in clocks) clock.Apply(position, buffer.AsSpan(0, read));
+                    await context.Response.OutputStream.WriteAsync(buffer.AsMemory(0, read));
+                    position += read;
                 }
-
-                if (start > end || start < 0 || end >= fileLength)
-                {
-                    response.StatusCode = (int)HttpStatusCode.RequestedRangeNotSatisfiable;
-                    response.AddHeader("Content-Range", $"bytes */{fileLength}");
-                    return;
-                }
-
-                long contentLength = end - start + 1;
-
-                response.StatusCode = string.IsNullOrEmpty(rangeHeader) ? (int)HttpStatusCode.OK : (int)HttpStatusCode.PartialContent;
-                response.ContentType = "video/mp4";
-                response.AddHeader("Accept-Ranges", "bytes");
-                // Content-Range is not on the CORS response-header safelist, so the
-                // browser hides it from fetch() unless we explicitly expose it.
-                // The frontend reads it to determine the full file size from a small
-                // probe request (useAudioTracks.ts).
-                response.AddHeader("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges");
-
-                if (!string.IsNullOrEmpty(rangeHeader))
-                {
-                    response.AddHeader("Content-Range", $"bytes {start}-{end}/{fileLength}");
-                }
-
-                response.ContentLength64 = contentLength;
-
-                if (start > 0)
-                {
-                    fs.Seek(start, SeekOrigin.Begin);
-                }
-
-                byte[] buffer = ArrayPool<byte>.Shared.Rent(StreamBufferSize);
-                try
-                {
-                    long bytesRemaining = contentLength;
-
-                    while (bytesRemaining > 0)
-                    {
-                        int bytesToRead = (int)Math.Min(StreamBufferSize, bytesRemaining);
-                        int bytesRead = await fs.ReadAsync(buffer, 0, bytesToRead);
-
-                        if (bytesRead == 0)
-                            break;
-
-                        await response.OutputStream.WriteAsync(buffer, 0, bytesRead);
-                        bytesRemaining -= bytesRead;
-                    }
-                }
-                finally
-                {
-                    ArrayPool<byte>.Shared.Return(buffer);
-                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
             }
         }
 
         private static async Task StreamLiveVideo(LiveMp4 live, HttpListenerContext context)
         {
             var response = context.Response;
-            string rangeHeader = context.Request.Headers["Range"] ?? "";
-            long length = live.Length;
-            long start = 0;
-            long end = length - 1;
-
-            if (rangeHeader.StartsWith("bytes="))
-            {
-                string[] rangeParts = rangeHeader.Substring(6).Split('-');
-                if (rangeParts.Length > 0 && !string.IsNullOrEmpty(rangeParts[0]))
-                    long.TryParse(rangeParts[0], out start);
-                if (rangeParts.Length > 1 && !string.IsNullOrEmpty(rangeParts[1]))
-                    long.TryParse(rangeParts[1], out end);
-            }
-
-            if (start > end || start < 0 || end >= length)
-            {
-                response.StatusCode = (int)HttpStatusCode.RequestedRangeNotSatisfiable;
-                response.AddHeader("Content-Range", $"bytes */{length}");
-                return;
-            }
-
-            response.StatusCode = string.IsNullOrEmpty(rangeHeader) ? (int)HttpStatusCode.OK : (int)HttpStatusCode.PartialContent;
-            response.ContentType = "video/mp4";
-            response.AddHeader("Accept-Ranges", "bytes");
-            response.AddHeader("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges");
-            // Each open builds a new index with a new length, so nothing may be cached
+            if (!SetVideoRange(context, live.Length, out long start, out long end)) return;
+            // Each open builds a new index with a new length, so nothing may be cached.
             response.AddHeader("Cache-Control", "no-store");
-            if (!string.IsNullOrEmpty(rangeHeader))
-                response.AddHeader("Content-Range", $"bytes {start}-{end}/{length}");
-            response.ContentLength64 = end - start + 1;
 
             using var fs = new FileStream(live.SourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
             byte[] buffer = ArrayPool<byte>.Shared.Rent(StreamBufferSize);

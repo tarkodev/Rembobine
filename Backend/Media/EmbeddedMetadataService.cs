@@ -40,7 +40,11 @@ namespace Segra.Backend.Media
             public Box(string type, List<Box> children) { Type = type; Children = children; }
         }
 
-        private readonly record struct TopBox(string Type, long Offset, long Size, int HeaderSize);
+        private readonly record struct TopBox(string Type, long Offset, long Size, int HeaderSize)
+        {
+            public long PayloadStart => Offset + HeaderSize;
+            public long PayloadLength => Size - HeaderSize;
+        }
 
         /// <summary>
         /// Writes the content's current metadata into its file after a short delay, so a burst of edits is one write.
@@ -629,24 +633,22 @@ namespace Segra.Backend.Media
             return ParseChildren(data);
         }
 
-        private static List<TopBox>? ScanTopLevel(FileStream fs)
+        private static List<TopBox>? ScanTopLevel(FileStream fs) => ReadDirectory(fs, 0, fs.Length, int.MaxValue);
+
+        private static List<TopBox>? ReadDirectory(FileStream fs, long pos, long length, int limit)
         {
             var boxes = new List<TopBox>();
-            long pos = 0;
-            long length = fs.Length;
             Span<byte> header = stackalloc byte[16];
             while (pos < length)
             {
-                if (length - pos < 8)
-                {
-                    return null;
-                }
+                if (length - pos < 8 || boxes.Count >= limit) return null;
                 fs.Position = pos;
                 fs.ReadExactly(header[..8]);
                 long size = BinaryPrimitives.ReadUInt32BigEndian(header);
                 int headerSize = 8;
                 if (size == 1)
                 {
+                    if (length - pos < 16) return null;
                     fs.ReadExactly(header[8..]);
                     size = (long)BinaryPrimitives.ReadUInt64BigEndian(header[8..]);
                     headerSize = 16;

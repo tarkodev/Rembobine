@@ -22,7 +22,8 @@ export const getScreenshotUrl = (image: Screenshot) =>
 
 export const getVideoPlaybackUrl = (filePath: string, type: ContentType, id: string) => {
   const live = id.startsWith('live-') ? `&live=${id}` : '';
-  return `${getContentFileUrl(filePath)}&type=${type.toLowerCase()}${live}`;
+  const clock = !live && type === 'Session' ? '&playback=1' : '';
+  return `${getContentFileUrl(filePath)}&type=${type.toLowerCase()}${live}${clock}`;
 };
 
 export const openFileLocation = (filePath: string) => {
