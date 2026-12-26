@@ -113,6 +113,8 @@ namespace Segra.Backend.Recorder
         private static string? _hookedExecutableFileName;
         private static System.Threading.Timer? _gameCaptureHookTimeoutTimer = null;
         private const int FastHookWindowMs = 5000;
+        private const int HookRecoveryWindowMs = 20000;
+        private static long _fastHookLease;
         // NVENC, AMF, QSV and VAAPI can't encode H.264 wider than this
         private const uint MaxHardwareH264Width = 4096;
         private const int HookWaitMs = 2000;
@@ -1652,18 +1654,8 @@ namespace Segra.Backend.Recorder
             }
 #endif
 
-            // Fastest retries the hook every 0.2s instead of 2s. If it hasn't hooked by then it
-            // isn't going to, so back off instead of retrying that fast for the whole session.
-            // Bound to this start's source so a quick handoff can't cut the next recording's window short.
-            var gameCapture = GameCaptureSource;
-            gameCapture?.SetHookRate(GameCapture.HookRate.Fastest);
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(FastHookWindowMs);
-                try { if (gameCapture != null && gameCapture == GameCaptureSource) gameCapture.SetHookRate(GameCapture.HookRate.Normal); }
-                catch (Exception ex) { Log.Warning($"Failed to reset game capture hook rate: {ex.Message}"); }
-            });
-
+            if (GameCaptureSource is { } gameCapture)
+                _ = UseFastHookRateAsync(gameCapture);
             // Set scene as program output (channel 0)
             Obs.SetOutputSource(_mainScene);
 
@@ -3285,6 +3277,70 @@ namespace Segra.Backend.Recorder
             if (GameCaptureSource != capture || AppState.Instance.Recording is not { } recording) return;
             long generation = Interlocked.Increment(ref _captureGeneration);
             _ = CheckLostSourceAsync(recording, capture, generation);
+#if WINDOWS
+            if (recording.Pid is int pid)
+                _ = RetryGameHookAsync(recording, pid, capture, generation);
+#endif
+        }
+
+#if WINDOWS
+        // A recreated swap chain can take several normal hook attempts to recover.
+        // Wait for this game's window, then speed up the existing source only.
+        private static async Task RetryGameHookAsync(Recording recording, int pid, GameCapture capture, long generation)
+        {
+            bool Current() => !_isExiting && !_isStoppingOrStopped && recording == AppState.Instance.Recording &&
+                recording.Pid == pid && capture == GameCaptureSource && generation == Interlocked.Read(ref _captureGeneration);
+
+            try
+            {
+                long start = Stopwatch.GetTimestamp();
+                while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < HookRecoveryWindowMs)
+                {
+                    await Task.Delay(250);
+                    if (!Current()) return;
+                    if (!WindowUtils.HasGameWindow(pid)) continue;
+
+                    await _recorderLock.WaitAsync();
+                    try
+                    {
+                        if (Current() && !capture.IsHooked)
+                            _ = UseFastHookRateAsync(capture, generation);
+                    }
+                    finally { _recorderLock.Release(); }
+                    return;
+                }
+            }
+            catch (Exception ex) { Log.Warning(ex, "Could not retry the game hook"); }
+        }
+#endif
+
+        // Enter under the recorder lock. A startup delay must not lower the rate
+        // during a later recovery, even when both refer to the same OBS source.
+        private static async Task UseFastHookRateAsync(GameCapture capture, long? recovery = null)
+        {
+            long lease = Interlocked.Increment(ref _fastHookLease);
+            try
+            {
+                capture.SetHookRate(GameCapture.HookRate.Fastest);
+                if (recovery == null)
+                    await Task.Delay(FastHookWindowMs);
+                else
+                {
+                    long start = Stopwatch.GetTimestamp();
+                    while (recovery == Interlocked.Read(ref _captureGeneration) &&
+                           Stopwatch.GetElapsedTime(start).TotalMilliseconds < HookRecoveryWindowMs)
+                        await Task.Delay(250);
+                }
+
+                await _recorderLock.WaitAsync();
+                try
+                {
+                    if (capture == GameCaptureSource && lease == Interlocked.Read(ref _fastHookLease))
+                        capture.SetHookRate(GameCapture.HookRate.Normal);
+                }
+                finally { _recorderLock.Release(); }
+            }
+            catch (Exception ex) { Log.Warning(ex, "Could not change the game capture hook rate"); }
         }
 
         // A window can be recreated while its game is still running. Leave the game
@@ -3295,7 +3351,7 @@ namespace Segra.Backend.Recorder
             await _recorderLock.WaitAsync();
             try
             {
-                if (_isStoppingOrStopped || recording != AppState.Instance.Recording ||
+                if (_isExiting || _isStoppingOrStopped || recording != AppState.Instance.Recording ||
                     capture != GameCaptureSource || generation != Interlocked.Read(ref _captureGeneration) ||
                     IsGameCaptureHooked) return;
                 recording.IsUsingGameHook = false;
@@ -3753,6 +3809,8 @@ namespace Segra.Backend.Recorder
 
         public static void DisposeGameCaptureSource()
         {
+            Interlocked.Increment(ref _captureGeneration);
+            StopGameCaptureHookTimeoutTimer();
             if (_gameCaptureItem != null)
             {
                 try
@@ -3793,8 +3851,6 @@ namespace Segra.Backend.Recorder
                     GameCaptureSource = null;
                 }
             }
-            // Dispose the timer if it exists
-            StopGameCaptureHookTimeoutTimer();
         }
 
         private static void ApplyCaptureBounds(SceneItem? item) =>
@@ -3843,21 +3899,18 @@ namespace Segra.Backend.Recorder
 
                 Log.Information($"Game capture configured for: {windowSpec.Split(':')[^1]}");
 
-                // Add game capture to scene (top layer - visible when hooked)
-                _gameCaptureItem = _mainScene!.AddSource(GameCaptureSource);
-
-                // Start a timer to check if game capture hooks within 90 seconds
-                if (withHookTimeout)
-                    StartGameCaptureHookTimeoutTimer();
-
-                // Subscribe to GameCapture's hooked/unhooked events (IsHooked is tracked automatically)
+                // The scene can already be live on a retry. Attach the
+                // listeners and timeout before adding the source to it.
                 GameCaptureSource.Hooked += OnGameCaptureHookedEvent;
                 GameCaptureSource.Unhooked += OnGameCaptureUnhookedEvent;
+                if (withHookTimeout)
+                    StartGameCaptureHookTimeoutTimer(GameCaptureSource);
+                _gameCaptureItem = _mainScene!.AddSource(GameCaptureSource);
             }
             catch (Exception ex)
             {
                 Log.Warning($"Game Capture source not available: {ex.Message}. Using Display Capture only.");
-                GameCaptureSource = null;
+                DisposeGameCaptureSource();
             }
         }
 
@@ -4385,15 +4438,15 @@ namespace Segra.Backend.Recorder
             _ = Task.Run(() => SendStateToFrontend("Game audio status"));
         }
 
-        private static void StartGameCaptureHookTimeoutTimer()
+        private static void StartGameCaptureHookTimeoutTimer(GameCapture capture)
         {
             // Dispose any existing timer first
             StopGameCaptureHookTimeoutTimer();
 
             // Create a new timer that checks after 90 seconds
             _gameCaptureHookTimeoutTimer = new System.Threading.Timer(
-                CheckGameCaptureHookStatus,
-                null,
+                static state => _ = CheckGameCaptureHookStatusAsync((GameCapture)state!),
+                capture,
                 90000, // 90 seconds delay
                 Timeout.Infinite // Don't repeat
             );
@@ -4403,12 +4456,7 @@ namespace Segra.Backend.Recorder
 
         private static void StopGameCaptureHookTimeoutTimer()
         {
-            if (_gameCaptureHookTimeoutTimer != null)
-            {
-                _gameCaptureHookTimeoutTimer.Dispose();
-                _gameCaptureHookTimeoutTimer = null;
-                Log.Information("Stopped game capture hook timer");
-            }
+            Interlocked.Exchange(ref _gameCaptureHookTimeoutTimer, null)?.Dispose();
         }
 
         private static void StartDiskSpaceMonitor()
@@ -4578,20 +4626,20 @@ namespace Segra.Backend.Recorder
             }
         }
 
-        private static void CheckGameCaptureHookStatus(object? state)
+        // Disposing a Timer does not recall a callback already on the thread
+        // pool. Never tear down the source of a subsequent recording.
+        private static async Task CheckGameCaptureHookStatusAsync(GameCapture capture)
         {
-            // Check if game capture has hooked
-            if (!IsGameCaptureHooked)
+            await _recorderLock.WaitAsync();
+            try
             {
+                if (_isExiting || _isStoppingOrStopped || capture != GameCaptureSource ||
+                    _gameCaptureHookTimeoutTimer == null || capture.IsHooked) return;
                 Log.Warning("Game capture did not hook within 90 seconds. Removing game capture source.");
                 DisposeGameCaptureSource();
             }
-            else
-            {
-                Log.Information("Game capture hook check completed. Hook status: {0}", IsGameCaptureHooked ? "Hooked" : "Not hooked");
-                // Just stop the timer without disposing the game capture source if it's hooked
-                StopGameCaptureHookTimeoutTimer();
-            }
+            catch (Exception ex) { Log.Warning(ex, "Could not check the initial game hook"); }
+            finally { _recorderLock.Release(); }
         }
 
         public static void DisposeDisplaySource()
