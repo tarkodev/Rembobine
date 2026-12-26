@@ -90,6 +90,10 @@ export async function checkLiveEditor(page, session) {
   await page.getByText("Waiting for the game video to return.").waitFor();
   await receive("State", { recording, content:[session] });
   await page.getByText(/Game video lost/).waitFor({state:"detached"});
+  await receive("ReplayBufferNotReady",{ busy:true });
+  await page.getByText(/No second replay started/).waitFor();
+  await receive("ReplayBufferNotReady",{ busy:false });
+  await page.getByText(/Waiting for new video/).waitFor();
   await receive("ReplayBufferSaveStarted",{ queued:true });
   await page.getByText(/Replay queued/).waitFor();
   await receive("ReplayBufferSaved",{ game:recording.game, recordingStart:recording.startTime, requestedLength:60, duration:49.01, delay:2.8 });

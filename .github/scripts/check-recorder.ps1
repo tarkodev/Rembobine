@@ -210,6 +210,18 @@ if ($names.Count -ne 4 -or (Get-ChildItem -LiteralPath $replayCase -File).Count 
     ![IO.File]::Exists((Join-Path $replayCase "$($second)_2.mp4")) -or
     ![IO.File]::Exists((Join-Path $replayCase "$($second)_replay_1.mp4"))) { throw 'Same-second saves lost a file' }
 Write-Output 'Two same-second replays and their cameras retained all four files and a prior occupant.'
+# A second shortcut during a clear must not queue a one-frame save.
+$slot = $recorder.GetField('_replaySaveSemaphore',$flags).GetValue($null)
+$reserve = $recorder.GetMethod('QueueReplaySave',$flags)
+if (!$reserve.Invoke($null,@($true)).IsCompleted -or $null -ne $reserve.Invoke($null,@($true))) { throw 'Duplicate save admitted while clearing' }
+$nextTurn = $reserve.Invoke($null,@($false))
+if ($nextTurn.IsCompleted) { throw 'Overlapping replay bypassed the mux lock' }
+[void]$slot.Release()
+if (!$nextTurn.Wait(1000)) { throw 'Overlapping replay dropped' }
+[void]$slot.Release()
+if (!$reserve.Invoke($null,@($true)).IsCompleted) { throw 'New replay blocked after clear' }
+[void]$slot.Release()
+Write-Output 'Clearing prevents duplicate saves while overlapping replays still queue.'
 $armed.SetValue($null,$request)
 try {
     for ($i=0; $i -lt 4096; $i++) { $log.Invoke($null,@(300,'capture window no longer exists, terminating capture')) }

@@ -146,6 +146,12 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
         const short =
           data.duration + 2 < data.requestedLength ? ` of ${data.requestedLength} s` : '';
         showReplayStatus(`Replay saved · ${data.duration.toFixed(1)} s${short}${late}`);
+      } else if (method === 'ReplayBufferNotReady') {
+        showReplayStatus(
+          data?.busy
+            ? 'Already saving and clearing the buffer. No second replay started.'
+            : 'Waiting for new video. Try saving again in a moment.',
+        );
       } else if (method === 'ReplayBufferSaveFailed') {
         showReplayStatus('Check the last replay save.');
       }

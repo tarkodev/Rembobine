@@ -207,8 +207,8 @@ export default function VideoSettingsSection({
                 <div>
                   <div className="font-semibold">Clear Buffer After Saving</div>
                   <div className="text-sm opacity-70 mt-0.5">
-                    Each saved clip only contains footage since the last save. Turn off to always
-                    save the full buffer duration.
+                    Wait for the buffer to restart before saving again. Turn off to allow
+                    overlapping replays and queue saves while a previous one is writing.
                   </div>
                 </div>
               </label>

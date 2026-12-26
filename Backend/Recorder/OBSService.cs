@@ -286,17 +286,32 @@ namespace Segra.Backend.Recorder
             }
         }
 
+        // In non-overlapping mode a queued save would read a just-reset output.
+        // OBS can report success for one silent frame. Never reserve a second
+        // bookmark for footage that is already being saved and cleared.
+        private static Task? QueueReplaySave(bool clearAfterSave)
+        {
+            if (!clearAfterSave) return _replaySaveSemaphore.WaitAsync();
+            return _replaySaveSemaphore.Wait(0) ? Task.CompletedTask : null;
+        }
+
         // Saves with immediate feedback (sound + the app's shockwave); "ReplayBufferSaved" follows once OBS has written the file.
         public static void SaveReplayWithFeedback()
         {
             long pressed = Stopwatch.GetTimestamp();
             DateTime triggeredAt = DateTime.Now;
             if (!CanSaveReplay || (AppState.Instance.Recording ?? _alwaysOnBuffer) is not { } recording) return;
+            bool clearAfterSave = Settings.Instance.ClearReplayBufferAfterSave;
+            var turn = QueueReplaySave(clearAfterSave);
+            if (turn == null)
+            {
+                _ = SendFrontendMessage("ReplayBufferNotReady", new { busy = true });
+                return;
+            }
             var bookmark = recording.BeginLinkedBookmark(BookmarkType.ReplaySaved, triggeredAt);
             Interlocked.Increment(ref _replayJobs);
-            var turn = _replaySaveSemaphore.WaitAsync();
             _ = SendFrontendMessage("ReplayBufferSaveStarted", new { queued = !turn.IsCompleted });
-            _ = SaveReplayBuffer(recording, bookmark, triggeredAt, pressed, turn);
+            _ = SaveReplayBuffer(recording, bookmark, triggeredAt, pressed, turn, clearAfterSave);
             if (Settings.Instance.BookmarkSounds)
                 _ = Task.Run(() => PlatformServices.Sound.Play(Properties.Resources.bookmark, Settings.Instance.SoundEffectsVolume));
         }
@@ -345,7 +360,7 @@ namespace Segra.Backend.Recorder
         // Queue before returning from the hotkey callback. The single muxer slot covers OBS
         // and its optional reset only. Catalog and cache work must not move the next save.
         private static async Task SaveReplayBuffer(Recording recording, Recording.PendingMediaBookmark? bookmark,
-            DateTime triggeredAt, long pressed, Task turn)
+            DateTime triggeredAt, long pressed, Task turn, bool clearAfterSave)
         {
             using var work = BackgroundWork.Begin();
             using var pendingBookmark = bookmark;
@@ -374,6 +389,14 @@ namespace Segra.Backend.Recorder
                             !ReferenceEquals(recording, AppState.Instance.Recording ?? _alwaysOnBuffer))
                             throw new IOException("The original replay buffer is no longer active.");
 
+                        // After start/reset the encoder may still be waiting for
+                        // its first keyframe. Leave the buffer running in that case.
+                        if (_bufferOutput.TotalFrames < 2)
+                        {
+                            _ = SendFrontendMessage("ReplayBufferNotReady", new { busy = false });
+                            return;
+                        }
+
                         requestedLength = _activeEffectiveSettings?.ReplayBufferDuration ?? Settings.Instance.ReplayBufferDuration;
                         _bufferOutput.SetFilenameFormat(request.Format(false));
                         lock (_replaySaveLock) _activeReplaySave = request;
@@ -394,7 +417,7 @@ namespace Segra.Backend.Recorder
                         throw new IOException(request.FailureReason ?? "OBS did not confirm the replay was saved.");
                     }
 
-                    if (!_isStoppingOrStopped && !_isExiting && Settings.Instance.ClearReplayBufferAfterSave)
+                    if (!_isStoppingOrStopped && !_isExiting && clearAfterSave)
                     {
                         try { await ResetReplayBuffer(recording); }
                         catch (Exception ex) { Log.Warning(ex, "Replay saved, but its buffer could not be reset"); }
