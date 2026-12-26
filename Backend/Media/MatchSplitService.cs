@@ -224,12 +224,7 @@ namespace Segra.Backend.Media
                 return null;
 
             await ContentService.CreateThumbnail(file, Content.ContentType.Session, id);
-            var waveformWork = BackgroundWork.Begin(writesLibrary: false);
-            _ = Task.Run(async () =>
-            {
-                using (waveformWork)
-                    await ContentService.CreateWaveformFile(file, Content.ContentType.Session, id);
-            });
+            ContentService.QueueWaveform(file, Content.ContentType.Session, id);
             return new SplitSession(id, bookmarks);
         }
 
@@ -367,13 +362,7 @@ namespace Segra.Backend.Media
                 }
 
                 await ContentService.CreateThumbnail(part.FilePath!, Content.ContentType.Session, id);
-                var waveformWork = BackgroundWork.Begin(writesLibrary: false);
-                string partPath = part.FilePath!;
-                _ = Task.Run(async () =>
-                {
-                    using (waveformWork)
-                        await ContentService.CreateWaveformFile(partPath, Content.ContentType.Session, id);
-                });
+                ContentService.QueueWaveform(part.FilePath!, Content.ContentType.Session, id);
                 created.Add(new SplitSession(id!, partBookmarks));
             }
 

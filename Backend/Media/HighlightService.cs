@@ -81,7 +81,8 @@ namespace Segra.Backend.Media
                 Directory.CreateDirectory(outputFolder);
 
                 string outputFileName = $"{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.mp4";
-                string outputFilePath = ClipService.ReserveOutputFilePath(PathUtils.Combine(outputFolder, outputFileName));
+                string requested = PathUtils.Combine(outputFolder, outputFileName);
+                using var staged = new PendingVideo(requested);
 
                 progressCallback?.Invoke(10, "Extracting clips...");
 
@@ -91,7 +92,7 @@ namespace Segra.Backend.Media
                 var events = new List<Bookmark>();
                 bool success = await ExtractAndConcatenateSegments(
                     inputFilePath,
-                    outputFilePath,
+                    staged.TemporaryPath,
                     mergedSegments,
                     (progress, message) => progressCallback?.Invoke(10 + (int)(progress * 80), message),
                     content.AudioTrackNames,
@@ -105,32 +106,34 @@ namespace Segra.Backend.Media
                         excerpts.Add(new(content.Id, start, end, outputOffset));
                         events.AddRange(ClipBookmarks.InRange(sourceBookmarks, TimeSpan.FromSeconds(start),
                             TimeSpan.FromSeconds(end), TimeSpan.FromSeconds(outputOffset)));
-                    }
+                    },
+                    workingDirectory: videoFolder
                 );
 
-                if (!success || !File.Exists(outputFilePath))
+                if (!success || !File.Exists(staged.TemporaryPath))
                 {
-                    File.Delete(outputFilePath);
                     Log.Error("Failed to create highlight video");
                     progressCallback?.Invoke(-1, "Failed to create highlight");
                     return;
                 }
 
                 // Ensure the output is fully flushed (matters for network drives) before reading it back.
-                await GeneralUtils.EnsureFileReady(outputFilePath);
+                await GeneralUtils.EnsureFileReady(staged.TemporaryPath);
+                await PendingVideo.Validate(staged.TemporaryPath, audioTracks: await PendingVideo.AudioTracks(inputFilePath), decode: false);
+                string outputFilePath = staged.PublishUnique(requested);
 
                 progressCallback?.Invoke(92, "Creating metadata...");
 
                 // Create metadata, thumbnail, and waveform.
                 // Highlights use stream-copy extract+concat, so they preserve the source's audio tracks.
                 string? highlightId = await ContentService.CreateMetadataFile(outputFilePath, Content.ContentType.Highlight, content.Game!, events.OrderBy(b => b.Time).ToList(), content.Title, igdbId: content.IgdbId, audioTrackNames: content.AudioTrackNames, audioTrackTypes: content.AudioTrackTypes, gameExePath: content.GameExePath, sourceExcerpts: excerpts);
-                if (highlightId == null) throw new IOException("Could not save highlight metadata");
+                await PendingVideo.ReadPublished(outputFilePath, Content.ContentType.Highlight, highlightId);
 
                 progressCallback?.Invoke(95, "Creating thumbnail...");
                 await ContentService.CreateThumbnail(outputFilePath, Content.ContentType.Highlight, highlightId);
 
                 progressCallback?.Invoke(98, "Creating waveform...");
-                await ContentService.CreateWaveformFile(outputFilePath, Content.ContentType.Highlight, highlightId);
+                ContentService.QueueWaveform(outputFilePath, Content.ContentType.Highlight, highlightId);
 
                 // Load silently then await the state send before "Done" removes the loading card, so the
                 // highlight is on screen first (avoids a skeleton-removed-before-content flicker).
@@ -201,7 +204,7 @@ namespace Segra.Backend.Media
                 for (int i = 0; i < segments.Count; i++)
                 {
                     var segment = segments[i];
-                    string tempFile = PathUtils.Combine(workingDirectory ?? Path.GetTempPath(), $"highlight_segment_{Guid.NewGuid()}.mp4");
+                    string tempFile = PathUtils.Combine(workingDirectory ?? Path.GetTempPath(), $".rembobine-highlight-{Guid.NewGuid():N}.partial");
                     tempFiles.Add(tempFile);
                     double segmentDuration = segment.EndTime - segment.StartTime;
 
@@ -235,7 +238,7 @@ namespace Segra.Backend.Media
                             }
                         }
                     }
-                    arguments.Add(tempFile);
+                    arguments.AddRange(["-f", "mp4", tempFile]);
 
                     await Copy(arguments, processedDuration, segmentDuration, stage);
 
@@ -302,7 +305,7 @@ namespace Segra.Backend.Media
                         }
                     }
                 }
-                concatArguments.Add(outputFilePath);
+                concatArguments.AddRange(["-f", "mp4", outputFilePath]);
                 await Copy(concatArguments, totalDuration, totalDuration, "Combining clips...");
 
                 progressCallback?.Invoke(1.0, "Done");

@@ -13,8 +13,10 @@ internal static class SessionCutService
     internal sealed record Range(long Id, double Start, double End);
     internal sealed record Request(string SourceId, List<Range> Ranges, bool Separate, bool DeleteOriginal = false);
     private sealed record Piece(Range Selection, double Origin, double Length, double Offset);
-    private sealed record Output(string Path, List<Piece> Pieces)
+    private sealed class Output(string path)
     {
+        public string Path { get; set; } = path;
+        public List<Piece> Pieces { get; } = [];
         public VideoFile.Stamp? Verified { get; set; }
         public VideoFile.Stamp? VerifiedCamera { get; set; }
         public string? WebcamPath { get; set; }
@@ -164,7 +166,7 @@ internal static class SessionCutService
                 void Report(double fraction) => _ = job.Send((int)(94 * (finishedLength + length * fraction) / totalLength));
                 string suffix = groups.Count == 1 ? "_cut" : $"_part-{outputs.Count + 1:000}";
                 string folder = Path.GetDirectoryName(source.FilePath)!;
-                var output = new Output(ClipService.ReserveOutputFilePath(Path.Combine(folder, source.FileName + suffix + ".mp4")), []);
+                var output = new Output(Path.Combine(folder, source.FileName + suffix + ".mp4"));
                 outputs.Add(output);
                 var spans = group.Select(r => new TimeSegment { StartTime = r.Start, EndTime = Math.Min(duration, r.End) }).ToList();
                 string staged = Path.Combine(scratch, "session.mp4");
@@ -181,7 +183,9 @@ internal static class SessionCutService
                 var webcam = source.Webcam == null ? null : await CutWebcam(source.Webcam, output, scratch,
                     fraction => Report(videoWeight + (1 - videoWeight) * fraction), token);
                 token.ThrowIfCancellationRequested();
-                File.Move(staged, output.Path, true);
+                await PendingVideo.Validate(staged, TimeSpan.FromSeconds(expected), await PendingVideo.AudioTracks(source.FilePath),
+                    tolerance: 0.1, decode: false);
+                output.Path = PendingVideo.PublishUnique(staged, output.Path);
 
                 var marks = new List<Bookmark>();
                 var matches = new List<GameMatch>();
@@ -294,16 +298,8 @@ internal static class SessionCutService
         catch (Exception ex)
         {
             if (!token.IsCancellationRequested) Log.Error(ex, "Lossless cut failed for {Source}", request.SourceId);
-            if (!committed)
-            {
-                foreach (var o in outputs)
-                {
-                    if (o.Id != null)
-                        await ContentService.DeleteContent(o.Path, Content.ContentType.Session, o.Id, reloadState: false);
-                    else if (VideoFile.Inspect(o.Path) is { Length: 0 } reservation)
-                        VideoFile.RemoveUnindexed(o.Path, reservation);
-                }
-            }
+            // Scratch files are private. Anything already published is a real
+            // session and is never rolled back by an unrelated later failure.
             await SettingsService.LoadContentFromFolderIntoState();
             if (token.IsCancellationRequested)
                 await job.Send(100);
@@ -326,7 +322,7 @@ internal static class SessionCutService
         if (committed)
             foreach (var output in outputs)
                 if (AppState.Instance.Content.FirstOrDefault(c => c.Id == output.Id) is Content session)
-                    await ContentService.CreateWaveformFile(session.FilePath, source.Type, session.Id);
+                    ContentService.QueueWaveform(session.FilePath, source.Type, session.Id);
     }
 
     private static List<Bookmark> SourceMarkers(Content source, List<Content> library)
@@ -388,8 +384,7 @@ internal static class SessionCutService
         // One webcam layer has a single time offset. Check that it stays in sync across the exported passages.
         if (offsets.Any(offset => Math.Abs(offset - offsets[0]) > 0.08))
             throw new InvalidDataException("These webcam cuts cannot stay in sync in a combined session. Use Separate for these segments.");
-        output.WebcamPath = ClipService.ReserveOutputFilePath(Path.Combine(Path.GetDirectoryName(camera.FilePath)!, Path.GetFileName(output.Path)));
-        File.Move(staged, output.WebcamPath, true);
+        output.WebcamPath = PendingVideo.PublishUnique(staged, Path.Combine(Path.GetDirectoryName(camera.FilePath)!, Path.GetFileName(output.Path)));
         return new() { FilePath = output.WebcamPath, Offset = offsets[0], X = camera.X, Y = camera.Y, Size = camera.Size, Hidden = camera.Hidden };
     }
 }

@@ -577,13 +577,28 @@ namespace Segra.Backend.Media
                 await MessageService.SendFrontendMessage("WaveformProgress", new { id, type = type.ToString(), percent });
         }
 
+        private static readonly SemaphoreSlim WaveformSlots = new(2, 2);
+
+        // Start synchronously so the cache job is registered before the export
+        // releases its read reservation. Only this cache can be cancelled by deletion.
+        internal static void QueueWaveform(string path, Content.ContentType type, string? id)
+        {
+            _ = Run();
+            async Task Run()
+            {
+                using var work = BackgroundWork.Begin(writesLibrary: false);
+                try { await CreateWaveformFile(path, type, id); }
+                catch (Exception ex) { Log.Warning(ex, "Unable to cache waveform for {Path}", path); }
+            }
+        }
+
         public static async Task CreateWaveformFile(string videoFilePath, Content.ContentType type, string? id)
         {
             using var job = VideoAccess.TryStartCache(videoFilePath);
             if (job == null) return;
             var token = job.Token;
             string? waveformJsonPathTemp = null;
-            bool started = false;
+            bool started = false, admitted = false;
             try
             {
                 if (string.IsNullOrEmpty(id))
@@ -619,6 +634,8 @@ namespace Segra.Backend.Media
                     _ = SendProgress(percent);
                 }
                 await SendProgress(0);
+                await WaveformSlots.WaitAsync(token);
+                admitted = true;
                 waveformJsonPathTemp = PathUtils.Combine(waveformFolderPath, $"{id}.{Guid.NewGuid():N}.peaks.tmp");
                 string waveformJsonPath = FolderNames.GetWaveformFilePath(type, id);
 
@@ -694,6 +711,7 @@ namespace Segra.Backend.Media
             }
             finally
             {
+                if (admitted) WaveformSlots.Release();
                 RemoveTemp(waveformJsonPathTemp);
                 if (started)
                 {

@@ -249,8 +249,9 @@ namespace Segra.Backend.Media
                 }
                 await SettingsService.LoadContentFromFolderIntoState();
                 await MessageService.SendFrontendMessage("CompressionProgress", new { filePath, progress = 100, status = "done" });
+                lease.Dispose();
                 await ContentService.CreateThumbnail(finalPath, current.Type, compressedId);
-                await ContentService.CreateWaveformFile(finalPath, current.Type, compressedId);
+                ContentService.QueueWaveform(finalPath, current.Type, compressedId);
             }
             catch (Exception ex)
             {

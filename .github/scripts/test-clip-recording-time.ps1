@@ -33,14 +33,14 @@ function New-Source($type, $name, [datetime]$created, $extra) {
     return $id
 }
 
-function Invoke-Export($segments, $mode = 'combined') {
+function Invoke-Export($segments, $mode = 'combined', [int]$expected = 0) {
     $previous = @($state.Content.Id)
     $document = [Text.Json.JsonDocument]::Parse((@{ Segments = @($segments); OutputMode = $mode } | ConvertTo-Json -Depth 4))
     try {
         [void]$createClip.Invoke($null, @($document.RootElement)).WaitAsync([timespan]::FromSeconds(90)).GetAwaiter().GetResult()
     } finally { $document.Dispose() }
     $clips = @($state.Content | Where-Object { $_.Type -eq 'Clip' -and $_.Id -notin $previous })
-    $expectedCount = if ($mode -eq 'separate') { @($segments).Count } else { 1 }
+    $expectedCount = if ($expected) { $expected } elseif ($mode -eq 'separate') { @($segments).Count } else { 1 }
     if ($clips.Count -ne $expectedCount) { throw "Expected $expectedCount new clips, found $($clips.Count)" }
     return $clips
 }
@@ -209,8 +209,31 @@ try {
             throw "Wrong segment boundary frames at export FPS $fps. Found $numbers"
         }
     }
+    # Complete the first segment, then fail publication of the second one because
+    # a file already occupies its game folder. Keep the first clip and its link.
+    $settings.GameSubfolders = $true
+    $settings.ClipStreamCopy = $true
+    $sourceA = ($state.Content | Where-Object Id -eq $sessionId)
+    $sourceB = ($state.Content | Where-Object Id -eq $bufferId)
+    $sourceB.Game = 'Blocked'
+    $blocked = Join-Path $library 'Clips' 'Blocked'
+    [IO.File]::WriteAllText($blocked, 'unrelated')
+    $savedBefore = (Get-FileHash -LiteralPath $sourceB.FilePath).Hash
+    $earlier = Invoke-Export @($session, $replay) 'separate' 1
+    $links = @($state.Content | Where-Object Id -eq $sessionId | ForEach-Object {$_.GetBookmarks()} | Where-Object MediaId -eq $earlier.Id)
+    if (![IO.File]::Exists($earlier.FilePath) -or $links.Count -ne 1 -or [IO.File]::ReadAllText($blocked) -ne 'unrelated' -or
+        (Get-ChildItem -LiteralPath $library -Filter '*.partial' -Recurse -Force)) { throw 'Partial export lost its completed clip or link' }
+    # The source MP4 can legitimately acquire a linked chapter during export.
+    if (!(Test-Path -LiteralPath $sourceA.FilePath) -or (Get-FileHash -LiteralPath $sourceB.FilePath).Hash -ne $savedBefore) {
+        throw 'A failed segment changed the unrelated source'
+    }
+    Write-Output 'A later publication failure kept the completed clip, its bookmark and neighboring files.'
     Write-Output 'Both visible edge frames survived aligned and sub-frame cuts, including the montage join, at original, 30 and 60 fps.'
 } finally {
+    $work = $assembly.GetType('Segra.Backend.Shared.BackgroundWork', $true)
+    $until = [datetime]::UtcNow.AddSeconds(12)
+    while ($work::IsBusy -and [datetime]::UtcNow -lt $until) { [Threading.Thread]::Sleep(50) }
+    if ($work::IsBusy) { throw 'Clip caches did not drain' }
     [Environment]::CurrentDirectory = $originalDirectory
     $resolved = (Resolve-Path -LiteralPath $fixture).Path
     if ([IO.Path]::GetDirectoryName($resolved) -eq $tempParent -and [IO.Path]::GetFileName($resolved).StartsWith('segrabi-clip-time-')) {

@@ -24,6 +24,33 @@ internal sealed class PendingVideo : IDisposable
         published = true;
     }
 
+    internal string PublishUnique(string requested)
+    {
+        string actual = PublishUnique(TemporaryPath, requested);
+        published = true;
+        return actual;
+    }
+
+    // Only the completed file claims a public name. Never truncate an empty
+    // placeholder that may have been replaced between allocation and encoding.
+    internal static string PublishUnique(string staged, string requested)
+    {
+        var folder = Path.GetDirectoryName(requested)!;
+        var stem = Path.GetFileNameWithoutExtension(requested);
+        var extension = Path.GetExtension(requested);
+        for (int i = 0; ; ++i)
+        {
+            string target = i == 0 ? requested : PathUtils.Combine(folder, $"{stem}_{i}{extension}");
+            if (Path.Exists(target)) continue;
+            try
+            {
+                File.Move(staged, target);
+                return target;
+            }
+            catch (IOException) when (File.Exists(staged) && Path.Exists(target)) { }
+        }
+    }
+
     public void Dispose()
     {
         if (published) return;

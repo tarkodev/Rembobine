@@ -38,7 +38,8 @@ namespace Segra.Backend.Media
             List<Segment> extractedSegments = new List<Segment>();
             List<List<string>?> extractedSegmentTrackNames = new List<List<string>?>();
             List<List<string>?> extractedSegmentTrackTypes = new List<List<string>?>();
-            List<string> outputFilePaths = new List<string>();
+            var completedClips = new List<(string Id, List<Segment> Segments)>();
+            bool linkingStarted = false;
             string? concatFilePath = null;
             string? outputFilePath = null;
 
@@ -67,7 +68,6 @@ namespace Segra.Backend.Media
                     return;
                 }
 
-                var completedClips = new List<(string Id, List<Segment> Segments)>();
                 // Keep the live snapshot available even if its viewer closes while FFmpeg is running.
                 var recordingSources = Settings.Instance.ClipUseRecordingEndTime
                     ? SourceContent().Where(c => c.Type is Content.ContentType.Session or Content.ContentType.Buffer).ToLookup(c => c.Id)
@@ -167,7 +167,7 @@ namespace Segra.Backend.Media
                 Dictionary<string, string?> joinVideoFilters = joinsVideos && !segmentCopiesVideo[0]
                     ? await BuildJoinVideoFilters(sourceVideos)
                     : new Dictionary<string, string?>();
-                string[] tempFileNames = segments.Select(_ => PathUtils.Combine(Path.GetTempPath(), $"clip{Guid.NewGuid()}.mp4")).ToArray();
+                string[] tempFileNames = segments.Select(_ => PathUtils.Combine(videoFolder, $".rembobine-clip-{Guid.NewGuid():N}.partial")).ToArray();
                 tempClipFiles.AddRange(segmentIndexes.Select(i => tempFileNames[i]));
 
                 double[] segmentProgress = new double[segments.Count];
@@ -260,9 +260,8 @@ namespace Segra.Backend.Media
                         DateTime? segmentEndTime = GetRecordingEndTime(recordingSources, segment);
                         string timestamp = (segmentEndTime ?? batchTimestamp).ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
                         string outputFileName = $"{timestamp}_segment-{i + 1:000}.mp4";
-                        string segmentOutputFilePath = ReserveOutputFilePath(PathUtils.Combine(segmentOutputFolder, outputFileName));
-                        outputFilePaths.Add(segmentOutputFilePath);
-                        File.Move(tempClipFiles[i], segmentOutputFilePath, overwrite: true);
+                        await PendingVideo.Validate(tempClipFiles[i], TimeSpan.FromSeconds(segment.EndTime - segment.StartTime), decode: false);
+                        string segmentOutputFilePath = PendingVideo.PublishUnique(tempClipFiles[i], PathUtils.Combine(segmentOutputFolder, outputFileName));
                         tempClipFiles[i] = string.Empty;
 
                         await EnsureFileReady(segmentOutputFilePath);
@@ -273,27 +272,27 @@ namespace Segra.Backend.Media
                             ? extractedSegmentTrackTypes[i]
                             : null;
                         string? segmentClipId = await ContentService.CreateMetadataFile(segmentOutputFilePath, Content.ContentType.Clip, segment.Game ?? "Unknown", bookmarks.InOutput([segment]), segment.Title, createdAt: segmentEndTime, igdbId: segment.IgdbId, audioTrackNames: segmentAudioTrackNames, audioTrackTypes: segmentAudioTrackTypes, gameExePath: GetSourceGameExePath(segment), exportedAt: segmentEndTime.HasValue ? DateTime.Now : null);
-                        if (segmentClipId != null)
-                            completedClips.Add((segmentClipId, [segment]));
-                        await Task.WhenAll(
-                            ContentService.CreateThumbnail(segmentOutputFilePath, Content.ContentType.Clip, segmentClipId),
-                            ContentService.CreateWaveformFile(segmentOutputFilePath, Content.ContentType.Clip, segmentClipId));
+                        await PendingVideo.ReadPublished(segmentOutputFilePath, Content.ContentType.Clip, segmentClipId);
+                        completedClips.Add((segmentClipId!, [segment]));
+                        await ContentService.CreateThumbnail(segmentOutputFilePath, Content.ContentType.Clip, segmentClipId);
+                        ContentService.QueueWaveform(segmentOutputFilePath, Content.ContentType.Clip, segmentClipId);
                     }
                 }
                 else
                 {
                     combinedEndTime = GetRecordingEndTime(recordingSources, extractedSegments[^1]);
                     string outputFileName = $"{combinedEndTime ?? DateTime.Now:yyyy-MM-dd_HH-mm-ss}.mp4";
-                    outputFilePath = ReserveOutputFilePath(PathUtils.Combine(outputFolder, outputFileName));
-                    outputFilePaths.Add(outputFilePath);
+                    string requested = PathUtils.Combine(outputFolder, outputFileName);
 
                     if (tempClipFiles.Count == 1)
                     {
-                        File.Move(tempClipFiles[0], outputFilePath, overwrite: true);
+                        await PendingVideo.Validate(tempClipFiles[0], TimeSpan.FromSeconds(totalDuration), decode: false);
+                        outputFilePath = PendingVideo.PublishUnique(tempClipFiles[0], requested);
                         tempClipFiles.Clear();
                     }
                     else
                     {
+                        using var staged = new PendingVideo(requested);
                         concatFilePath = PathUtils.Combine(Path.GetTempPath(), $"concat_list_{Guid.NewGuid()}.txt");
                         // Anchor the next cut at the selected boundary; encoded AAC packets may extend past it.
                         var concatLines = tempClipFiles.SelectMany((file, i) => new[]
@@ -323,7 +322,7 @@ namespace Segra.Backend.Media
                             int concatAudioTracks = unionAudioLayout?.Count ?? extractedSegmentTrackNames.Max(names => names?.Count ?? 1);
                             await RunWithReservedIndex(id, ReservedIndexArgs(maxConcatDuration, concatAudioTracks), indexArgs =>
                                 FFmpegService.RunWithProgress(id,
-                                    $"-y -f concat -safe 0 -i \"{concatFilePath}\" {mapAllArg}{codecArg}{concatMetadataArgs}-avoid_negative_ts make_zero {indexArgs}\"{outputFilePath}\"",
+                                    $"-y -f concat -safe 0 -i \"{concatFilePath}\" {mapAllArg}{codecArg}{concatMetadataArgs}-avoid_negative_ts make_zero {indexArgs}-f mp4 \"{staged.TemporaryPath}\"",
                                     totalDuration,
                                     progress => { },
                                     process =>
@@ -347,6 +346,9 @@ namespace Segra.Backend.Media
                                 ActiveFFmpegProcesses.Remove(id);
                             }
                         }
+                        await PendingVideo.Validate(staged.TemporaryPath, TimeSpan.FromSeconds(totalDuration),
+                            tolerance: Math.Max(0.25, 0.1 * tempClipFiles.Count), decode: false);
+                        outputFilePath = staged.PublishUnique(requested);
                     }
                 }
 
@@ -367,18 +369,17 @@ namespace Segra.Backend.Media
                 if (!createSeparateClips)
                 {
                     string? clipId = await ContentService.CreateMetadataFile(outputFilePath!, Content.ContentType.Clip, firstSegment?.Game!, bookmarks.InOutput(extractedSegments), firstSegment?.Title, createdAt: combinedEndTime, igdbId: firstSegment?.IgdbId, audioTrackNames: unionAudioLayout, audioTrackTypes: unionAudioTrackTypes, gameExePath: firstSegment != null ? GetSourceGameExePath(firstSegment) : null, exportedAt: combinedEndTime.HasValue ? DateTime.Now : null);
-                    if (clipId != null)
-                        completedClips.Add((clipId, extractedSegments));
-                    await Task.WhenAll(
-                        ContentService.CreateThumbnail(outputFilePath!, Content.ContentType.Clip, clipId),
-                        ContentService.CreateWaveformFile(outputFilePath!, Content.ContentType.Clip, clipId));
+                    await PendingVideo.ReadPublished(outputFilePath!, Content.ContentType.Clip, clipId);
+                    completedClips.Add((clipId!, extractedSegments));
+                    await ContentService.CreateThumbnail(outputFilePath!, Content.ContentType.Clip, clipId);
+                    ContentService.QueueWaveform(outputFilePath!, Content.ContentType.Clip, clipId);
                 }
 
                 var outputs = completedClips.Select(c => new { segmentId = c.Segments[0].Id, contentId = c.Id }).ToArray();
                 await Report(99, outputs);
 
                 // The batch is complete. A later notification failure must not remove linked clips.
-                outputFilePaths.Clear();
+                linkingStarted = true;
                 await bookmarks.SaveAsync(completedClips);
 
                 // Load silently then await the state send before progress=100 removes the loading card,
@@ -408,7 +409,18 @@ namespace Segra.Backend.Media
                     Log.Error($"[Clip {id}] Stack trace: {ex.StackTrace}");
                 }
 
-                outputFilePaths.ForEach(SafeDelete);
+                // A failed later export must not undo the files and bookmarks
+                // already published for earlier selections.
+                if (completedClips.Count > 0 && !linkingStarted)
+                {
+                    try
+                    {
+                        await bookmarks.SaveAsync(completedClips);
+                        await SettingsService.LoadContentFromFolderIntoState();
+                        await names.Publish(completedClips.ToDictionary(c => c.Segments[0].Id, c => c.Id));
+                    }
+                    catch (Exception linkError) { Log.Error(linkError, "Could not finish linking the completed clips"); }
+                }
 
                 if (!wasCancelled)
                 {
@@ -422,7 +434,17 @@ namespace Segra.Backend.Media
                             "error");
                     }
 
-                    await MessageService.SendFrontendMessage("ClipProgress", new { id, progress = -1, segments, error = cardError });
+                    if (completedClips.Count > 0)
+                        cardError = $"{completedClips.Count} clip(s) kept. {cardError}";
+                    await MessageService.SendFrontendMessage("ClipProgress", new
+                    {
+                        id,
+                        progress = -1,
+                        segments,
+                        separate = createSeparateClips,
+                        outputs = completedClips.Select(c => new { segmentId = c.Segments[0].Id, contentId = c.Id }).ToArray(),
+                        error = cardError
+                    });
                 }
             }
             finally
@@ -490,7 +512,8 @@ namespace Segra.Backend.Media
                 Content first = sessions[0];
                 string outputFolder = StorageService.GetOutputFolder(PathUtils.Combine(Settings.Instance.ContentFolder, FolderNames.Sessions), first.Game);
                 Directory.CreateDirectory(outputFolder);
-                outputFilePath = ReserveOutputFilePath(PathUtils.Combine(outputFolder, $"{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.mp4"));
+                string requested = PathUtils.Combine(outputFolder, $"{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.mp4");
+                using var staged = new PendingVideo(requested);
 
                 concatFilePath = PathUtils.Combine(Path.GetTempPath(), $"concat_list_{Guid.NewGuid()}.txt");
                 await File.WriteAllLinesAsync(concatFilePath, sessions.Select(s => FFmpegService.BuildConcatListLine(s.FilePath)));
@@ -501,7 +524,7 @@ namespace Segra.Backend.Media
                 try
                 {
                     await FFmpegService.RunWithProgress(id,
-                        $"-y -f concat -safe 0 -i \"{concatFilePath}\" -map 0 -map -0:d -c copy -map_chapters -1 {trackNameArgs}-avoid_negative_ts make_zero \"{outputFilePath}\"",
+                        $"-y -f concat -safe 0 -i \"{concatFilePath}\" -map 0 -map -0:d -c copy -map_chapters -1 {trackNameArgs}-avoid_negative_ts make_zero -f mp4 \"{staged.TemporaryPath}\"",
                         sessions.Sum(s => s.Duration.TotalSeconds),
                         progress => _ = SendProgress(Math.Min(progress, 1.0) * 95),
                         process =>
@@ -520,8 +543,10 @@ namespace Segra.Backend.Media
                     }
                 }
 
-                if (new FileInfo(outputFilePath).Length == 0)
-                    throw new Exception("Failed to create the merged session");
+                if (IsClipCancelled(id)) throw new OperationCanceledException();
+                await PendingVideo.Validate(staged.TemporaryPath, TimeSpan.FromSeconds(sessions.Sum(s => s.Duration.TotalSeconds)),
+                    await PendingVideo.AudioTracks(first.FilePath), tolerance: Math.Max(0.25, sessions.Count * 0.1), decode: false);
+                outputFilePath = staged.PublishUnique(requested);
                 await EnsureFileReady(outputFilePath);
                 await SendProgress(97);
 
@@ -537,8 +562,9 @@ namespace Segra.Backend.Media
 
                 // A joined session can contain gaps or reordered recordings, so its export time cannot anchor its timeline.
                 string? sessionId = await ContentService.CreateMetadataFile(outputFilePath, Content.ContentType.Session, first.Game, bookmarks, igdbId: first.IgdbId, audioTrackNames: first.AudioTrackNames, audioTrackTypes: first.AudioTrackTypes, gameExePath: first.GameExePath, matches: matches, exportedAt: DateTime.Now);
+                await PendingVideo.ReadPublished(outputFilePath, Content.ContentType.Session, sessionId);
                 await ContentService.CreateThumbnail(outputFilePath, Content.ContentType.Session, sessionId);
-                await ContentService.CreateWaveformFile(outputFilePath, Content.ContentType.Session, sessionId);
+                ContentService.QueueWaveform(outputFilePath, Content.ContentType.Session, sessionId);
                 await SendProgress(99);
 
                 await SettingsService.LoadContentFromFolderIntoState(sendToFrontend: false);
@@ -551,11 +577,6 @@ namespace Segra.Backend.Media
                 lock (ProcessLock)
                 {
                     wasCancelled = CancelledClipIds.Remove(id);
-                }
-
-                if (!string.IsNullOrEmpty(outputFilePath))
-                {
-                    SafeDelete(outputFilePath);
                 }
 
                 if (wasCancelled)
@@ -1080,7 +1101,7 @@ namespace Segra.Backend.Media
             string BuildArguments(string decodeArgs, string indexArgs) =>
                              $"-y {hwDeviceArgs}{audioOnly}-ss {startTime.ToString(CultureInfo.InvariantCulture)} -t {duration.ToString(CultureInfo.InvariantCulture)} " +
                              $"-i \"{inputFilePath}\" {extraInputArgs}{decodeArgs}{videoInputArgs}{filterArgs}{mapArgs}{videoFilterArgs}-c:v {videoCodec} {presetArgs} {qualityArgs} {videoTimingArgs}" +
-                             $"-c:a aac -b:a {settings.ClipAudioQuality} {audioRateArg}{metadataArgs}-map_chapters -1 -t {duration.ToString(CultureInfo.InvariantCulture)} {indexArgs}\"{outputFilePath}\"";
+                             $"-c:a aac -b:a {settings.ClipAudioQuality} {audioRateArg}{metadataArgs}-map_chapters -1 -t {duration.ToString(CultureInfo.InvariantCulture)} {indexArgs}-f mp4 \"{outputFilePath}\"";
             Log.Information("Extracting clip");
             Log.Information($"FFmpeg arguments: {BuildArguments(hwDecodeArgs, initialIndexArgs)}");
 
@@ -1507,36 +1528,6 @@ namespace Segra.Backend.Media
         {
             try { File.Delete(path); }
             catch (Exception ex) { Log.Information($"Error deleting file {path}: {ex.Message}"); }
-        }
-
-        internal static string ReserveOutputFilePath(string filePath)
-        {
-            string directory = Path.GetDirectoryName(filePath) ?? string.Empty;
-            string fileName = Path.GetFileNameWithoutExtension(filePath);
-            string extension = Path.GetExtension(filePath);
-            int lastDeniedSuffix = -2;
-
-            for (int i = 0; ; i++)
-            {
-                string candidate = i == 0 ? filePath : PathUtils.Combine(directory, $"{fileName}_{i}{extension}");
-                if (File.Exists(candidate)) continue;
-                try
-                {
-                    using var reservation = File.OpenHandle(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-                    return candidate;
-                }
-                // EEXIST on Unix, ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS on Windows.
-                catch (IOException ex) when ((ex.HResult & 0xffff) is 17 or 80 or 183)
-                {
-                    continue;
-                }
-                // Windows can report access denied while a cancelled reservation is being unlinked.
-                // Try the next name once, but propagate an actual directory permission error.
-                catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows() && lastDeniedSuffix != i - 1)
-                {
-                    lastDeniedSuffix = i;
-                }
-            }
         }
 
         private static string WithAtrim(string filterChain, string durationStr)
