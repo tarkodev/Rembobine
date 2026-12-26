@@ -146,6 +146,28 @@ $queue = $recorder.GetField('_logChannel',$flags).GetValue($null)
 $log = $recorder.GetMethod('ReceiveObsLog',$flags)
 $armed = $recorder.GetField('_activeReplaySave',$flags)
 $request = [Activator]::CreateInstance($armed.FieldType)
+# Two real OBS saves in the same second used to target the exact same path.
+# Keep the conventional public names without overwriting even a pre-existing file.
+$replayCase = Join-Path $fixture 'rapid-replays'
+[void][IO.Directory]::CreateDirectory($replayCase)
+$second = '2026-02-02_15-59-43'
+$existing = Join-Path $replayCase "$second.mp4"
+[IO.File]::WriteAllText($existing,'pre-existing')
+$another = [Activator]::CreateInstance($armed.FieldType)
+$names = foreach ($save in $request,$another) {
+    foreach ($isCamera in $false,$true) {
+        $raw = Join-Path $replayCase ($save.Format($isCamera).Replace('%CCYY-%MM-%DD_%hh-%mm-%ss',$second) + '.mp4')
+        if ([IO.File]::Exists($raw) -or $save.Owns($raw,!$isCamera) -or
+            ($save -eq $another -and $request.Owns($raw,$isCamera))) { throw 'Save or camera collision' }
+        [IO.File]::Copy($sample,$raw)
+        $save.Publish($raw,$isCamera)
+    }
+}
+if ($names.Count -ne 4 -or (Get-ChildItem -LiteralPath $replayCase -File).Count -ne 5 -or
+    [IO.File]::ReadAllText($existing) -ne 'pre-existing' -or
+    ![IO.File]::Exists((Join-Path $replayCase "$($second)_2.mp4")) -or
+    ![IO.File]::Exists((Join-Path $replayCase "$($second)_replay_1.mp4"))) { throw 'Same-second saves lost a file' }
+Write-Output 'Two same-second replays and their cameras retained all four files and a prior occupant.'
 $armed.SetValue($null,$request)
 try {
     for ($i=0; $i -lt 4096; $i++) { $log.Invoke($null,@(300,'capture window no longer exists, terminating capture')) }

@@ -197,6 +197,32 @@ namespace Segra.Backend.Recorder
 
         private sealed class ReplaySaveRequest
         {
+            // OBS always overwrites an existing replay at the formatted path. Give each
+            // save its own MP4, including when two requests finish within one second.
+            // A crash before publication still leaves a recoverable .mp4.
+            private readonly string _suffix = "_" + Guid.NewGuid().ToString("N");
+            public string Format(bool camera) => "%CCYY-%MM-%DD_%hh-%mm-%ss" + (camera ? "_replay" : "") + _suffix;
+
+            public bool Owns(string path, bool camera)
+            {
+                string name = Path.GetFileNameWithoutExtension(path);
+                string tail = (camera ? "_replay" : "") + _suffix;
+                return name.Length == 19 + tail.Length && name.EndsWith(tail, StringComparison.Ordinal)
+                    && Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase);
+            }
+
+            public string Publish(string path, bool camera)
+            {
+                if (!Owns(path, camera)) throw new IOException("Unexpected replay save path.");
+                string name = Path.GetFileNameWithoutExtension(path)[..^_suffix.Length] + ".mp4";
+                try { return PendingVideo.PublishUnique(path, PathUtils.Combine(Path.GetDirectoryName(path)!, name)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warning(ex, "Leaving replay at its unique OBS path {Path}", path);
+                    return path;
+                }
+            }
+
             public readonly TaskCompletionSource Muxed = new(TaskCreationOptions.RunContinuationsAsynchronously);
             public string? FailureReason;
             public readonly TaskCompletionSource<string?> Signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -349,16 +375,17 @@ namespace Segra.Backend.Recorder
                             throw new IOException("The original replay buffer is no longer active.");
 
                         requestedLength = _activeEffectiveSettings?.ReplayBufferDuration ?? Settings.Instance.ReplayBufferDuration;
+                        _bufferOutput.SetFilenameFormat(request.Format(false));
                         lock (_replaySaveLock) _activeReplaySave = request;
                         delay = Stopwatch.GetElapsedTime(pressed).TotalSeconds;
                         endedAt = triggeredAt.AddSeconds(delay);
                         _bufferOutput.Save();
-                        webcamSave = BeginWebcamReplaySave();
+                        webcamSave = BeginWebcamReplaySave(request);
                     }
                     finally { _recorderLock.Release(); }
 
                     path = await WaitForReplaySavedAsync(request);
-                    webcamPath = await EndWebcamReplaySave(webcamSave);
+                    webcamPath = await EndWebcamReplaySave(webcamSave, request);
                     request.Muxed.TrySetResult();
                     if (string.IsNullOrEmpty(path))
                     {
@@ -383,8 +410,9 @@ namespace Segra.Backend.Recorder
                     _replaySaveSemaphore.Release();
                 }
 
+                await EnsureFileReady(path);
+                path = request.Publish(path, false);
                 string savedPath = PathUtils.Normalize(path);
-                await EnsureFileReady(savedPath);
                 webcam = await FinishWebcamLayer(recording.Webcam, webcamPath, savedPath);
                 int? igdbId = !string.IsNullOrEmpty(recording.ExePath) ? GameUtils.GetIgdbIdFromExePath(recording.ExePath) : null;
                 string? bufferId = await ContentService.CreateMetadataFile(savedPath, Content.ContentType.Buffer,
@@ -2006,7 +2034,7 @@ namespace Segra.Backend.Recorder
                     // OBS creates the directory when it writes the first saved replay.
                     string bufferDir = StorageService.GetOutputFolder(PathUtils.Combine(Settings.Instance.ContentFolder, FolderNames.Buffers), name);
                     _bufferOutput.SetDirectory(bufferDir);
-                    _bufferOutput.SetFilenameFormat("%CCYY-%MM-%DD_%hh-%mm-%ss");
+                    // Assign a unique filename immediately before each Save().
                     _bufferOutput.Update(s => s.Set("extension", "mp4").Set("tracks", (long)bufferTracksMask));
 
                     _bufferOutput.WithVideoEncoder(_videoEncoder);
@@ -3280,6 +3308,10 @@ namespace Segra.Backend.Recorder
                 {
                     _activeReplaySave.FailureReason = "OBS reported the replay as saved but did not return its path.";
                     _activeReplaySave.Signal.TrySetResult(null);
+                }
+                else if (!_activeReplaySave.Owns(path, false))
+                {
+                    Log.Warning("Ignoring a late replay callback for another request at {Path}", path);
                 }
                 else
                 {

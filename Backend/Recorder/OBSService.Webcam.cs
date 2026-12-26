@@ -111,7 +111,6 @@ namespace Segra.Backend.Recorder
                     int maxSizeMb = Math.Max(100, eff.ReplayBufferDuration * WebcamBitrateKbps / 8 / 1024 * 2);
                     _webcamBufferOutput = new ReplayBuffer("webcam_buffer_output", eff.ReplayBufferDuration, maxSizeMb);
                     _webcamBufferOutput.SetDirectory(WebcamFolder);
-                    _webcamBufferOutput.SetFilenameFormat("%CCYY-%MM-%DD_%hh-%mm-%ss_replay");
                     _webcamBufferOutput.Update(s => s.Set("extension", "mp4").Set("tracks", 1L));
                     _webcamBufferOutput.WithVideoEncoder(_webcamEncoder, _webcamCanvas);
                     // Outputs need an audio track; the full mix is already encoded
@@ -209,12 +208,13 @@ namespace Segra.Backend.Recorder
         }
 
         // Call right after the main buffer's Save() so both replays end at the same moment
-        private static Task<string?>? BeginWebcamReplaySave()
+        private static Task<string?>? BeginWebcamReplaySave(ReplaySaveRequest request)
         {
             var buffer = _webcamBufferOutput;
             try
             {
                 if (buffer == null || !buffer.IsActive) return null;
+                buffer.SetFilenameFormat(request.Format(true));
                 return buffer.SaveAsync(GetReplaySaveExpectedTimeout());
             }
             catch (Exception ex)
@@ -224,14 +224,17 @@ namespace Segra.Backend.Recorder
             }
         }
 
-        private static async Task<string?> EndWebcamReplaySave(Task<string?>? save)
+        private static async Task<string?> EndWebcamReplaySave(Task<string?>? save, ReplaySaveRequest request)
         {
             if (save == null)
                 return null;
 
             try
             {
-                return await save;
+                string? path = await save;
+                if (string.IsNullOrEmpty(path)) return null;
+                if (!request.Owns(path, true)) throw new IOException("Webcam replay belongs to a different save request.");
+                return request.Publish(path, true);
             }
             catch (Exception ex)
             {
