@@ -40,7 +40,7 @@ namespace Segra.Backend.Media
             public Box(string type, List<Box> children) { Type = type; Children = children; }
         }
 
-        private readonly record struct TopBox(string Type, long Offset, long Size, int HeaderSize)
+        internal readonly record struct TopBox(string Type, long Offset, long Size, int HeaderSize)
         {
             public long PayloadStart => Offset + HeaderSize;
             public long PayloadLength => Size - HeaderSize;
@@ -635,7 +635,7 @@ namespace Segra.Backend.Media
 
         private static List<TopBox>? ScanTopLevel(FileStream fs) => ReadDirectory(fs, 0, fs.Length, int.MaxValue);
 
-        private static List<TopBox>? ReadDirectory(FileStream fs, long pos, long length, int limit)
+        internal static List<TopBox>? ReadDirectory(FileStream fs, long pos, long length, int limit)
         {
             var boxes = new List<TopBox>();
             Span<byte> header = stackalloc byte[16];

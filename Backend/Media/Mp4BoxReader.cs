@@ -1,5 +1,7 @@
 using Serilog;
+using System.Buffers.Binary;
 using System.Text;
+using TopBox = Segra.Backend.Media.EmbeddedMetadataService.TopBox;
 
 namespace Segra.Backend.Media
 {
@@ -9,7 +11,7 @@ namespace Segra.Backend.Media
     /// custom `trak/udta/name` atom that FFmpeg's mov demuxer does not surface,
     /// so we walk the box tree ourselves. Also reads the video decoder configuration.
     /// </summary>
-    internal static class Mp4BoxReader
+    internal static partial class Mp4BoxReader
     {
         /// <summary>
         /// Returns the raw per-track names of all audio tracks in the file, in
@@ -250,16 +252,16 @@ namespace Segra.Backend.Media
             }
         }
 
-        private static async Task<byte[]?> ReadTopLevelBoxPayloadAsync(FileStream fs, string fourCc)
+        private static async Task<byte[]?> ReadTopLevelBoxPayloadAsync(FileStream fs, string fourCc, Dictionary<int, TopBox>? tables = null)
         {
-            await foreach (byte[] payload in ReadTopLevelBoxPayloadsAsync(fs, fourCc))
+            await foreach (byte[] payload in ReadTopLevelBoxPayloadsAsync(fs, fourCc, tables))
                 return payload;
             return null;
         }
 
         // Yields the payload of every top-level box matching `fourCc`, stopping at the first box that
         // doesn't fit in the file. Handles 32-bit and 64-bit box sizes and the "extends to end-of-file" sentinel.
-        private static async IAsyncEnumerable<byte[]> ReadTopLevelBoxPayloadsAsync(FileStream fs, string fourCc)
+        private static async IAsyncEnumerable<byte[]> ReadTopLevelBoxPayloadsAsync(FileStream fs, string fourCc, Dictionary<int, TopBox>? tables = null)
         {
             long fileSize = fs.Length;
             long pos = 0;
@@ -292,12 +294,17 @@ namespace Segra.Backend.Media
                     payloadStart = pos + 8;
                 }
 
-                if (totalBoxSize < 8 || pos + totalBoxSize > fileSize) yield break;
+                if (totalBoxSize < payloadStart - pos || totalBoxSize > fileSize - pos) yield break;
 
                 if (type == fourCc)
                 {
                     long payloadSize = (pos + totalBoxSize) - payloadStart;
-                    if (payloadSize < 0 || payloadSize > int.MaxValue) yield break;
+                    if (type == "moov" && payloadSize > 1024 * 1024)
+                    {
+                        yield return await Task.Run(() => ReadProbe(fs, payloadStart, pos + totalBoxSize, tables));
+                        yield break;
+                    }
+                    if (payloadSize > 64 * 1024 * 1024) yield break;
                     byte[] payload = new byte[payloadSize];
                     fs.Position = payloadStart;
                     await fs.ReadExactlyAsync(payload);
@@ -508,7 +515,7 @@ namespace Segra.Backend.Media
                     payloadStart = pos + 8;
                 }
 
-                if (totalSize < 8 || pos + totalSize > end) yield break;
+                if (totalSize < payloadStart - pos || totalSize > end - pos) yield break;
 
                 int payloadLength = (pos + totalSize) - payloadStart;
                 yield return new BoxSpan(type, payloadStart, payloadLength);
@@ -524,9 +531,11 @@ namespace Segra.Backend.Media
         {
             try
             {
-                await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 65536, useAsync: true);
-                byte[]? moov = await ReadTopLevelBoxPayloadAsync(fs, "moov");
-                return moov == null ? null : ParseKeyframeTimes(moov);
+                // The timing cursors consume sequential blocks on this worker.
+                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 4096);
+                var tables = new Dictionary<int, TopBox>();
+                byte[]? moov = await ReadTopLevelBoxPayloadAsync(fs, "moov", tables);
+                return moov == null ? null : ParseKeyframeTimes(moov, fs, tables);
             }
             catch (Exception ex)
             {
@@ -535,7 +544,7 @@ namespace Segra.Backend.Media
             }
         }
 
-        private static double[]? ParseKeyframeTimes(byte[] moov)
+        private static double[]? ParseKeyframeTimes(byte[] moov, FileStream file, Dictionary<int, TopBox> tables)
         {
             uint movieTimescale = 0;
             foreach (var box in EnumerateBoxes(moov, 0, moov.Length))
@@ -571,14 +580,18 @@ namespace Segra.Backend.Media
                 uint timescale = ReadUInt32BE(moov, mdhd.PayloadStart + VersionedOffset(moov, mdhd.PayloadStart));
                 if (timescale == 0) return null;
 
-                uint keyCount = ReadUInt32BE(moov, stss.PayloadStart + 4);
-                keys = new double[keyCount];
-                var dts = new RunCursor(moov, stts, cumulative: true);
+                var sync = new SampleTable(moov, stss, file, tables, 4);
+                if (sync.Count is 0 or > 8_388_608) return null;
+                keys = new double[sync.Count];
+                var dts = new RunCursor(new SampleTable(moov, stts, file, tables, 8), cumulative: true);
                 BoxSpan? ctts = FindChild(moov, stbl, "ctts");
-                RunCursor? cts = ctts == null ? null : new RunCursor(moov, ctts.Value, cumulative: false);
-                for (int k = 0; k < keyCount; k++)
+                RunCursor? cts = ctts == null ? null : new RunCursor(new SampleTable(moov, ctts.Value, file, tables, 8), cumulative: false);
+                long previous = -1;
+                for (int k = 0; k < keys.Length; k++)
                 {
-                    long sample = ReadUInt32BE(moov, stss.PayloadStart + 8 + 4 * k) - 1L;
+                    long sample = sync.Word(8 + 4L * k) - 1L;
+                    if (sample <= previous) return null;
+                    previous = sample;
                     long time = dts.ValueAt(sample) + (cts?.ValueAt(sample) ?? 0) - mediaTime;
                     keys[k] = delay + (double)time / timescale;
                 }
@@ -608,6 +621,8 @@ namespace Segra.Backend.Media
 
             bool v1 = moov[elst.PayloadStart] == 1;
             uint entries = ReadUInt32BE(moov, elst.PayloadStart + 4);
+            if (elst.PayloadLength < 8 || entries > (elst.PayloadLength - 8) / (v1 ? 20 : 12))
+                throw new InvalidDataException("Truncated MP4 edits");
             int pos = elst.PayloadStart + 8;
             for (uint i = 0; i < entries; i++, pos += v1 ? 20 : 12)
             {
@@ -621,27 +636,31 @@ namespace Segra.Backend.Media
 
         // Walks a run-length (count, value) table forward: stts returns the sum of the durations before the
         // sample, ctts the sample's offset, read as signed like ffmpeg does.
-        private sealed class RunCursor(byte[] data, BoxSpan box, bool cumulative)
+        private sealed class RunCursor(SampleTable data, bool cumulative)
         {
-            private readonly uint _entries = ReadUInt32BE(data, box.PayloadStart + 4);
-            private uint _entry;
+            private int _entry;
             private long _runStart;
             private long _sumAtRunStart;
 
             public long ValueAt(long sample)
             {
-                while (_entry < _entries)
+                while (_entry < data.Count)
                 {
-                    int pos = box.PayloadStart + 8 + 8 * (int)_entry;
-                    uint count = ReadUInt32BE(data, pos);
-                    long value = cumulative ? ReadUInt32BE(data, pos + 4) : (int)ReadUInt32BE(data, pos + 4);
-                    if (sample < _runStart + count)
-                        return cumulative ? _sumAtRunStart + (sample - _runStart) * value : value;
-                    _runStart += count;
-                    _sumAtRunStart += count * value;
-                    _entry++;
+                    var block = data.Pairs(_entry);
+                    while (block.Length >= 8)
+                    {
+                        ulong pair = BinaryPrimitives.ReadUInt64BigEndian(block);
+                        uint count = (uint)(pair >> 32);
+                        long value = cumulative ? (uint)pair : (int)pair;
+                        if (sample < _runStart + count)
+                            return cumulative ? checked(_sumAtRunStart + (sample - _runStart) * value) : value;
+                        _runStart += count;
+                        if (cumulative) _sumAtRunStart = checked(_sumAtRunStart + count * value);
+                        _entry++;
+                        block = block[8..];
+                    }
                 }
-                return cumulative ? _sumAtRunStart : 0;
+                throw new InvalidDataException("Keyframe outside the timing table");
             }
         }
 

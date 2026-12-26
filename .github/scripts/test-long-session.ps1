@@ -146,6 +146,7 @@ try {
         $null -ne $fix.Invoke($null,@($audio,$stts,[uint32]4961250,[double]115203))) { throw 'Audio duration reconciliation failed' }
     Write-Host '64-bit MP4 clocks and exact OBS duration wrap passed.'
     . (Join-Path $PSScriptRoot 'check-playback-clocks.ps1')
+    & (Join-Path $PSScriptRoot 'check-large-index.ps1')
 
     # Peaks cross multiple JSON read buffers, the 65,536-column page boundary
     # and a short final group. The browser only needs the maximum and its bars.
