@@ -92,6 +92,7 @@ export interface Screenshot {
   sourceVideoFileName?: string | null;
   hasCustomTitle?: boolean;
   selectionId?: string | null;
+  ambiguousLink?: boolean;
   mediaId?: string | null; // Older cached screenshots predate this field.
   fileName: string;
   filePath: string;

@@ -258,11 +258,13 @@ namespace Segra.Backend.App
                                 screenshotParameters.TryGetProperty("FilePath", out var screenshotFile) &&
                                 screenshotFile.GetString() is string screenshotPath)
                             {
+                                Guid? selectedImage = screenshotParameters.TryGetProperty("SelectionId", out var selectedShot) &&
+                                    Guid.TryParse(selectedShot.GetString(), out var selectionId) ? selectionId : null;
                                 _ = Task.Run(async () =>
                                 {
                                     try
                                     {
-                                        await ScreenshotService.DeleteAsync(screenshotPath);
+                                        await ScreenshotService.DeleteAsync(screenshotPath, selectedImage);
                                     }
                                     catch (Exception ex)
                                     {
@@ -282,7 +284,9 @@ namespace Segra.Backend.App
                             {
                                 try
                                 {
-                                    await Task.Run(() => ScreenshotService.Rename(renamedScreenshotPath, renamedScreenshotTitle));
+                                    Guid? selection = renameScreenshotParams.TryGetProperty("SelectionId", out var renameSelection) &&
+                                        Guid.TryParse(renameSelection.GetString(), out var renameId) ? renameId : null;
+                                    await Task.Run(() => ScreenshotService.RenameSelection(renamedScreenshotPath, renamedScreenshotTitle, selection));
                                 }
                                 catch (Exception ex)
                                 {

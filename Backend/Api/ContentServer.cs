@@ -315,6 +315,12 @@ namespace Segra.Backend.Api
                 response.ContentType = imageType;
                 await using var image = new FileStream(fileName, FileMode.Open, FileAccess.Read,
                     FileShare.Read | FileShare.Delete, 81920, useAsync: true);
+                if (query["selection"] is string selection && (!Guid.TryParse(selection, out var identity) ||
+                    !await ScreenshotService.IsCurrentAsync(image, fileName, identity)))
+                {
+                    response.StatusCode = (int)HttpStatusCode.Conflict;
+                    return;
+                }
                 response.ContentLength64 = image.Length;
                 await image.CopyToAsync(response.OutputStream);
             }

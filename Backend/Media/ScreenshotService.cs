@@ -28,9 +28,12 @@ namespace Segra.Backend.Media
         public string? SourceVideoFileName { get; init; }
         public bool HasCustomTitle { get; init; }
         public Guid? SelectionId { get; init; }
+        public bool AmbiguousLink { get; init; }
+        internal string? Digest { get; init; }
+        internal DateTime CreatedUtc { get; init; }
     }
 
-    internal static class ScreenshotService
+    internal static partial class ScreenshotService
     {
         internal const int MaxUploadBytes = 128 * 1024 * 1024;
         internal const int PngHeaderBytes = 24;
@@ -45,7 +48,8 @@ namespace Segra.Backend.Media
         private const string CapturesFileName = ".captures.json";
         // The key is the current relative path. During a move, keep both paths and the title until the rename commits.
         private sealed record Capture(string? MediaId, string? Game, string? PendingPath = null, string? PendingTitle = null,
-            bool Named = false, bool RenamePending = false, bool ResetNamePending = false, string? SourceVideoId = null, string? SourceVideoFileName = null);
+            bool Named = false, bool RenamePending = false, bool ResetNamePending = false, string? SourceVideoId = null, string? SourceVideoFileName = null,
+            string? Digest = null, string? OriginalKey = null, bool? KeepLocationForMode = null);
 
         private static string DirectoryPath => Path.Combine(Settings.Instance.ContentFolder, FolderNames.Screenshots);
         internal const string ImportedFolderName = "Imported";
@@ -469,15 +473,35 @@ namespace Segra.Backend.Media
                     // Each image keeps its UI identity across a rename, even when two files share a legacy bookmark ID.
                     var selections = AppState.Instance.Screenshots.Where(s => s.SelectionId.HasValue)
                         .ToDictionary(s => s.FilePath, StringComparer.FromComparison(PathComparison));
+                    var digests = files.ToDictionary(file => FileKey(directory, file.FullName),
+                        file => ReadDigest(file, selections.GetValueOrDefault(file.FullName)), StringComparer.FromComparison(PathComparison));
+                    HashSet<string> conflicts = [];
+                    if (captures != null && titles != null)
+                    {
+                        try { RestorePreviousCaptures(directory, files, digests, captures); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                        {
+                            Log.Warning(ex, "Could not restore the previous screenshot index");
+                        }
+                        conflicts = ReconcileCaptures(directory, files, digests, captures);
+                    }
+                    if (_changedImages.Count > 1024)
+                        foreach (string oldKey in _changedImages.Keys)
+                            if (!selections.ContainsKey(oldKey) && !File.Exists(oldKey)) _changedImages.TryRemove(oldKey, out _);
                     if (renamed is { } move && selections.Remove(move.From, out var selection))
                         selections[move.To] = selection;
                     var screenshots = files.Select(file =>
                     {
                         string path = file.FullName;
-                        var item = ReadScreenshot(file, directory, titles, games, captures, legacyGames);
+                        string key = FileKey(directory, path);
+                        var digest = digests[key];
+                        var item = ReadScreenshot(file, directory, titles, games, digest == null ? null : captures, legacyGames);
                         return item with
                         {
-                            SelectionId = selections.TryGetValue(path, out var previous) && previous.MediaId == item.MediaId
+                            Digest = digest,
+                            CreatedUtc = file.CreationTimeUtc,
+                            AmbiguousLink = conflicts.Contains(key),
+                            SelectionId = selections.TryGetValue(path, out var previous) && previous.MediaId == item.MediaId && previous.Digest == digest
                                 ? previous.SelectionId : Guid.NewGuid()
                         };
                     })
@@ -538,15 +562,18 @@ namespace Segra.Backend.Media
             Capture? capture = imported ? null : captures?.GetValueOrDefault(key);
             string? stem = null;
             if (!imported && capture?.Named != true && ImageType(file.Name) == "image/png" && _captureName.Match(title) is { Success: true } legacy &&
+                captures != null && !captures.Values.Any(item => item.MediaId == file.Name && item.OriginalKey != null) &&
                 DateTime.TryParseExact(legacy.Groups["date"].Value, "yyyy-MM-dd HH-mm-ss.fff",
                     CultureInfo.InvariantCulture, DateTimeStyles.None, out var taken))
             {
                 string prefix = legacy.Groups["game"].Value;
                 game = games?.GetValueOrDefault(file.Name) ?? (prefix == "Screenshot" ? null : ResolveLegacyGame(prefix, legacyGames));
-                capture ??= new Capture(file.Name, game);
+                if (capture == null && !captures.Values.Any(item => item.MediaId == file.Name))
+                    capture = new Capture(file.Name, game);
                 stem = taken.ToString(CaptureDateFormat, CultureInfo.InvariantCulture);
             }
-            else if (capture != null && !string.Equals(file.DirectoryName, GetCaptureFolder(root, capture.Game), PathComparison))
+            else if (capture != null && capture.KeepLocationForMode != Settings.Instance.GameSubfolders &&
+                !string.Equals(file.DirectoryName, GetCaptureFolder(root, capture.Game), PathComparison))
             {
                 stem = capture.Named ? title : ReplayStem(file.Name);
             }
@@ -606,6 +633,10 @@ namespace Segra.Backend.Media
         private static void MoveCapture(FileInfo file, string root, string stem, Capture capture,
             Dictionary<string, Capture> captures, Dictionary<string, string> titles, bool? customName = null)
         {
+            string digest = Digest(file.FullName);
+            if (capture.Digest != null && digest != capture.Digest)
+                throw new IOException("The screenshot was replaced before it could be moved.");
+            capture = capture with { Digest = digest, KeepLocationForMode = customName.HasValue ? capture.KeepLocationForMode : null };
             bool rename = customName.HasValue;
             string folder = rename ? file.DirectoryName! : GetCaptureFolder(root, capture.Game);
             if (new DirectoryInfo(folder).LinkTarget != null)
@@ -615,7 +646,7 @@ namespace Segra.Backend.Media
             string target = FileKey(root, destination);
             for (int i = rename ? 1 : 2; !string.Equals(destination, file.FullName, PathComparison) &&
                 (Path.Exists(destination) || new FileInfo(destination).LinkTarget != null ||
-                captures.GetValueOrDefault(target)?.PendingPath != null); i++)
+                captures.ContainsKey(target)); i++)
             {
                 destination = Path.Combine(folder, FormattableString.Invariant($"{stem} ({i}){extension}"));
                 target = FileKey(root, destination);
@@ -634,8 +665,7 @@ namespace Segra.Backend.Media
                 RenamePending = rename,
                 ResetNamePending = customName == false
             };
-            // An externally removed capture may once have occupied this free filename.
-            captures.Remove(target);
+            // A name can be reused only after its old identity has been reconciled.
             captures[source] = pending;
             WriteMap(root, CapturesFileName, captures);
 
@@ -710,6 +740,9 @@ namespace Segra.Backend.Media
                 return;
 
             bool sourceExists = FileExistsForRecovery(file.FullName);
+            if (pending.Digest != null && (sourceExists ? Digest(file.FullName) != pending.Digest :
+                FileExistsForRecovery(target.FullName) && Digest(target.FullName) != pending.Digest))
+                throw new IOException("A different image now occupies the interrupted move.");
             if (sourceExists && string.Equals(file.FullName, target.FullName, PathComparison))
             {
                 if (file.FullName != target.FullName) PublishImage(file, target.FullName);
@@ -776,7 +809,7 @@ namespace Segra.Backend.Media
             return inRoot || inChild ? ImageType(path) : null;
         }
 
-        internal static void Rename(string path, string title)
+        internal static void RenameSelection(string path, string title, Guid? selection)
         {
             lock (_libraryLock)
             {
@@ -790,12 +823,13 @@ namespace Segra.Backend.Media
                 var file = new FileInfo(path);
                 string oldPath = file.FullName;
                 var capture = captures.GetValueOrDefault(FileKey(directory, oldPath));
-                if (capture?.PendingPath != null)
-                    throw new IOException("The screenshot has a pending move.");
+                var current = RequireCurrent(oldPath, selection);
+                VerifyCapture(capture, current);
                 // A locked legacy capture may still be using its original filename as its bookmark ID.
                 if (capture == null && AppState.Instance.Screenshots.FirstOrDefault(s =>
                     string.Equals(s.FilePath, oldPath, PathComparison)) is { MediaId: not null } legacy)
                     capture = new Capture(legacy.MediaId, legacy.Game);
+                capture = (capture ?? new Capture(null, null)) with { Digest = current.Digest };
                 RenameImage(file, directory, title, capture, captures, titles);
                 RefreshLibrary(true, (oldPath, file.FullName));
             }
@@ -820,11 +854,11 @@ namespace Segra.Backend.Media
             MoveCapture(file, root, stem, capture ?? new Capture(null, null), captures, titles, customName: true);
         }
 
-        internal static async Task DeleteAsync(string path)
+        internal static async Task DeleteAsync(string path, Guid? selection)
         {
             bool captured;
             lock (_libraryLock)
-                captured = DeleteFile(path);
+                captured = DeleteFile(path, RequireCurrent(path, selection));
             await RefreshAfterDeleteAsync(captured);
         }
 
@@ -837,11 +871,10 @@ namespace Segra.Backend.Media
             {
                 foreach (var item in AppState.Instance.Screenshots)
                 {
-                    if (!selected.Contains(item.SelectionId?.ToString() ?? item.FilePath) &&
-                        !selected.Contains(item.FilePath)) continue;
+                    if (item.SelectionId == null || !selected.Remove(item.SelectionId.ToString()!)) continue;
                     try
                     {
-                        captured |= DeleteFile(item.FilePath);
+                        captured |= DeleteFile(item.FilePath, item);
                     }
                     catch (Exception ex)
                     {
@@ -851,7 +884,7 @@ namespace Segra.Backend.Media
                 }
             }
             await RefreshAfterDeleteAsync(captured);
-            return failed;
+            return failed + selected.Count;
         }
 
         private static async Task RefreshAfterDeleteAsync(bool captured)
@@ -863,7 +896,7 @@ namespace Segra.Backend.Media
         }
 
         // Caller holds _libraryLock through file removal and bookmark cleanup.
-        private static bool DeleteFile(string path)
+        private static bool DeleteFile(string path, Screenshot current)
         {
             string directory = Path.GetFullPath(DirectoryPath);
             if (!Path.IsPathFullyQualified(path) || GetScreenshotContentType(path, directory) == null)
@@ -877,12 +910,11 @@ namespace Segra.Backend.Media
                 throw new FileNotFoundException("The screenshot is no longer at this location.", path);
             string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
             string key = FileKey(directory, path);
-            string name = Path.GetFileName(path);
-            bool imported = string.Equals(folder, Path.Combine(directory, ImportedFolderName), PathComparison);
-            string? mediaId = imported ? null : captures.GetValueOrDefault(key)?.MediaId;
-            if (mediaId == null && !imported && ImageType(name) == "image/png" && _captureName.IsMatch(Path.GetFileNameWithoutExtension(name)))
-                mediaId = name;
-            File.Delete(path);
+            VerifyCapture(captures.GetValueOrDefault(key), current);
+            string? mediaId = current.MediaId;
+            if (current.Digest == null || !VideoFile.RemoveChecked(path,
+                file => Convert.ToHexString(SHA256.HashData(file)) == current.Digest))
+                throw new IOException("The screenshot has been replaced.");
             bool captured = mediaId != null;
             bool wasIndexed = captures.Remove(key);
             bool lastCapture = captured && !EnumerateImages(directory).Any(other =>

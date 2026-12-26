@@ -17,7 +17,7 @@ import { consumeEscape } from '../Utils/KeyboardUtils';
 import { useModal } from '../Context/ModalContext';
 import { MAX_SCREENSHOT_ZOOM, useScreenshotViewport } from '../Hooks/useScreenshotViewport';
 import type { Screenshot } from '../Models/types';
-import { getContentFileUrl } from '../Utils/FileUtils';
+import { getScreenshotUrl } from '../Utils/FileUtils';
 import { getScreenshotRatio, rememberScreenshotRatio } from '../Utils/ScreenshotUtils';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import Button from './Button';
@@ -210,7 +210,7 @@ export default function ScreenshotViewer({
                 className={`block h-full w-full select-none object-contain ${imageFitted ? '' : 'invisible'}`}
                 style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
                 draggable={false}
-                src={getContentFileUrl(screenshot.filePath)}
+                src={getScreenshotUrl(screenshot)}
                 alt={screenshot.title}
                 onLoad={(event) => {
                   rememberScreenshotRatio(screenshot, event.currentTarget);

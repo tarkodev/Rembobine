@@ -61,7 +61,11 @@ export default function DeleteMediaButton({ media }: { media: Content | Screensh
         if (stage === 'confirm') {
           setStage('deleting');
           if (videoId !== undefined) sendMessageToBackend('DeleteContent', { Id: videoId });
-          else sendMessageToBackend('DeleteScreenshot', { FilePath: filePath });
+          else if ('selectionId' in media)
+            sendMessageToBackend('DeleteScreenshot', {
+              FilePath: filePath,
+              SelectionId: media.selectionId,
+            });
         }
       }}
     >

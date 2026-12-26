@@ -559,6 +559,8 @@ try {
     ({ session, times }) => {
       const screenshots = times.map((_, id) => ({
         mediaId: String(id),
+        selectionId: `00000000-0000-0000-0000-${String(id).padStart(12, "0")}`,
+        ambiguousLink: id === 4,
         fileName: id + ".png",
         filePath: "X:/" + id + ".png",
         title: "Capture " + id,
@@ -1279,6 +1281,8 @@ try {
     () => Math.abs(document.querySelector("video").currentTime - 6.25) < 0.25,
   );
   await button("Screenshots").click();
+  await page.getByText("Identical images found. Bookmark not linked.").first().waitFor();
+  await page.locator('img[src*="selection=00000000-0000-0000-0000-000000000000"]').first().waitFor({state:"attached"});
   const firstCapture = button("View screenshot Capture 0");
   const secondCapture = button("View screenshot Capture 1");
   const indicators = page.locator("[data-content-id] input[type=checkbox]");
@@ -1367,7 +1371,7 @@ try {
         .filter((m) => m.Method === "DeleteMultipleScreenshots")
         .map((m) => m.Parameters.Keys.sort()),
     ),
-    [["X:/0.png", "X:/1.png"]],
+    [["00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000001"]],
   );
   await checkLibraryUi(page, session);
   await checkLiveEditor(page, session);

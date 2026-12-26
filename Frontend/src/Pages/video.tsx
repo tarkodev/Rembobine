@@ -17,6 +17,7 @@ import { useAppState, usePatchContent } from '../Context/AppStateContext';
 import {
   contentTypeToFolderName,
   getContentFileUrl,
+  getScreenshotUrl,
   getVideoPlaybackUrl,
   getThumbnailUrl,
   mediaOrigin,
@@ -2040,7 +2041,7 @@ export default function VideoComponent({ video }: { video: Content }) {
   const screenshotPreviewUrl = useCallback(
     (bookmark: Bookmark) => {
       const media = getBookmarkMedia(bookmark);
-      if (media?.type === 'screenshot') return getContentFileUrl(media.screenshot.filePath);
+      if (media?.type === 'screenshot') return getScreenshotUrl(media.screenshot);
       return thumbnailAtTimeUrl(video.filePath, timeStringToSeconds(bookmark.time)) + '&width=320';
     },
     [getBookmarkMedia, video.filePath],

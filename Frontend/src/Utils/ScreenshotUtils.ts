@@ -33,6 +33,8 @@ export function resolveScreenshot(screenshots: Screenshot[], selected: Screensho
   if (selected.selectionId) {
     const renamed = screenshots.find((item) => item.selectionId === selected.selectionId);
     if (renamed) return renamed;
+    // A replacement may have the old path but a different selection token.
+    if (!getScreenshotMediaId(selected)) return undefined;
   }
   const mediaId = getScreenshotMediaId(selected);
   const exact = screenshots.find(

@@ -96,7 +96,12 @@ internal static class LegacyRembobineProfile
             string target = Path.Combine(destination, Path.GetRelativePath(cache, path));
             string oldPath = Path.Combine(oldMaps, name);
             if (File.Exists(path))
+            {
                 CopySidecar(cache, destination, path);
+                // Keep both maps so the verified reconciliation can run in the new profile.
+                if (name == ".captures.json" && !Path.Exists(oldLibrary))
+                    CopySidecar(cache, destination, oldPath);
+            }
             else if (!Path.Exists(oldLibrary) && Inside(cache, oldPath) && Inside(destination, target) &&
                 ReadObject(oldPath) is JsonObject legacy)
             {
@@ -145,7 +150,7 @@ internal static class LegacyRembobineProfile
     private static bool IsLink(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
 
     // Check existing ancestors as well as the leaf so a linked game folder cannot escape the library.
-    private static bool Inside(string root, string path)
+    internal static bool Inside(string root, string path)
     {
         string full = Path.GetFullPath(path);
         string prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;

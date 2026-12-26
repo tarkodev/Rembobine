@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Copy, Ellipsis, FolderOpen, PenLine, Trash2 } from 'lucide-react';
 import { useDeleteConfirmation } from '../Hooks/useDeleteConfirmation';
 import { BookmarkType, type Screenshot } from '../Models/types';
-import { getContentFileUrl, openFileLocation } from '../Utils/FileUtils';
+import { getScreenshotUrl, openFileLocation } from '../Utils/FileUtils';
 import { getScreenshotMediaId } from '../Utils/ScreenshotUtils';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import Button from './Button';
@@ -23,7 +23,11 @@ export function ScreenshotRenameInput({ screenshot, onClose }: ScreenshotRenameP
       initialValue={screenshot.hasCustomTitle === false ? '' : screenshot.title}
       placeholder={screenshot.game || 'Screenshot'}
       onSave={(title) =>
-        sendMessageToBackend('RenameScreenshot', { FilePath: screenshot.filePath, Title: title })
+        sendMessageToBackend('RenameScreenshot', {
+          FilePath: screenshot.filePath,
+          Title: title,
+          SelectionId: screenshot.selectionId,
+        })
       }
       onClose={onClose}
     />
@@ -47,7 +51,7 @@ export function ScreenshotViewerActions({
         <SourceMediaActions
           bookmarkType={BookmarkType.ScreenshotSaved}
           mediaId={getScreenshotMediaId(screenshot)}
-          previewUrl={getContentFileUrl(screenshot.filePath)}
+          previewUrl={getScreenshotUrl(screenshot)}
         />
       </MediaViewerActions>
     </>
@@ -139,7 +143,10 @@ export function ScreenshotCardMenu({
       title: 'Delete screenshot?',
       description: screenshot.fileName,
       onConfirm: () => {
-        sendMessageToBackend('DeleteScreenshot', { FilePath: screenshot.filePath });
+        sendMessageToBackend('DeleteScreenshot', {
+          FilePath: screenshot.filePath,
+          SelectionId: screenshot.selectionId,
+        });
       },
     });
 

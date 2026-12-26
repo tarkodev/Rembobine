@@ -104,8 +104,11 @@ internal sealed class LibraryFolderSync : IDisposable
         if (PathComparer.Equals(section, FolderNames.Screenshots))
         {
             // RefreshLibrary can update its own dot-prefixed JSON maps.
-            if (nameChanged && !Path.GetFileName(path).StartsWith('.'))
+            if (!Path.GetFileName(path).StartsWith('.') && (nameChanged || ScreenshotService.ImageType(path) != null))
+            {
+                ScreenshotService.InvalidateImage(path);
                 Interlocked.Exchange(ref screenshotsChanged, 1);
+            }
         }
         else if (Types.Any(t => PathComparer.Equals(section, FolderNames.GetVideoFolderName(t))))
         {

@@ -26,7 +26,7 @@ import {
   resolveScreenshot,
   screenshotKey,
 } from '../Utils/ScreenshotUtils';
-import { getContentFileUrl } from '../Utils/FileUtils';
+import { getScreenshotUrl } from '../Utils/FileUtils';
 
 const SECTION_ID = 'screenshots';
 const SCREENSHOT_SORTS: SortOption[] = ['newest', 'oldest', 'size', 'game'];
@@ -218,7 +218,7 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
                 <figure className="relative aspect-video border border-b-0 border-[#49515b] bg-base-200">
                   <img
                     className="absolute inset-0 h-full w-full select-none object-contain"
-                    src={getContentFileUrl(screenshot.filePath)}
+                    src={getScreenshotUrl(screenshot)}
                     onLoad={(event) => rememberScreenshotRatio(screenshot, event.currentTarget)}
                     alt=""
                     draggable={false}
@@ -262,6 +262,11 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
                     </div>
                   </div>
                   <div className="text-sm text-gray-200">
+                    {screenshot.ambiguousLink && (
+                      <p className="text-xs text-warning" role="status">
+                        Identical images found. Bookmark not linked.
+                      </p>
+                    )}
                     <LibraryMediaMetadata
                       game={screenshot.game}
                       gameIcon={screenshot.game ? gamesByName.get(screenshot.game)?.icon : null}

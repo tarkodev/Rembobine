@@ -78,19 +78,19 @@ internal static class VideoFile
 
     // Check and mark the same file for deletion, even if Explorer changes the directory
     // entry. Never fall back to deleting an unchecked path after a sharing violation.
-    private static bool RemoveChecked(string path, Func<FileStream, bool> matches)
+    internal static bool RemoveChecked(string path, Func<FileStream, bool> matches)
     {
         if (OperatingSystem.IsWindows())
         {
             const uint readDelete = 0x80000000 | 0x00010000;
             const uint openExisting = 3, openReparsePoint = 0x00200000, disposition = 4;
             using var handle = CreateFileW(path, readDelete, FileShare.Read, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
-            if (handle.IsInvalid) throw new IOException("Unable to reserve the video for deletion.", new Win32Exception(Marshal.GetLastWin32Error()));
+            if (handle.IsInvalid) throw new IOException("Unable to reserve the file for deletion.", new Win32Exception(Marshal.GetLastWin32Error()));
             using var file = new FileStream(handle, FileAccess.Read);
             if (!matches(file)) return false;
             int delete = 1;
             if (!SetFileInformationByHandle(handle, disposition, ref delete, sizeof(int)))
-                throw new IOException("Unable to delete the verified video.", new Win32Exception(Marshal.GetLastWin32Error()));
+                throw new IOException("Unable to delete the verified file.", new Win32Exception(Marshal.GetLastWin32Error()));
             return true;
         }
 
@@ -114,7 +114,7 @@ internal static class VideoFile
             if (!removed)
             {
                 try { File.Move(temporary, path); }
-                catch (Exception ex) { Log.Error(ex, "Unable to restore the video. Kept at {Path}", temporary); }
+                catch (Exception ex) { Log.Error(ex, "Unable to restore the file. Kept at {Path}", temporary); }
             }
         }
     }

@@ -1,5 +1,5 @@
 import { sendMessageToBackend } from './MessageUtils';
-import { ContentType } from '../Models/types';
+import { ContentType, type Screenshot } from '../Models/types';
 
 export const getFileName = (path: string) => path.split(/[\\/]/).pop();
 
@@ -15,6 +15,10 @@ export const getThumbnailUrl = (filePath: string) =>
 
 export const getContentFileUrl = (filePath: string) =>
   `${mediaOrigin}/api/content?input=${encodeURIComponent(filePath)}`;
+
+export const getScreenshotUrl = (image: Screenshot) =>
+  getContentFileUrl(image.filePath) +
+  (image.selectionId ? `&selection=${encodeURIComponent(image.selectionId)}` : '');
 
 export const getVideoPlaybackUrl = (filePath: string, type: ContentType, id: string) => {
   const live = id.startsWith('live-') ? `&live=${id}` : '';
