@@ -1053,6 +1053,14 @@ namespace Segra.Backend.Core.Models
         [JsonPropertyName("copyScreenshotsToClipboard")]
         public bool CopyScreenshotsToClipboard { get; set; } = true;
 
+        // Upgrading must not silently change where existing users send files.
+        [JsonPropertyName("manualDeleteMode")]
+        public ManualDeleteMode ManualDeleteMode { get; set; } = ManualDeleteMode.Permanent;
+
+        // Zero keeps items until the user empties Trash. Each receipt owns its deadline.
+        [JsonPropertyName("trashRetentionDays")]
+        public int TrashRetentionDays { get; set; } = 7;
+
         [JsonPropertyName("confirmBeforeDeleting")]
         public bool ConfirmBeforeDeleting
         {
@@ -1914,6 +1922,14 @@ namespace Segra.Backend.Core.Models
         Session,
         Buffer,
         Hybrid
+    }
+
+    [JsonConverter(typeof(JsonStringEnumConverter<ManualDeleteMode>))]
+    public enum ManualDeleteMode
+    {
+        Permanent,
+        Rembobine,
+        Windows
     }
 
     [JsonConverter(typeof(JsonStringEnumConverter<RecordingSoundMode>))]

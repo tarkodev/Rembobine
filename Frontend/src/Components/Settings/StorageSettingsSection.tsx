@@ -5,6 +5,7 @@ import { Settings as SettingsType } from '../../Models/types';
 import { sendMessageToBackend } from '../../Utils/MessageUtils';
 import { clampInt } from '../../Utils/NumberUtils';
 import { useModal } from '../../Context/ModalContext';
+import TrashSettings from './TrashSettings';
 import QuotaPreviewModal from './QuotaPreviewModal';
 import ConfirmationModal from '../ConfirmationModal';
 import Button from '../Button';
@@ -399,6 +400,8 @@ export default function StorageSettingsSection({
           </div>
         </label>
       </div>
+
+      <TrashSettings settings={settings} updateSettings={updateSettings} />
 
       {/* Migrate content stored outside the recording path */}
       <AnimatePresence initial={false}>

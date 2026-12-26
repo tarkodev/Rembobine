@@ -174,6 +174,7 @@ try {
     & (Join-Path $PSScriptRoot 'check-clipboard-video.ps1')
     & (Join-Path $PSScriptRoot 'check-recorder.ps1')
     & (Join-Path $PSScriptRoot 'check-screenshot-links.ps1')
+    & (Join-Path $PSScriptRoot 'check-media-trash.ps1')
     & (Join-Path $PSScriptRoot 'check-cut-review.ps1')
     & (Join-Path $PSScriptRoot 'check-library-moves.ps1')
 } finally {

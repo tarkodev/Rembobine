@@ -42,7 +42,11 @@ internal sealed class LibraryFolderSync : IDisposable
                         Watch(settings.ContentFolder, settings.CacheFolder);
                         audit = true;
                     }
-                    if (audit) nextAudit = now.AddMinutes(1);
+                    if (audit)
+                    {
+                        nextAudit = now.AddMinutes(1);
+                        await MediaTrash.ExpireDue(now, token).ConfigureAwait(false);
+                    }
 
                     if (Interlocked.Exchange(ref screenshotsChanged, 0) != 0)
                         ScreenshotService.RefreshLibrary();

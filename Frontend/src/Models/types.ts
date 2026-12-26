@@ -504,6 +504,8 @@ export interface Settings {
   videoQualityPreset: VideoQualityPreset;
   clipQualityPreset: ClipQualityPreset;
   copyScreenshotsToClipboard: boolean;
+  manualDeleteMode: 'Rembobine' | 'Windows' | 'Permanent';
+  trashRetentionDays: number;
   confirmBeforeDeleting: boolean;
   removeOriginalAfterCompression: boolean;
   discardSessionsWithoutBookmarks: boolean;
@@ -634,6 +636,8 @@ export const initialSettings: Settings = {
   videoQualityPreset: 'high',
   clipQualityPreset: 'standard',
   copyScreenshotsToClipboard: true,
+  manualDeleteMode: 'Permanent',
+  trashRetentionDays: 7,
   confirmBeforeDeleting: false,
   removeOriginalAfterCompression: false,
   discardSessionsWithoutBookmarks: false,

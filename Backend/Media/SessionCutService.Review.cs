@@ -15,11 +15,14 @@ internal static partial class SessionCutService
         List<Output> Outputs)
     {
         public Guid Id { get; } = Guid.NewGuid();
+        public ManualDeletion Deletion { get; } = ManualDeletion.Current;
         public DateTime ExpiresUtc { get; } = DateTime.UtcNow.AddMinutes(10);
 
         public object Details() => new
         {
             reviewId = Id,
+            deleteMode = Deletion.Mode.ToString(),
+            trashDays = Deletion.Days,
             sourceId = Source.Id,
             name = string.IsNullOrWhiteSpace(Source.Title) ? Source.FileName : Source.Title,
             sourceDuration = Source.Duration.TotalSeconds,
@@ -93,7 +96,7 @@ internal static partial class SessionCutService
                     await File.ReadAllTextAsync(metadata) != review.Metadata || LibraryFolderSync.IsRecordingPath(source.FilePath))
                     throw new IOException("The original or its bookmarks changed. No video was deleted.");
                 removed = await ContentService.RemoveVideo(source.FilePath, source.Type, source.Id, source.LibraryFileIdentity,
-                    owner: lease, metadataLockHeld: true);
+                    owner: lease, metadataLockHeld: true, deletion: review.Deletion);
                 if (!removed) throw new IOException("The original is busy or was changed. No video was deleted.");
             }
             finally { ContentService.MetadataWriteLock.Release(); }

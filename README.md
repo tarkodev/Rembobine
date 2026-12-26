@@ -7,8 +7,6 @@ focused on gameplay screenshots and more control over recording and playback.
 
 ## Roadmap
 
-- [ ] Add a **Trash** view for manually deleted videos and screenshots. Restore an item to its original
-  library with its title and bookmarks, including links from source sessions. Empty the trash to free disk space.
 - [ ] Add **Albums** so users can group videos and screenshots into named collections.
 - [ ] Add **Favorites** so users can mark videos and screenshots as favorites and browse them together.
 - [ ] Import local Medal clips with their game, title, and recording date when available.
@@ -21,6 +19,18 @@ focused on gameplay screenshots and more control over recording and playback.
   duration when a video is trimmed.
 
 ### Library and screenshots
+
+- [x] Choose **Rembobine Trash**, **Windows Recycle Bin** or **Delete permanently** in
+  **Settings → Storage → Manual deletion**. This applies to gallery and player actions, selections,
+  and the reviewed original of a lossless cut. Existing profiles keep their current behavior.
+- [x] Open **Trash** to restore a recording together with its own webcam, title, bookmarks and screenshot
+  links. The original path must be available. Trash belongs to each recording folder, uses disk space
+  and is excluded from the library quota. Set a retention period of 1–3650 days for new items or turn
+  expiration off. Existing deadlines stay visible and are checked while that library is open.
+- [x] On supported Windows volumes, keep a local hard link until the shell confirms the move to the
+  Recycle Bin. Restore the files through Explorer. For full app metadata, choose Rembobine Trash.
+  Automatic storage cleanup, replacing an original after compression and discarding live recordings
+  still remove files permanently.
 
 - [x] Show the Rembobine name and yellow rewind icon in the app and Windows taskbar, with a red dot while recording.
 - [x] Add **Open folder** to all five galleries. With a game filter selected, open that game's folder when it exists.

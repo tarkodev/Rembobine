@@ -304,6 +304,10 @@ namespace Segra.Backend.Core
 
                 if (updatedSettings != null)
                 {
+                    if (!settingsElement.TryGetProperty("manualDeleteMode", out _))
+                        updatedSettings.ManualDeleteMode = Settings.Instance.ManualDeleteMode;
+                    if (!settingsElement.TryGetProperty("trashRetentionDays", out _))
+                        updatedSettings.TrashRetentionDays = Settings.Instance.TrashRetentionDays;
                     MigrateAirplaneMode(settingsElement, updatedSettings);
                     await UpdateSettingsInstance(updatedSettings);
                 }
@@ -589,6 +593,14 @@ namespace Segra.Backend.Core
             if (settings.CopyScreenshotsToClipboard != updatedSettings.CopyScreenshotsToClipboard)
             {
                 settings.CopyScreenshotsToClipboard = updatedSettings.CopyScreenshotsToClipboard;
+                hasChanges = true;
+            }
+
+            if (Enum.IsDefined(updatedSettings.ManualDeleteMode) && updatedSettings.TrashRetentionDays is >= 0 and <= 3650 &&
+                (settings.ManualDeleteMode != updatedSettings.ManualDeleteMode || settings.TrashRetentionDays != updatedSettings.TrashRetentionDays))
+            {
+                settings.ManualDeleteMode = updatedSettings.ManualDeleteMode;
+                settings.TrashRetentionDays = updatedSettings.TrashRetentionDays;
                 hasChanges = true;
             }
 

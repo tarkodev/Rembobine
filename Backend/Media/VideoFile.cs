@@ -76,21 +76,125 @@ internal static class VideoFile
     internal static bool RemoveUnindexed(string path, Stamp expected) =>
         RemoveChecked(path, file => Sample(file) == expected);
 
+    // Keep delete access to the verified object through the rename. FileRenameInfo
+    // refuses a different volume or an occupied destination, including on rollback.
+    internal static void MoveChecked(string source, string destination, Func<FileStream, bool> matches)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            const uint rename = 3;
+            using var file = Reserve(source);
+            if (!matches(file)) throw new IOException("The file has changed.");
+
+            byte[] name = System.Text.Encoding.Unicode.GetBytes(Path.GetFullPath(destination));
+            int lengthOffset = IntPtr.Size * 2;
+            var buffer = new byte[lengthOffset + sizeof(int) + name.Length + 2];
+            BitConverter.TryWriteBytes(buffer.AsSpan(lengthOffset), name.Length);
+            name.CopyTo(buffer, lengthOffset + sizeof(int));
+            if (!RenameByHandle(file.SafeFileHandle, rename, buffer, (uint)buffer.Length))
+                throw new IOException("Could not move the verified file.", new Win32Exception(Marshal.GetLastWin32Error()));
+            return;
+        }
+
+        using (var file = File.OpenRead(source))
+            if (!matches(file)) throw new IOException("The file has changed.");
+        File.Move(source, destination);
+        try
+        {
+            using var moved = File.OpenRead(destination);
+            if ((File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0 || !matches(moved))
+                throw new IOException("The file changed while moving.");
+        }
+        catch
+        {
+            try { File.Move(destination, source); }
+            catch (Exception ex) { Log.Error(ex, "Unable to undo move. Kept at {Path}", destination); }
+            throw;
+        }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", SetLastError = true)]
+    private static extern bool RenameByHandle(SafeFileHandle file, uint infoClass, byte[] value, uint size);
+
+    private static FileStream Reserve(string path)
+    {
+        const uint readDelete = 0x80000000 | 0x00010000;
+        const uint openExisting = 3, openReparsePoint = 0x00200000;
+        var handle = CreateFileW(path, readDelete, FileShare.Read, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
+        try
+        {
+            if (handle.IsInvalid) throw new IOException("Unable to reserve the file.", new Win32Exception(Marshal.GetLastWin32Error()));
+            if ((File.GetAttributes(handle) & FileAttributes.ReparsePoint) != 0) throw new IOException("The file is a link.");
+            return new FileStream(handle, FileAccess.Read);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    private static void SetDeletion(FileStream file, bool delete)
+    {
+        const uint disposition = 4;
+        int value = delete ? 1 : 0;
+        if (!SetFileInformationByHandle(file.SafeFileHandle, disposition, ref value, sizeof(int)))
+            throw new IOException("Unable to mark the verified file for deletion.", new Win32Exception(Marshal.GetLastWin32Error()));
+    }
+
+    // A player or scanner holding either half of a recording must not leave the
+    // other half missing when Empty Trash is retried.
+    internal static void RemoveGroup((string Path, Func<FileStream, bool> Matches)[] parts)
+    {
+        const string changed = "A trash file has changed. Keeping it.";
+        if (!OperatingSystem.IsWindows())
+        {
+            foreach (var part in parts)
+            {
+                using var file = File.OpenRead(part.Path);
+                if (!part.Matches(file)) throw new IOException(changed);
+            }
+            foreach (var part in parts)
+                if (!RemoveChecked(part.Path, part.Matches)) throw new IOException(changed);
+            return;
+        }
+        var files = new List<FileStream>();
+        int marked = 0;
+        try
+        {
+            foreach (var part in parts)
+            {
+                var file = Reserve(part.Path);
+                files.Add(file);
+                if (!part.Matches(file)) throw new IOException(changed);
+            }
+            foreach (var file in files)
+            {
+                SetDeletion(file, true);
+                marked++;
+            }
+        }
+        catch
+        {
+            foreach (var file in files.Take(marked))
+            {
+                try { SetDeletion(file, false); }
+                catch (Exception ex) { Log.Error(ex, "Unable to undo a partial deletion of a verified file"); }
+            }
+            throw;
+        }
+        finally { foreach (var file in files) file.Dispose(); }
+    }
+
     // Check and mark the same file for deletion, even if Explorer changes the directory
     // entry. Never fall back to deleting an unchecked path after a sharing violation.
     internal static bool RemoveChecked(string path, Func<FileStream, bool> matches)
     {
         if (OperatingSystem.IsWindows())
         {
-            const uint readDelete = 0x80000000 | 0x00010000;
-            const uint openExisting = 3, openReparsePoint = 0x00200000, disposition = 4;
-            using var handle = CreateFileW(path, readDelete, FileShare.Read, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
-            if (handle.IsInvalid) throw new IOException("Unable to reserve the file for deletion.", new Win32Exception(Marshal.GetLastWin32Error()));
-            using var file = new FileStream(handle, FileAccess.Read);
+            using var file = Reserve(path);
             if (!matches(file)) return false;
-            int delete = 1;
-            if (!SetFileInformationByHandle(handle, disposition, ref delete, sizeof(int)))
-                throw new IOException("Unable to delete the verified file.", new Win32Exception(Marshal.GetLastWin32Error()));
+            SetDeletion(file, true);
             return true;
         }
 

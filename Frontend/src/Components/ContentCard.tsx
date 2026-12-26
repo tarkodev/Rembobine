@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
+import { deletion } from '../Utils/Deletion';
 import { useSettings } from '../Context/SettingsContext';
 import { useAppState, usePatchContent } from '../Context/AppStateContext';
 import { BookmarkType, Content } from '../Models/types';
@@ -98,7 +99,14 @@ export default function ContentCard({
   isSelectionMode = false,
   isHighlighted = false,
 }: VideoCardProps) {
-  const { enableAi, showNewBadgeOnVideos, enableAccountAndSharing } = useSettings();
+  const {
+    enableAi,
+    showNewBadgeOnVideos,
+    enableAccountAndSharing,
+    manualDeleteMode,
+    trashRetentionDays,
+  } = useSettings();
+  const removal = deletion(manualDeleteMode, trashRetentionDays);
   const { cacheFolder, content: allContent } = useAppState();
   const patchContent = usePatchContent();
   const { openModal, closeModal } = useModal();
@@ -356,13 +364,16 @@ export default function ContentCard({
 
   const handleDelete = () => {
     const parameters = {
+      ...removal.parameters,
       Id: content!.id,
     };
 
     const displayName = content!.title || content!.game || content!.fileName;
     confirmDelete({
       alwaysConfirm: content?.protectFromCleanup,
-      title: `Delete ${type.toLowerCase()}?`,
+      title:
+        manualDeleteMode === 'Permanent' ? `Delete ${type.toLowerCase()}?` : removal.action + '?',
+      confirmText: removal.action,
       description: (
         <>
           {content?.protectFromCleanup && (
@@ -370,9 +381,9 @@ export default function ContentCard({
               Protected from automatic cleanup. Manual deletion still removes this video.
             </p>
           )}
-          Are you sure you want to permanently delete <strong>{displayName}</strong>?
+          <strong>{displayName}</strong>
           <br />
-          <span className="text-sm text-gray-400">This action cannot be undone.</span>
+          <span className="text-sm text-gray-400">{removal.detail}</span>
         </>
       ),
       onConfirm: () => sendMessageToBackend('DeleteContent', parameters),
@@ -555,7 +566,7 @@ export default function ContentCard({
           }}
         >
           {pendingClip ? <X size={20} /> : <Trash2 size={20} />}
-          <span>{pendingClip ? 'Cancel' : 'Delete'}</span>
+          <span>{pendingClip ? 'Cancel' : removal.action}</span>
         </Button>
       </li>
     </>

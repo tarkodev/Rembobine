@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
+import { useSettings } from '../Context/SettingsContext';
+import { deletion } from '../Utils/Deletion';
 import { useCompression } from '../Context/CompressionContext';
 import { useContentMigration } from '../Context/ContentMigrationContext';
 import { useWebSocketContext } from '../Context/WebSocketContext';
@@ -9,6 +11,9 @@ import Button from './Button';
 
 export default function DeleteMediaButton({ media }: { media: Content | Screenshot }) {
   const [stage, setStage] = useState<'idle' | 'confirm' | 'deleting'>('idle');
+  const { manualDeleteMode, trashRetentionDays } = useSettings();
+  const removal = deletion(manualDeleteMode, trashRetentionDays);
+  useEffect(() => setStage('idle'), [media.filePath, manualDeleteMode, trashRetentionDays]);
   const { isConnected } = useWebSocketContext();
   const { isCompressing } = useCompression();
   const { getContentMigrationStatus } = useContentMigration();
@@ -46,6 +51,7 @@ export default function DeleteMediaButton({ media }: { media: Content | Screensh
       variant={stage === 'confirm' ? 'danger' : 'primary'}
       className="h-10 min-w-24 hover:text-error"
       disabled={!available || stage === 'deleting'}
+      title={removal.detail}
       aria-busy={stage === 'deleting'}
       onBlur={() => setStage((current) => (current === 'confirm' ? 'idle' : current))}
       onKeyDown={(event) => {
@@ -60,9 +66,11 @@ export default function DeleteMediaButton({ media }: { media: Content | Screensh
         if (stage === 'idle') setStage('confirm');
         if (stage === 'confirm') {
           setStage('deleting');
-          if (videoId !== undefined) sendMessageToBackend('DeleteContent', { Id: videoId });
+          if (videoId !== undefined)
+            sendMessageToBackend('DeleteContent', { Id: videoId, ...removal.parameters });
           else if ('selectionId' in media)
             sendMessageToBackend('DeleteScreenshot', {
+              ...removal.parameters,
               FilePath: filePath,
               SelectionId: media.selectionId,
             });
@@ -70,7 +78,7 @@ export default function DeleteMediaButton({ media }: { media: Content | Screensh
       }}
     >
       <Trash2 className="h-5 w-5" />
-      {stage === 'idle' ? 'Delete' : stage === 'confirm' ? 'Confirm' : 'Deleting…'}
+      {stage === 'idle' ? removal.action : stage === 'confirm' ? 'Confirm' : 'Removing…'}
     </Button>
   );
 }

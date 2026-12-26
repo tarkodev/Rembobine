@@ -1,6 +1,8 @@
 import { useId, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, Ellipsis, FolderOpen, PenLine, Trash2 } from 'lucide-react';
+import { useSettings } from '../Context/SettingsContext';
+import { deletion } from '../Utils/Deletion';
 import { useDeleteConfirmation } from '../Hooks/useDeleteConfirmation';
 import { BookmarkType, type Screenshot } from '../Models/types';
 import { getScreenshotUrl, openFileLocation } from '../Utils/FileUtils';
@@ -79,6 +81,8 @@ export function ScreenshotCardMenu({
   const menuRef = useRef<HTMLUListElement>(null);
   const menuId = useId();
   const confirmDelete = useDeleteConfirmation();
+  const { manualDeleteMode, trashRetentionDays } = useSettings();
+  const removal = deletion(manualDeleteMode, trashRetentionDays);
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
@@ -140,10 +144,18 @@ export function ScreenshotCardMenu({
   const showLocation = () => openFileLocation(screenshot.filePath);
   const deleteScreenshot = () =>
     confirmDelete({
-      title: 'Delete screenshot?',
-      description: screenshot.fileName,
+      title: manualDeleteMode === 'Permanent' ? 'Delete screenshot?' : removal.action + '?',
+      confirmText: removal.action,
+      description: (
+        <>
+          <strong>{screenshot.fileName}</strong>
+          <br />
+          {removal.detail}
+        </>
+      ),
       onConfirm: () => {
         sendMessageToBackend('DeleteScreenshot', {
+          ...removal.parameters,
           FilePath: screenshot.filePath,
           SelectionId: screenshot.selectionId,
         });
@@ -204,7 +216,7 @@ export function ScreenshotCardMenu({
             <li>
               <Button variant="menuDanger" onClick={() => runAction(deleteScreenshot)}>
                 <Trash2 size={20} />
-                Delete
+                {removal.action}
               </Button>
             </li>
           </ul>,

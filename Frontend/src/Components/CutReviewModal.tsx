@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Scissors, Trash2 } from 'lucide-react';
+import { deletion, type DeleteMode } from '../Utils/Deletion';
 import { getContentFileUrl } from '../Utils/FileUtils';
 import { formatTimecode } from '../Utils/NumberUtils';
 import { useWebSocketContext } from '../Context/WebSocketContext';
@@ -7,6 +8,8 @@ import Button from './Button';
 
 export interface CutReview {
   reviewId: string;
+  deleteMode?: DeleteMode;
+  trashDays?: number;
   name: string;
   expiresUtc: string;
   sourceDuration: number;
@@ -30,6 +33,7 @@ export default function CutReviewModal({
   review: CutReview;
   onDecision: (remove: boolean) => void;
 }) {
+  const removal = deletion(review.deleteMode, review.trashDays);
   const { isConnected } = useWebSocketContext();
   const [index, setIndex] = useState(0);
   const [unavailable, setUnavailable] = useState(false);
@@ -133,8 +137,9 @@ export default function CutReviewModal({
           'Review expired. The original was kept.'
         ) : (
           <>
-            The copies are saved. Deleting the original permanently removes the full session
-            {review.hasWebcam ? ' and its webcam recording' : ''}. Closing this window keeps it.
+            The copies are saved. This applies to the full session
+            {review.hasWebcam ? ' and its webcam recording' : ''}. {removal.detail} Closing this
+            window keeps the original.
           </>
         )}
       </p>
@@ -150,7 +155,7 @@ export default function CutReviewModal({
             if (event.detail <= 1 && Date.now() < expires) onDecision(true);
           }}
         >
-          <Trash2 size={16} /> Delete original
+          <Trash2 size={16} /> {removal.original}
         </Button>
       </div>
     </div>

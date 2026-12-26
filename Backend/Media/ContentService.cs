@@ -729,14 +729,15 @@ namespace Segra.Backend.Media
             }
         }
 
-        public static async Task<bool> DeleteContent(string filePath, Content.ContentType type, string? id, bool sendToFrontend = true, bool reloadState = true, bool replacingOriginal = false)
+        public static async Task<bool> DeleteContent(string filePath, Content.ContentType type, string? id, bool sendToFrontend = true, bool reloadState = true, bool replacingOriginal = false, ManualDeletion? deletion = null)
         {
             if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(filePath)) return false;
             var expected = AppState.Instance.Content.FirstOrDefault(c => c.Id == id && c.Type == type);
             try
             {
                 if (expected != null && !VideoAccess.Same(expected.FilePath, filePath)) return false;
-                return await RemoveVideo(filePath, type, id, expected?.LibraryFileIdentity, replacingOriginal: replacingOriginal);
+                return await RemoveVideo(filePath, type, id, expected?.LibraryFileIdentity, replacingOriginal: replacingOriginal,
+                    deletion: replacingOriginal ? null : deletion ?? ManualDeletion.Current);
             }
             finally
             {
@@ -744,9 +745,15 @@ namespace Segra.Backend.Media
             }
         }
 
+        internal static void ForgetLinks(Content.ContentType type, string id)
+        {
+            if (type == Content.ContentType.Buffer) RemoveBookmarksForDeletedMedia(BookmarkType.ReplaySaved, id);
+            else if (type is Content.ContentType.Clip or Content.ContentType.Highlight) RemoveBookmarksForDeletedMedia(BookmarkType.ClipSaved, id);
+        }
+
         // Automatic cleanup and export completion use the same path and identity checks as the gallery.
         internal static async Task<bool> RemoveVideo(string filePath, Content.ContentType type, string id, string? expectedIdentity,
-            Func<bool>? stillEligible = null, VideoAccess.ReadLease? owner = null, bool metadataLockHeld = false, bool replacingOriginal = false)
+            Func<bool>? stillEligible = null, VideoAccess.ReadLease? owner = null, bool metadataLockHeld = false, bool replacingOriginal = false, ManualDeletion? deletion = null)
         {
             if (string.IsNullOrWhiteSpace(id) || id != Path.GetFileName(id) || !VideoFile.IsManaged(filePath, type)
                 || !VideoAccess.TryBeginChange(filePath, allowPlayer: stillEligible == null, owner: owner)) return false;
@@ -769,6 +776,9 @@ namespace Segra.Backend.Media
                         return false;
                     }
 
+                    bool ownWebcam = current.Webcam?.FilePath is { Length: > 0 } camera && VideoFile.IsInFolder(camera, FolderNames.Webcam)
+                        && !AppState.Instance.Content.Any(c => c.Id != id && c.Webcam?.FilePath is { Length: > 0 } other && VideoAccess.Same(other, camera));
+
                     // Give a closing player time to release the file. Check both the policy and
                     // the identity on every attempt. Never delete an untracked replacement.
                     for (int attempt = 0; ; attempt++)
@@ -777,10 +787,16 @@ namespace Segra.Backend.Media
                             || (stillEligible != null && (!stillEligible() || MessageService.IsViewing(filePath)))) return false;
                         try
                         {
-                            removed = VideoFile.Remove(filePath, current.LibraryFileIdentity);
+                            if (deletion is { } policy && policy != ManualDeletion.Current) return false;
+                            if (deletion is { IsPermanent: false } trash)
+                            {
+                                MediaTrash.StoreVideo(current, ownWebcam, trash);
+                                removed = true;
+                            }
+                            else removed = VideoFile.Remove(filePath, current.LibraryFileIdentity);
                             break;
                         }
-                        catch (IOException) when (attempt < 2 && stillEligible == null)
+                        catch (IOException) when (attempt < 2 && stillEligible == null && deletion?.Mode != ManualDeleteMode.Windows)
                         {
                             await Task.Delay(250);
                         }
@@ -791,13 +807,10 @@ namespace Segra.Backend.Media
                         return false;
                     }
                     NotifyCatalogChanged();
-                    if (!replacingOriginal)
+                    if (!replacingOriginal && deletion is not { IsPermanent: false })
                     {
-                        if (type == Content.ContentType.Buffer) RemoveBookmarksForDeletedMedia(BookmarkType.ReplaySaved, id);
-                        else if (type is Content.ContentType.Clip or Content.ContentType.Highlight) RemoveBookmarksForDeletedMedia(BookmarkType.ClipSaved, id);
-                        if (current.Webcam?.FilePath is { Length: > 0 } camera && VideoFile.IsInFolder(camera, FolderNames.Webcam)
-                            && !AppState.Instance.Content.Any(c => c.Id != id && c.Webcam?.FilePath is { Length: > 0 } other && VideoAccess.Same(other, camera)))
-                            DeleteWebcamFile(current.Webcam);
+                        ForgetLinks(type, id);
+                        if (ownWebcam) DeleteWebcamFile(current.Webcam!);
                     }
                     File.Delete(sidecar);
                     RemoveTemp(FolderNames.GetThumbnailFilePath(type, id));
@@ -809,7 +822,7 @@ namespace Segra.Backend.Media
                     if (!metadataLockHeld) MetadataWriteLock.Release();
                 }
                 string? directory = Path.GetDirectoryName(filePath);
-                if (directory != null && !VideoAccess.Same(directory, FolderNames.GetVideoFolderPath(Settings.Instance.ContentFolder, type))
+                if (deletion?.Mode != ManualDeleteMode.Windows && directory != null && !VideoAccess.Same(directory, FolderNames.GetVideoFolderPath(Settings.Instance.ContentFolder, type))
                     && !VideoAccess.Same(directory, Path.Combine(Settings.Instance.ContentFolder, FolderNames.GetLegacyVideoFolderName(type)))
                     && !Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
             }

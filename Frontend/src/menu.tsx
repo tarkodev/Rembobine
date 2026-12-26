@@ -21,6 +21,7 @@ import StatusCardStack, { StatusCard } from './Components/StatusCardStack';
 import {
   Clapperboard,
   OctagonX,
+  Trash2,
   Settings,
   History,
   Crown,
@@ -31,6 +32,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useRef, useEffect, useLayoutEffect, useState, useMemo } from 'react';
+import { useTrashModal } from './Components/TrashModal';
 import Button from './Components/Button';
 import {
   MenuItemId,
@@ -55,6 +57,7 @@ const MENU_ICONS: Record<MenuItemId, LucideIcon> = {
 
 export default function Menu({ selectedMenu, onSelectMenu }: MenuProps) {
   const settings = useSettings();
+  const openTrash = useTrashModal();
   const appState = useAppState();
   const { hasLoadedObs, recording, preRecording, alwaysOnBufferActive, runningGame } = appState;
   const { updateInfo } = useUpdate();
@@ -254,6 +257,12 @@ export default function Menu({ selectedMenu, onSelectMenu }: MenuProps) {
             );
           })}
         </AnimatePresence>
+        {settings.manualDeleteMode === 'Rembobine' && (
+          <Button type="button" variant="nav" onClick={openTrash}>
+            <Trash2 className="w-5 h-5" />
+            Trash
+          </Button>
+        )}
       </div>
 
       {/* Status Cards */}

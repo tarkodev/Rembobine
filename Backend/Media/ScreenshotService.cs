@@ -47,7 +47,7 @@ namespace Segra.Backend.Media
         private const string CaptureDateFormat = "yyyy-MM-dd_HH-mm-ss";
         private const string CapturesFileName = ".captures.json";
         // The key is the current relative path. During a move, keep both paths and the title until the rename commits.
-        private sealed record Capture(string? MediaId, string? Game, string? PendingPath = null, string? PendingTitle = null,
+        internal sealed record Capture(string? MediaId, string? Game, string? PendingPath = null, string? PendingTitle = null,
             bool Named = false, bool RenamePending = false, bool ResetNamePending = false, string? SourceVideoId = null, string? SourceVideoFileName = null,
             string? Digest = null, string? OriginalKey = null, bool? KeepLocationForMode = null);
 
@@ -854,15 +854,21 @@ namespace Segra.Backend.Media
             MoveCapture(file, root, stem, capture ?? new Capture(null, null), captures, titles, customName: true);
         }
 
-        internal static async Task DeleteAsync(string path, Guid? selection)
+        internal static Task DeleteAsync(string path, Guid? selection) =>
+            DeleteWithPolicyAsync(path, selection, ManualDeletion.Current);
+
+        internal static async Task DeleteWithPolicyAsync(string path, Guid? selection, ManualDeletion policy)
         {
             bool captured;
             lock (_libraryLock)
-                captured = DeleteFile(path, RequireCurrent(path, selection));
+                captured = DeleteFile(path, RequireCurrent(path, selection), policy);
             await RefreshAfterDeleteAsync(captured);
         }
 
-        internal static async Task<string[]> DeleteSelectedAsync(string[] keys)
+        internal static Task<string[]> DeleteSelectedAsync(string[] keys) =>
+            DeleteSelectedWithPolicyAsync(keys, ManualDeletion.Current);
+
+        internal static async Task<string[]> DeleteSelectedWithPolicyAsync(string[] keys, ManualDeletion policy)
         {
             var selected = keys.ToHashSet(StringComparer.Ordinal);
             var failed = new List<string>();
@@ -874,7 +880,7 @@ namespace Segra.Backend.Media
                     if (item.SelectionId == null || !selected.Remove(item.SelectionId.ToString()!)) continue;
                     try
                     {
-                        captured |= DeleteFile(item.FilePath, item);
+                        captured |= DeleteFile(item.FilePath, item, policy);
                     }
                     catch (Exception ex)
                     {
@@ -896,7 +902,7 @@ namespace Segra.Backend.Media
         }
 
         // Caller holds _libraryLock through file removal and bookmark cleanup.
-        private static bool DeleteFile(string path, Screenshot current)
+        private static bool DeleteFile(string path, Screenshot current, ManualDeletion policy)
         {
             string directory = Path.GetFullPath(DirectoryPath);
             if (!Path.IsPathFullyQualified(path) || GetScreenshotContentType(path, directory) == null)
@@ -912,8 +918,16 @@ namespace Segra.Backend.Media
             string key = FileKey(directory, path);
             VerifyCapture(captures.GetValueOrDefault(key), current);
             string? mediaId = current.MediaId;
-            if (current.Digest == null || !VideoFile.RemoveChecked(path,
-                file => Convert.ToHexString(SHA256.HashData(file)) == current.Digest))
+            if (policy != ManualDeletion.Current || current.Digest == null) throw new IOException("The removal setting or screenshot changed.");
+            if (!policy.IsPermanent)
+            {
+                var oldGame = mediaId == null ? null : ReadMap<string>(directory, GamesFileName).GetValueOrDefault(mediaId);
+                var index = captures.GetValueOrDefault(key);
+                if (index?.PendingPath != null) throw new IOException("A screenshot move is still in progress.");
+                MediaTrash.StoreScreenshot(path, current.Digest, new TrashMetadata(current.Title, current.Game,
+                    index, titles.GetValueOrDefault(key), oldGame), policy);
+            }
+            else if (!VideoFile.RemoveChecked(path, file => Convert.ToHexString(SHA256.HashData(file)) == current.Digest))
                 throw new IOException("The screenshot has been replaced.");
             bool captured = mediaId != null;
             bool wasIndexed = captures.Remove(key);
@@ -921,7 +935,7 @@ namespace Segra.Backend.Media
                 !string.Equals(other.DirectoryName, Path.Combine(directory, ImportedFolderName), PathComparison) &&
                 string.Equals(captures.GetValueOrDefault(FileKey(directory, other.FullName))?.MediaId ?? other.Name,
                     mediaId, PathComparison));
-            if (lastCapture)
+            if (lastCapture && policy.IsPermanent)
                 ContentService.RemoveBookmarksForDeletedMedia(BookmarkType.ScreenshotSaved, mediaId!);
             try
             {
@@ -935,7 +949,7 @@ namespace Segra.Backend.Media
                     if (games.Remove(mediaId!))
                         WriteMap(directory, GamesFileName, games);
                 }
-                if (captured)
+                if (captured && policy.Mode != ManualDeleteMode.Windows)
                     RemoveEmptyGameFolder(folder, directory);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)

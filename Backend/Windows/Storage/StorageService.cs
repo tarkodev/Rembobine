@@ -299,6 +299,8 @@ namespace Segra.Backend.Windows.Storage
                     int separator = relativePath.IndexOf(Path.DirectorySeparatorChar);
                     ReadOnlySpan<char> folder = separator < 0 ? default : relativePath.AsSpan(0, separator);
 
+                    // Trash still consumes physical drive space but must not evict other library items.
+                    if (folder.Equals(MediaTrash.DirectoryName, pathComparison)) continue;
                     if (folder.Equals(FolderNames.Sessions, pathComparison))
                         sessionsBytes += bytes;
                     else if (folder.Equals(FolderNames.Buffers, pathComparison))

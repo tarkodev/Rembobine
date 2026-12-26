@@ -6,6 +6,8 @@ import {
   type Dispatch,
   type SetStateAction,
 } from 'react';
+import { deletion } from '../Utils/Deletion';
+import { useSettings } from '../Context/SettingsContext';
 import { useModal } from '../Context/ModalContext';
 import { useWebSocketContext } from '../Context/WebSocketContext';
 import ConfirmationModal from '../Components/ConfirmationModal';
@@ -21,6 +23,7 @@ export function useDeleteSelection(
   selected: Set<string>,
   setSelected: Dispatch<SetStateAction<Set<string>>>,
 ) {
+  const { manualDeleteMode, trashRetentionDays } = useSettings();
   const { openModal, closeModal } = useModal();
   const { isConnected } = useWebSocketContext();
   const [deleting, setDeleting] = useState(false);
@@ -55,16 +58,21 @@ export function useDeleteSelection(
     );
     if (!items.length) return;
     const ids = items.map((item) => ('id' in item ? item.id : screenshotKey(item)));
+    const removal = deletion(manualDeleteMode, trashRetentionDays);
     const label = `${ids.length} ${type}${ids.length === 1 ? '' : 's'}`;
     const protectedItems = items.filter(
       (item) => 'protectFromCleanup' in item && item.protectFromCleanup,
     );
     openModal(
       <ConfirmationModal
-        title={`Delete ${label}?`}
+        title={manualDeleteMode === 'Permanent' ? `Delete ${label}?` : `${removal.action}?`}
         description={
           <>
-            <p>This will permanently delete the selected {label}.</p>
+            <p>
+              {manualDeleteMode === 'Permanent'
+                ? `This will permanently delete the selected ${label}.`
+                : `Selected: ${label}`}
+            </p>
             <ul className="my-3 text-sm text-base-content max-h-28 overflow-auto">
               {items.slice(0, 5).map((item, index) => (
                 <li key={ids[index]} className="truncate" title={item.filePath}>
@@ -80,22 +88,35 @@ export function useDeleteSelection(
                 removes them.
               </p>
             )}
-            <p>This action cannot be undone.</p>
+            <p>{removal.detail}</p>
           </>
         }
-        confirmText="Delete"
+        confirmText={removal.action}
         onConfirm={() => {
           if (pending.current) return;
           pending.current = new Set(ids);
           setDeleting(true);
-          sendMessageToBackend(command, type === 'video' ? { Ids: ids } : { Keys: ids });
+          sendMessageToBackend(command, {
+            ...removal.parameters,
+            ...(type === 'video' ? { Ids: ids } : { Keys: ids }),
+          });
           closeModal();
         }}
         onCancel={closeModal}
       />,
       { size: 'md' },
     );
-  }, [selected, entries, command, type, isConnected, openModal, closeModal]);
+  }, [
+    selected,
+    entries,
+    command,
+    type,
+    isConnected,
+    openModal,
+    closeModal,
+    manualDeleteMode,
+    trashRetentionDays,
+  ]);
 
   return {
     deleteSelected,
