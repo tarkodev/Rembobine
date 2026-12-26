@@ -290,6 +290,22 @@ namespace Segra.Backend.Api
                 else
                     await StreamVideoFile(fileName, context);
             }
+            else if (fileName.EndsWith(".peaks.json", StringComparison.OrdinalIgnoreCase) && query["pixels"] != null)
+            {
+                if (!double.TryParse(query["pixels"], NumberStyles.Float, CultureInfo.InvariantCulture, out double pixels) ||
+                    !double.IsFinite(pixels) || pixels <= 0 || pixels > int.MaxValue ||
+                    !int.TryParse(query["left"], out int left) || left < 0 || left >= pixels ||
+                    !int.TryParse(query["width"], out int width) || width is < 1 or > WaveformView.MaxWidth)
+                {
+                    response.StatusCode = (int)HttpStatusCode.BadRequest;
+                    return;
+                }
+                byte[] bars = await WaveformView.RenderAsync(fileName, pixels, left, width);
+                response.ContentType = "application/octet-stream";
+                response.AddHeader("Cache-Control", "no-store");
+                response.ContentLength64 = bars.Length;
+                await response.OutputStream.WriteAsync(bars);
+            }
             else if (fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             {
                 await StreamJsonFile(fileName, response);
@@ -510,7 +526,7 @@ namespace Segra.Backend.Api
             response.AddHeader("Accept-Ranges", "bytes");
             response.ContentLength64 = fileInfo.Length;
 
-            using (var fs = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 81920, useAsync: true))
+            using (var fs = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, useAsync: true))
             {
                 await fs.CopyToAsync(response.OutputStream);
             }

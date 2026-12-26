@@ -1,5 +1,7 @@
 using Serilog;
 using System.Buffers;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Segra.Backend.App;
@@ -633,64 +635,29 @@ namespace Segra.Backend.Media
 
                 // Stream PCM directly from FFmpeg and compute min/max pairs as 8-bit integers
                 // similar to audiowaveform output, without writing a temporary PCM file to disk.
-                var data = new List<sbyte>();
+                int capacity = (int)Math.Clamp(Math.Ceiling(duration.TotalSeconds * columnsPerSecond) * 2, 0, 12_000_000);
+                var data = new List<sbyte>(capacity);
                 long samplesRead = 0;
-                short min16 = short.MaxValue;
-                short max16 = short.MinValue;
-                long blockCount = 0;
-
-                void FlushBlock()
+                await FFmpegService.StreamPcmAudio(videoFilePath, pcmStream =>
                 {
-                    // Scale 16-bit PCM to 8-bit range approximately -128..127
-                    int min8 = (int)Math.Round(min16 / 256.0);
-                    int max8 = (int)Math.Round(max16 / 256.0);
-                    // Clamp to [-128,127]
-                    min8 = Math.Max(-128, Math.Min(127, min8));
-                    max8 = Math.Max(-128, Math.Min(127, max8));
-                    data.Add((sbyte)min8);
-                    data.Add((sbyte)max8);
-                    min16 = short.MaxValue;
-                    max16 = short.MinValue;
-                    blockCount = 0;
-                }
-
-                void Consume(short sample)
-                {
-                    if (sample < min16) min16 = sample;
-                    if (sample > max16) max16 = sample;
-                    if (++blockCount == samplesPerPixel) FlushBlock();
-                }
-
-                await FFmpegService.StreamPcmAudio(videoFilePath, async pcmStream =>
-                {
-                    byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 16);
+                    // Align reads to whole columns even when Windows splits pipe writes.
+                    // ReadAtLeast returns a short final batch at EOF. Never pad the tail.
+                    int size = 128 * samplesPerPixel * sizeof(short);
+                    byte[] buffer = ArrayPool<byte>.Shared.Rent(size);
                     try
                     {
-                        bool hasCarry = false;
-                        byte carry = 0;
                         int read;
-
-                        while ((read = await pcmStream.ReadAsync(buffer, token)) > 0)
+                        while ((read = pcmStream.ReadAtLeast(buffer.AsSpan(0, size), size, throwOnEndOfStream: false)) > 0)
                         {
-                            int offset = 0;
-                            if (hasCarry)
+                            token.ThrowIfCancellationRequested();
+                            if ((read & 1) != 0) throw new InvalidDataException("Incomplete PCM sample.");
+                            var samples = MemoryMarshal.Cast<byte, short>(buffer.AsSpan(0, read));
+                            samplesRead += samples.Length;
+                            while (!samples.IsEmpty)
                             {
-                                Consume((short)(carry | (buffer[0] << 8)));
-                                samplesRead++;
-                                offset = 1;
-                                hasCarry = false;
-                            }
-
-                            int pairs = (read - offset) / 2;
-                            for (int p = 0; p < pairs; p++, samplesRead++)
-                            {
-                                Consume(BitConverter.ToInt16(buffer, offset + p * 2));
-                            }
-
-                            if ((read - offset) % 2 == 1)
-                            {
-                                carry = buffer[read - 1];
-                                hasCarry = true;
+                                int length = Math.Min(samples.Length, samplesPerPixel);
+                                AppendPeak(data, samples[..length]);
+                                samples = samples[length..];
                             }
                             if (duration.TotalSeconds > 0) Report((int)(98 * Math.Clamp(samplesRead / (sampleRate * duration.TotalSeconds), 0, 1)));
                         }
@@ -702,7 +669,6 @@ namespace Segra.Backend.Media
                 }, sampleRate, audioStreamCount, token);
 
                 Report(99);
-                if (blockCount > 0) FlushBlock();
 
                 var wrapper = new
                 {
@@ -735,6 +701,37 @@ namespace Segra.Backend.Media
                     await MessageService.SendFrontendMessage("WaveformProgress", new { id, type = type.ToString(), percent = (int?)null });
                 }
             }
+        }
+
+        private static void AppendPeak(List<sbyte> data, ReadOnlySpan<short> samples)
+        {
+            short min = short.MaxValue;
+            short max = short.MinValue;
+            if (Vector.IsHardwareAccelerated && samples.Length >= Vector<short>.Count)
+            {
+                var low = new Vector<short>(samples);
+                var high = low;
+                samples = samples[Vector<short>.Count..];
+                while (samples.Length >= Vector<short>.Count)
+                {
+                    var values = new Vector<short>(samples);
+                    low = Vector.Min(low, values);
+                    high = Vector.Max(high, values);
+                    samples = samples[Vector<short>.Count..];
+                }
+                for (int i = 0; i < Vector<short>.Count; i++)
+                {
+                    min = Math.Min(min, low[i]);
+                    max = Math.Max(max, high[i]);
+                }
+            }
+            foreach (short sample in samples)
+            {
+                min = Math.Min(min, sample);
+                max = Math.Max(max, sample);
+            }
+            data.Add((sbyte)Math.Clamp(Math.Round(min / 256.0), -128, 127));
+            data.Add((sbyte)Math.Clamp(Math.Round(max / 256.0), -128, 127));
         }
 
         public static async Task<TimeSpan> GetVideoDurationAsync(string videoFilePath)

@@ -1041,7 +1041,10 @@ namespace Segra.Backend.Media
                 // Audio starts at the exact cut. Video also needs the preceding decoded frame
                 // when it is still on screen at that instant. Seek the two streams independently.
                 audioOnly = "-vn ";
-                hwDecodeArgs = await BuildHwDecodeArgs(inputFilePath);
+                // Software encoding must also use software decoding, including the
+                // fallback selected when a hardware encoder is unavailable.
+                if (videoCodec is not ("libx264" or "libx265"))
+                    hwDecodeArgs = await BuildHwDecodeArgs(inputFilePath);
                 double seek = Math.Floor(segment.FirstFrameTime is double first && first >= 0 ? Math.Min(startTime, first) : startTime);
                 long offsetUs = (long)Math.Round((startTime - seek) * 1_000_000);
                 long durationUs = (long)Math.Round((endTime - seek) * 1_000_000) - offsetUs;

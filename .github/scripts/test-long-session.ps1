@@ -144,6 +144,23 @@ try {
         $null -ne $fix.Invoke($null,@($audio,$stts,[uint32]4961249,[double]115200)) -or
         $null -ne $fix.Invoke($null,@($audio,$stts,[uint32]4961250,[double]115203))) { throw 'Audio duration reconciliation failed' }
     Write-Host '64-bit MP4 clocks and exact OBS duration wrap passed.'
+
+    # Peaks cross multiple JSON read buffers, the 65,536-column page boundary
+    # and a short final group. The browser only needs the maximum and its bars.
+    $waveform = $assembly.GetType('Segra.Backend.Media.WaveformView',$true)
+    $render = $waveform.GetMethod('RenderAsync',[Reflection.BindingFlags]'Static,NonPublic')
+    $wavePath = [IO.Path]::Combine($fixture,'test.peaks.json')
+    $values = '{"version":2,"data":[' + ('-1,2,' * 65535) + '-128,127,-33,1,-1,88,-12,7]}'
+    [IO.File]::WriteAllText($wavePath,$values,[Text.UTF8Encoding]::new($true))
+    $full = $render.Invoke($null,@($wavePath,[double]1,[int]0,[int]1)).GetAwaiter().GetResult()
+    $tail = $render.Invoke($null,@($wavePath,[double]65539,[int]65534,[int]5)).GetAwaiter().GetResult()
+    if (($full -join ',') -ne '128,128' -or ($tail -join ',') -ne '128,2,128,33,88,12') {
+        throw 'Waveform levels or the last zoomed window changed.'
+    }
+    [IO.File]::WriteAllText($wavePath,'{"data":[-7,1,-3,19]}')
+    $fresh = $render.Invoke($null,@($wavePath,[double]2,[int]0,[int]2)).GetAwaiter().GetResult()
+    if (($fresh -join ',') -ne '19,7,19') { throw 'Stale waveform cache after replacement.' }
+    Write-Output 'Scoped waveform data, page boundaries, zoom and replacement passed.'
 } finally {
     [Environment]::CurrentDirectory = $previous
     if ([IO.Path]::GetDirectoryName($fixture) -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -and

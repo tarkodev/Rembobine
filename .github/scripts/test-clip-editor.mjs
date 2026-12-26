@@ -85,6 +85,7 @@ try {
         airplaneMode: true,
         confirmBeforeDeleting: true,
         showLiveSessionCard: true,
+        showAudioWaveformInTimeline: true,
         showBookmarksInFullscreen: true,
         highlightPaddingBefore: 4,
         highlightPaddingAfter: 2,
@@ -123,6 +124,14 @@ try {
       "Access-Control-Allow-Origin": "*",
       "Accept-Ranges": "bytes",
     };
+    if (url.searchParams.get("input")?.endsWith(".peaks.json")) {
+      const width = Number(url.searchParams.get("width"));
+      assert.ok(width > 0 && width <= 16384);
+      assert.ok(Number(url.searchParams.get("pixels")) > 0 && Number(url.searchParams.get("left")) >= 0);
+      return route.fulfill({
+        headers, contentType: "application/octet-stream", body: Buffer.alloc(width + 1, 120)
+      });
+    }
     if (
       url.searchParams.get("input")?.endsWith(".png") ||
       url.pathname === "/api/thumbnail"
@@ -164,6 +173,10 @@ try {
   });
   await page.goto("http://editor.test/");
   await page.locator('[data-content-id="session"]').click();
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector("canvas[height='49']");
+    return canvas?.getContext("2d").getImageData(1, 24, 1, 1).data[3] === 255;
+  });
   const player = page.locator("video").first();
   const expectPausedAt = (time) =>
     page.waitForFunction(

@@ -188,7 +188,7 @@ export default function ClipSettingsSection({
                 </label>
                 <DropdownSelect
                   items={[
-                    { value: 'cpu', label: 'CPU' },
+                    { value: 'cpu', label: 'CPU (decode and encode)' },
                     ...(appState.gpuVendor !== GpuVendor.Unknown
                       ? [{ value: 'gpu', label: 'GPU' }]
                       : []),

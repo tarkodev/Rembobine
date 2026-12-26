@@ -926,7 +926,7 @@ namespace Segra.Backend.Media
         /// When audioStreamCount is above 1, mixes that many streams together via amix so
         /// the waveform represents every audio device. Otherwise only the first audio stream is decoded.
         /// </summary>
-        public static async Task StreamPcmAudio(string inputFilePath, Func<Stream, Task> consumePcm, int sampleRate = 11025, int audioStreamCount = 1, CancellationToken token = default)
+        public static async Task StreamPcmAudio(string inputFilePath, Action<Stream> consumePcm, int sampleRate = 11025, int audioStreamCount = 1, CancellationToken token = default)
         {
             if (!FFmpegExists())
             {
@@ -948,11 +948,14 @@ namespace Segra.Backend.Media
             processStartInfo.ArgumentList.Add(inputFilePath);
             processStartInfo.ArgumentList.Add("-vn");
 
+            // Batch PCM samples after resampling. Writing one small pipe packet per
+            // AAC frame can otherwise mean nearly a million context switches a day.
+            string batch = FormattableString.Invariant($"aformat=sample_rates={sampleRate}:sample_fmts=s16:channel_layouts=mono,asetnsamples=n=32768:p=0");
             if (audioStreamCount > 1)
             {
                 var inputs = string.Concat(Enumerable.Range(0, audioStreamCount).Select(i => $"[0:a:{i}]"));
                 processStartInfo.ArgumentList.Add("-filter_complex");
-                processStartInfo.ArgumentList.Add($"{inputs}amix=inputs={audioStreamCount}:normalize=0[aout]");
+                processStartInfo.ArgumentList.Add($"{inputs}amix=inputs={audioStreamCount}:normalize=0,{batch}[aout]");
                 processStartInfo.ArgumentList.Add("-map");
                 processStartInfo.ArgumentList.Add("[aout]");
             }
@@ -960,6 +963,8 @@ namespace Segra.Backend.Media
             {
                 processStartInfo.ArgumentList.Add("-map");
                 processStartInfo.ArgumentList.Add("0:a:0");
+                processStartInfo.ArgumentList.Add("-af");
+                processStartInfo.ArgumentList.Add(batch);
             }
 
             processStartInfo.ArgumentList.Add("-ac");
@@ -986,7 +991,9 @@ namespace Segra.Backend.Media
 
             try
             {
-                await consumePcm(process.StandardOutput.BaseStream);
+                // The Windows anonymous pipe is synchronous. Keep its blocking read
+                // on a worker and close it by stopping only this process on cancellation.
+                await Task.Run(() => consumePcm(process.StandardOutput.BaseStream), token);
                 await process.WaitForExitAsync();
                 token.ThrowIfCancellationRequested();
 
