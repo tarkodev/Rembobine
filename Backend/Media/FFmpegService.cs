@@ -844,7 +844,7 @@ namespace Segra.Backend.Media
         /// </summary>
         public static async Task<byte[]?> GenerateLiveThumbnail(string inputFilePath, double timeSeconds, int width)
         {
-            string tempPath = Path.Combine(Path.GetTempPath(), $"segra-live-thumbnail-{Guid.NewGuid():N}.jpg");
+            string tempPath = Path.Combine(Path.GetTempPath(), $"rembobine-live-thumbnail-{Guid.NewGuid():N}.jpg");
             try
             {
                 bool isHdr = await IsHdrVideo(inputFilePath);

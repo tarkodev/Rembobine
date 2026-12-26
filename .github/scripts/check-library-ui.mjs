@@ -10,16 +10,29 @@ export async function checkLibraryUi(page, session) {
   await receive("AppVersion",{canSelfUpdate:false,localBuild:true,revision:"0123456789",segraVersion:"v2.1.0-beta.2"});
   await button("Settings").click();
   await page.getByText("Rembobine · Local build · 0123456789").waitFor();
-  await page.getByText("Segra v2.1.0-beta.2").waitFor();
-  await page.getByText("OBS 33.0.3-segra").waitFor();
+  await page.getByText("Upstream v2.1.0-beta.2").waitFor();
+  await page.getByText("OBS 33.0.3", {exact:true}).waitFor();
   assert.equal(await page.getByText("OBS Version",{exact:true}).count(),0);
-  await page.getByText("npm run segra",{exact:true}).waitFor();
+  await page.getByText("npm run upstream",{exact:true}).waitFor();
   assert.equal(await button("Check for Updates").count(),0);
   assert.equal(await page.getByText(/through Flatpak/).count(),0);
   await receive("AppVersion",{canSelfUpdate:false,localBuild:false});
   await page.getByText(/through Flatpak/).waitFor();
   await receive("AppVersion",{canSelfUpdate:true,localBuild:false});
   await button("Check for Updates").waitFor();
+  await receive("State", { content: [], screenshots: [] });
+  await receive("Settings", {
+    recordingMode: "Hybrid", autoRecordGames: true, enableAi: true,
+    autoGenerateHighlights: true, replayBufferDuration: 60,
+  });
+  for (const [view, message] of [
+    ["Full Sessions", "Rembobine records supported games"],
+    ["Replay Buffers", "Rembobine keeps up to"],
+    ["Highlights", "Rembobine bookmarks your kills"],
+  ]) {
+    await button(view).click();
+    await page.getByText(message).waitFor();
+  }
   await button("Full Sessions").click();
   await receive("Settings",{confirmBeforeDeleting:false});
   const screenshots = [0,1].map(n=>({

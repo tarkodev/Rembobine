@@ -126,14 +126,15 @@ You can keep Segra installed with its existing settings, recordings and bookmark
 
 ## Updating the fork from Segra
 
-Run `npm run segra` in the repository to check the latest Segra tag, including betas.
-Use `npm run segra -- -Channel Stable` for final releases only. The command checks
+Run `npm run upstream` in the repository to check the latest Segra tag, including betas.
+The alias `npm run segra` accepts the same options. Use `npm run upstream -- -Channel Stable`
+for final releases only. The command checks
 the merge without changing your checkout. It keeps Segra's tags separate from release tags
 used to publish Rembobine. Packaged releases still update from Rembobine.
 Local builds show the fork revision, Segra base and live OBS version in
 **Settings → Advanced**. They never install a release over local changes.
 
-1. With a clean checkout, run `npm run segra -- -Prepare`. To pin a version, add
+1. With a clean checkout, run `npm run upstream -- -Prepare`. To pin a version, add
    `-Tag v2.1.0-beta.2` or the tag printed by the check. This creates a separate
    Git worktree in `artifacts/segra-<tag>` and starts a merge on `integrate/segra-<tag>`.
 2. In that worktree, review the upstream changes and stage any conflict resolutions.

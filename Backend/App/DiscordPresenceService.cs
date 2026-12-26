@@ -144,7 +144,7 @@ namespace Segra.Backend.App
                 ["type"] = 0,
                 ["status_display_type"] = 0,
                 ["details"] = $"{verb} {game}",
-                ["state"] = "Segra.tv",
+                ["state"] = "Rembobine",
                 ["state_url"] = SiteUrl,
                 ["timestamps"] = new JsonObject { ["start"] = new DateTimeOffset(recording.StartTime).ToUnixTimeMilliseconds() },
                 ["assets"] = assets

@@ -78,14 +78,14 @@ export default function UploadModal({ video, onUpload, onClose }: UploadModalPro
       <div className="bg-base-300">
         <div className="modal-header pb-2">
           <div className="flex items-center justify-between gap-4">
-            <h3 className="font-bold text-2xl">Upload to Segra.tv</h3>
+            <h3 className="font-bold text-2xl">Upload to segra.tv</h3>
             <Button variant="ghost" size="sm" icon onClick={onClose} aria-label="Close">
               ✕
             </Button>
           </div>
           {session === null && (
             <p className="mt-1 text-sm text-gray-400">
-              Sign in to Segra.tv to upload clips and share them with a link.
+              Sign in to upload clips and share them with a link.
             </p>
           )}
         </div>

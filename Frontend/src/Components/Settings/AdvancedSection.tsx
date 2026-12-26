@@ -51,16 +51,18 @@ export default function AdvancedSection({
         <div className="mb-4 text-sm flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="font-medium">Rembobine · {buildName}</span>
           {segraVersion && (
-            <span className="badge badge-outline text-xs">Segra {segraVersion}</span>
+            <span className="badge badge-outline text-xs">Upstream {segraVersion}</span>
           )}
           {appState.installedOBSVersion && (
-            <span className="badge badge-outline text-xs">OBS {appState.installedOBSVersion}</span>
+            <span className="badge badge-outline text-xs">
+              OBS {appState.installedOBSVersion.replace(/-segra$/i, '')}
+            </span>
           )}
         </div>
         {localBuild && (
           <p className="text-sm mb-4 text-base-content/80">
             Automatic updates are off for this build. Run{' '}
-            <code className="px-1 py-0.5 rounded bg-base-200 select-text">npm run segra</code> in
+            <code className="px-1 py-0.5 rounded bg-base-200 select-text">npm run upstream</code> in
             the Rembobine repository to check for upstream changes.
           </p>
         )}

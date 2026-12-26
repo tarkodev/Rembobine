@@ -53,7 +53,7 @@ export default function EmptyLibraryState({ contentType, Icon }: EmptyLibrarySta
           body: (
             <>
               {settings.autoRecordGames
-                ? 'Start a game and Segra records it in the background. The whole session shows up here when you close the game.'
+                ? 'Rembobine records supported games in the background. Your session appears here when you close the game.'
                 : 'Auto-record is off, so a game is only recorded when you start the recording yourself.'}
               {recordHotkey && <> Press {recordHotkey} to start or stop a recording.</>}
             </>
@@ -71,12 +71,12 @@ export default function EmptyLibraryState({ contentType, Icon }: EmptyLibrarySta
           title: 'No replay buffers yet',
           body: saveHotkey ? (
             <>
-              While you play, Segra keeps the last{' '}
+              While you play, Rembobine keeps up to{' '}
               <span className="whitespace-nowrap">{bufferLength}</span> in memory. Press{' '}
               {saveHotkey} to save it here.
             </>
           ) : (
-            `While you play, Segra keeps the last ${bufferLength} in memory. Turn on the Save Replay Buffer hotkey to save it here.`
+            `While you play, Rembobine keeps up to ${bufferLength} in memory. Turn on the Save Replay Buffer hotkey to save it here.`
           ),
           action: saveHotkey ? undefined : { label: 'Set up hotkeys', section: 'hotkey-settings' },
         };
@@ -96,7 +96,7 @@ export default function EmptyLibraryState({ contentType, Icon }: EmptyLibrarySta
         return {
           title: 'No highlights yet',
           body: settings.autoGenerateHighlights
-            ? "In supported games, Segra bookmarks your kills and goals and joins them into one video when the recording ends. You can also choose Create Highlight in a session's menu."
+            ? "In supported games, Rembobine bookmarks your kills and goals and joins them into one video when the recording ends. You can also choose Create Highlight in a session's menu."
             : "Choose Create Highlight in a session's menu to join its kills and goals into one video.",
         };
     }
