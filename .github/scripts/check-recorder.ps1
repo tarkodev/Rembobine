@@ -34,6 +34,24 @@ foreach ($choice in [Enum]::GetValues($mode)) {
         }
     }
 }
+if ($IsWindows) {
+    $preview = Get-BackendType 'Recorder.RecordingPreviewService'
+    $show = $preview.GetMethod('SetVisible',$flags)
+    $subscription = $preview.GetField('_subscription',$flags)
+    # No OBS context in this process. A hidden preview must never try to create one.
+    $show.Invoke($null,@($false,20L))
+    $preview::OnRecordingStarted(60)
+    try {
+        $preview::Toggle()
+        $show.Invoke($null,@($true,19L))
+        if (!$preview::IsEnabled -or $subscription.GetValue($null) -or $preview.GetField('_visible',$flags).GetValue($null)) {
+            throw 'A stale visibility update restarted an invisible preview'
+        }
+        $preview::Toggle()
+        if ($preview::IsEnabled) { throw 'Preview could not be disabled while hidden' }
+    } finally { $preview::OnRecordingStopped() }
+    Write-Output 'Preview toggle, stale visibility guards and subscription-free hidden state passed.'
+}
 $history = [Activator]::CreateInstance((Get-BackendType 'Media.LiveThumbnailService+History'))
 $frame = [byte[]]@(1,2,3)
 foreach ($now in 0,15000,30000,45000) { $history.Observe($frame,[NullString]::Value,$now) }

@@ -57,6 +57,30 @@ export async function checkLiveEditor(page, session) {
   await receive("State", { recording, content: [session] });
   const rec = page.getByText("REC", { exact: true });
   await rec.waitFor();
+  // The preview is optional. Its visibility may change while recording continues.
+  await receive("RecordingPreviewState", {enabled:true});
+  const visibility = async (value, previous = 0) => {
+    const message = await page.waitForFunction(([expected, after]) => {
+      const current = window.testMessages.filter(m => m.Method === "RecordingPreviewVisibility").at(-1)?.Parameters;
+      return current?.PreviewVisible === expected && current.PreviewRevision > after && current;
+    }, [value, previous], {timeout:5000});
+    return (await message.jsonValue()).PreviewRevision;
+  };
+  const setHidden = hidden => page.evaluate(value => {
+    if (value) Object.defineProperty(document,"hidden",{value:true,configurable:true});
+    else delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+  },hidden);
+  const started = await visibility(true);
+  await setHidden(true);
+  const hidden = await visibility(false, started);
+  await receive("RecordingPreviewFrame", {jpegBase64:"dGVzdA=="});
+  assert.equal(await page.locator("img[src^='data:image/jpeg;base64,dGVzdA']").count(),0);
+  await setHidden(false);
+  const shown = await visibility(true, hidden);
+  await receive("RecordingPreviewState", {enabled:false});
+  await visibility(false, shown);
+  console.log("The live preview stops when hidden, ignores stale images and resumes on return.");
   await receive("State", { recording: {...recording, captureUnavailable:true, replayUnavailable:true, outputAudio:"fallback"}, content: [session] });
   await page.getByText("Session active. Replay unavailable.").waitFor();
   await page.getByText(/Game video lost/).waitFor();

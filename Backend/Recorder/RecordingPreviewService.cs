@@ -25,7 +25,13 @@ namespace Segra.Backend.Recorder
         private static int _isEncoding;
         private static uint _recordingFps;
         private static bool _recordingActive;
-        private static bool _enabled;
+        private static volatile bool _enabled;
+        private static bool _visible;
+        private static long _visibilityRevision;
+        private static int _generation;
+        // Only the worker owning _isEncoding touches this stream. A fresh 129,600-byte
+        // buffer per JPEG used to force frequent large-object heap collections.
+        private static readonly MemoryStream _jpeg = new(16 * 1024);
         // The JPEG preview uses System.Drawing/GDI+, which needs libgdiplus on Linux. Resolve it
         // lazily and defensively so a missing GDI+ never throws from this type's static constructor
         // (which would break OnRecordingStarted/OnRecordingStopped and thus every recording). When
@@ -46,7 +52,7 @@ namespace Segra.Backend.Recorder
         }
 
         /// <summary>
-        /// Whether the preview is currently streaming frames.
+        /// Whether the user wants a preview, including while its card is hidden.
         /// </summary>
         public static bool IsEnabled => _enabled;
 
@@ -61,6 +67,7 @@ namespace Segra.Backend.Recorder
         {
             lock (_lock)
             {
+                DisposeSubscriptionLocked();
                 _recordingFps = recordingFps;
                 _recordingActive = true;
                 _enabled = false;
@@ -101,11 +108,36 @@ namespace Segra.Backend.Recorder
                 }
                 else
                 {
-                    _enabled = StartSubscriptionLocked();
+                    _enabled = _jpegCodec != null && (!_visible || StartSubscriptionLocked());
                 }
             }
 
             _ = SendStateToFrontend();
+        }
+
+        // With the window closed to the tray there is no consumer. Remember the
+        // user's toggle, but remove the GPU readback as well as the JPEG encoder.
+        // Photino dispatches messages on different workers, sometimes out of order.
+        internal static void SetVisible(bool visible, long revision = 0)
+        {
+            bool failed = false;
+            lock (_lock)
+            {
+                if (revision > 0)
+                {
+                    if (revision <= _visibilityRevision) return;
+                    _visibilityRevision = revision;
+                }
+                _visible = visible;
+                if (!visible)
+                    DisposeSubscriptionLocked();
+                else if (_enabled && _recordingActive && _subscription == null && !StartSubscriptionLocked())
+                {
+                    _enabled = false;
+                    failed = true;
+                }
+            }
+            if (failed) _ = SendStateToFrontend();
         }
 
         private static bool StartSubscriptionLocked()
@@ -145,6 +177,7 @@ namespace Segra.Backend.Recorder
             var sub = _subscription;
             if (sub == null) return;
             _subscription = null;
+            Interlocked.Increment(ref _generation);
             try
             {
                 sub.Dispose();
@@ -158,7 +191,8 @@ namespace Segra.Backend.Recorder
 
         private static void OnFrame(in RawVideoFrame frame)
         {
-            if (!_enabled)
+            int generation = Volatile.Read(ref _generation);
+            if (!_enabled || Volatile.Read(ref _subscription) == null)
                 return;
 
             // Drop frames if the previous one is still encoding/sending.
@@ -201,8 +235,8 @@ namespace Segra.Backend.Recorder
             {
                 try
                 {
-                    if (_enabled)
-                        await EncodeAndSendAsync(buffer, width, height, packedSize);
+                    if (_enabled && generation == Volatile.Read(ref _generation))
+                        await EncodeAndSendAsync(buffer, width, height, generation);
                 }
                 catch (Exception ex)
                 {
@@ -216,37 +250,30 @@ namespace Segra.Backend.Recorder
             });
         }
 
-        private static async Task EncodeAndSendAsync(byte[] bgra, int width, int height, int packedSize)
+        private static async Task EncodeAndSendAsync(byte[] bgra, int width, int height, int generation)
         {
             if (_jpegCodec == null)
                 return;
 
-            byte[] jpegBytes;
-            using (var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+            _jpeg.Position = 0;
+            _jpeg.SetLength(0);
+            // The input is packed by OnFrame and stays rented until this method returns.
+            // Reuse it directly for GDI+ and release the pin before sending anything.
+            var pixels = GCHandle.Alloc(bgra, GCHandleType.Pinned);
+            try
             {
-                var rect = new Rectangle(0, 0, width, height);
-                var data = bmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-                try
-                {
-                    int srcRow = width * 4;
-                    for (int y = 0; y < height; y++)
-                    {
-                        Marshal.Copy(bgra, y * srcRow, data.Scan0 + y * data.Stride, srcRow);
-                    }
-                }
-                finally
-                {
-                    bmp.UnlockBits(data);
-                }
-
-                using var ms = new MemoryStream(packedSize / 4);
+                using var bmp = new Bitmap(width, height, width * 4, PixelFormat.Format32bppArgb, pixels.AddrOfPinnedObject());
                 using var encoderParams = new EncoderParameters(1);
                 encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, JpegQuality);
-                bmp.Save(ms, _jpegCodec, encoderParams);
-                jpegBytes = ms.ToArray();
+                bmp.Save(_jpeg, _jpegCodec, encoderParams);
+            }
+            finally
+            {
+                pixels.Free();
             }
 
-            var b64 = Convert.ToBase64String(jpegBytes);
+            if (!_enabled || generation != Volatile.Read(ref _generation)) return;
+            var b64 = Convert.ToBase64String(_jpeg.GetBuffer(), 0, (int)_jpeg.Length);
             await MessageService.SendFrontendMessage("RecordingPreviewFrame", new
             {
                 jpegBase64 = b64,

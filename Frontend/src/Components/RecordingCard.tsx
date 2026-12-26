@@ -23,6 +23,7 @@ interface RecordingCardProps {
 const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }) => {
   const timerRef = useRef<HTMLSpanElement>(null);
   const previewImgRef = useRef<HTMLImageElement>(null);
+  const previewVisibleRef = useRef(false);
   const settings = useSettings();
   const showGameBackground = settings.showGameBackground && settings.loadGameArtwork;
   const updateSettings = useSettingsUpdater();
@@ -154,7 +155,7 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
       } else if (method === 'RecordingPreviewFrame') {
         const img = previewImgRef.current;
         const b64 = event.detail?.content?.jpegBase64;
-        if (img && typeof b64 === 'string' && b64.length > 0) {
+        if (previewVisibleRef.current && img && typeof b64 === 'string' && b64.length > 0) {
           img.src = `data:image/jpeg;base64,${b64}`;
           setHasPreviewFrame(true);
         }
@@ -168,10 +169,35 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
     };
   }, [recording?.startTime, recording?.game]);
 
-  // Hide stale frames on enable, but keep the last frame visible through the exit animation.
   useEffect(() => {
-    if (previewEnabled) setHasPreviewFrame(false);
-  }, [previewEnabled]);
+    const img = previewImgRef.current;
+    if (!previewEnabled || !img) return;
+    let inView = false;
+    let disposed = false;
+    setHasPreviewFrame(false);
+    const update = () => {
+      const visible = !disposed && inView && !document.hidden;
+      if (previewVisibleRef.current === visible) return;
+      previewVisibleRef.current = visible;
+      if (!visible) {
+        setHasPreviewFrame(false);
+        img.removeAttribute('src');
+      }
+      sendMessageToBackend('RecordingPreviewVisibility', { visible });
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting;
+      update();
+    });
+    observer.observe(img);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', update);
+      update();
+    };
+  }, [previewEnabled, recording?.startTime]);
 
   useEffect(() => {
     const origin = preRecording?.detectedAt ?? recording?.startTime;

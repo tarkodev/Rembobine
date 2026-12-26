@@ -429,6 +429,9 @@ namespace Segra.Backend.App
                                 refresh.TryGetProperty("filePath", out var framePath) && framePath.GetString() is string frame)
                                 LiveThumbnailService.Refresh(frame);
                             break;
+                        case "RecordingPreviewVisibility":
+                            if (root.TryGetProperty("Parameters", out var visibility)) ApplyPreviewVisibility(visibility);
+                            break;
                         case "ToggleRecordingPreview":
                             RecordingPreviewService.Toggle();
                             break;
@@ -502,6 +505,7 @@ namespace Segra.Backend.App
 
                             // Sent over Photino's channel when the socket opens, so it can arrive before the socket is registered
                             await WaitForConnectionAsync(ConnectGraceMs);
+                            ApplyPreviewVisibility(reconnect);
 
                             await SendSettingsToFrontend("New connection");
                             await SendStateToFrontend("New connection");
@@ -821,6 +825,17 @@ namespace Segra.Backend.App
                 activeWebSocket = null;
                 connectedSignal = NewConnectedSignal();
             }
+            RecordingPreviewService.SetVisible(false);
+        }
+
+        private static void ApplyPreviewVisibility(JsonElement state)
+        {
+            if (state.ValueKind != JsonValueKind.Object ||
+                !state.TryGetProperty("PreviewVisible", out var visible) ||
+                visible.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                !state.TryGetProperty("PreviewRevision", out var stamp) ||
+                !stamp.TryGetInt64(out long revision) || revision <= 0) return;
+            RecordingPreviewService.SetVisible(visible.GetBoolean() && GetOpenSocket() != null, revision);
         }
 
         // All callers share one signal, so a burst of messages waits once rather than once each.

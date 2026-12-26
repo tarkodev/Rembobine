@@ -2,6 +2,8 @@
 // transition so a late close or a reconnect can't expose a playing file to cleanup.
 const viewedFiles = new Map<string, number>();
 let viewRevision = 0;
+let previewVisible = false;
+let previewRevision = 0;
 
 export const sendMessageToBackend = (method: string, parameters?: any) => {
   if (method === 'VideoViewState') {
@@ -19,6 +21,18 @@ export const sendMessageToBackend = (method: string, parameters?: any) => {
       ...parameters,
       Views: Array.from(viewedFiles.keys()),
       ViewRevision: viewRevision,
+    };
+  }
+  if (method === 'RecordingPreviewVisibility' || method === 'NewConnection') {
+    if (method === 'RecordingPreviewVisibility') previewVisible = parameters.visible === true;
+    previewRevision = Math.max(
+      previewRevision + 1,
+      Math.floor((performance.timeOrigin + performance.now()) * 1000),
+    );
+    parameters = {
+      ...parameters,
+      PreviewVisible: previewVisible,
+      PreviewRevision: previewRevision,
     };
   }
   const message = { Method: method, Parameters: parameters };
