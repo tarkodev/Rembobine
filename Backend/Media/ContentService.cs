@@ -561,7 +561,6 @@ namespace Segra.Backend.Media
         public static async Task CreateWaveformFile(string videoFilePath, Content.ContentType type, string? id)
         {
             bool started = false;
-            string? tempPcmPath = null;
             try
             {
                 if (string.IsNullOrEmpty(id))
@@ -597,7 +596,6 @@ namespace Segra.Backend.Media
                     _ = SendProgress(percent);
                 }
                 await SendProgress(0);
-                tempPcmPath = PathUtils.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.pcm");
                 string waveformJsonPathTemp = PathUtils.Combine(waveformFolderPath, $"{id}.peaks.temp.json");
                 string waveformJsonPath = FolderNames.GetWaveformFilePath(type, id);
 
@@ -605,50 +603,17 @@ namespace Segra.Backend.Media
                 // A Full Mix track already contains every source, so only multi-track files
                 // without one need all their tracks decoded and mixed.
                 int sampleRate = 11025;
-                var audioTrackNames = await Mp4BoxReader.ReadAudioTrackNamesAsync(videoFilePath);
-                int audioStreamCount = audioTrackNames == null || audioTrackNames[0] == "Full Mix" ? 1 : audioTrackNames.Count;
-                var duration = await FFmpegService.GetVideoDuration(videoFilePath, maxRetries: 1);
-                await FFmpegService.ExtractPcmAudio(videoFilePath, tempPcmPath, sampleRate, audioStreamCount, seconds =>
-                {
-                    if (duration.TotalSeconds > 0)
-                        Report((int)(90 * Math.Clamp(seconds / duration.TotalSeconds, 0, 1)));
-                });
-                Report(90);
-
-                if (!File.Exists(tempPcmPath))
-                {
-                    Log.Error("PCM extraction did not produce output file.");
-                    return;
-                }
-
-                // Read PCM and compute min/max pairs as 8-bit integers similar to audiowaveform output
-                long totalSamples = new FileInfo(tempPcmPath).Length / 2; // 16-bit mono
-                if (totalSamples == 0)
-                {
-                    Log.Warning("No audio samples found when generating waveform peaks.");
-                    var emptyJson = new
-                    {
-                        version = 2,
-                        channels = 1,
-                        sample_rate = sampleRate,
-                        samples_per_pixel = 1,
-                        bits = 8,
-                        length = 0,
-                        data = Array.Empty<int>()
-                    };
-                    await File.WriteAllTextAsync(waveformJsonPathTemp, JsonSerializer.Serialize(emptyJson));
-                    File.Move(waveformJsonPathTemp, waveformJsonPath, true);
-                    await MessageService.SendFrontendMessage("WaveformCreated", new { id, type = type.ToString() });
-                    return;
-                }
-
-                // Aim for ~50 pixel columns per second; each column contributes two values (min,max)
                 double columnsPerSecond = 50.0;
-                int columns = Math.Max(1, (int)Math.Round((totalSamples / (double)sampleRate) * columnsPerSecond));
-                int samplesPerPixel = Math.Max(1, (int)Math.Ceiling(totalSamples / (double)columns));
+                int samplesPerPixel = Math.Max(1, (int)Math.Ceiling(sampleRate / columnsPerSecond));
 
-                var data = new List<int>(columns * 2);
+                var audioTrackNames = await Mp4BoxReader.ReadAudioTrackNamesAsync(videoFilePath);
+                int audioStreamCount = audioTrackNames is not { Count: > 0 } || audioTrackNames[0] == "Full Mix" ? 1 : audioTrackNames.Count;
+                var duration = await FFmpegService.GetVideoDuration(videoFilePath, maxRetries: 1);
 
+                // Stream PCM directly from FFmpeg and compute min/max pairs as 8-bit integers
+                // similar to audiowaveform output, without writing a temporary PCM file to disk.
+                var data = new List<int>();
+                long samplesRead = 0;
                 short min16 = short.MaxValue;
                 short max16 = short.MinValue;
                 long blockCount = 0;
@@ -675,43 +640,63 @@ namespace Segra.Backend.Media
                     if (++blockCount == samplesPerPixel) FlushBlock();
                 }
 
-                byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 16);
-                try
+                await FFmpegService.StreamPcmAudio(videoFilePath, async pcmStream =>
                 {
-                    using var pcmStream = new FileStream(tempPcmPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
-                    long samplesRead = 0;
-                    bool hasCarry = false;
-                    byte carry = 0;
-                    int read;
-
-                    while (samplesRead < totalSamples && (read = await pcmStream.ReadAsync(buffer)) > 0)
+                    byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 16);
+                    try
                     {
-                        int offset = 0;
-                        if (hasCarry)
-                        {
-                            Consume((short)(carry | (buffer[0] << 8)));
-                            samplesRead++;
-                            offset = 1;
-                            hasCarry = false;
-                        }
+                        bool hasCarry = false;
+                        byte carry = 0;
+                        int read;
 
-                        int pairs = (read - offset) / 2;
-                        for (int p = 0; p < pairs && samplesRead < totalSamples; p++, samplesRead++)
+                        while ((read = await pcmStream.ReadAsync(buffer)) > 0)
                         {
-                            Consume(BitConverter.ToInt16(buffer, offset + p * 2));
-                        }
+                            int offset = 0;
+                            if (hasCarry)
+                            {
+                                Consume((short)(carry | (buffer[0] << 8)));
+                                samplesRead++;
+                                offset = 1;
+                                hasCarry = false;
+                            }
 
-                        Report(90 + (int)(9 * samplesRead / totalSamples));
-                        if ((read - offset) % 2 == 1)
-                        {
-                            carry = buffer[read - 1];
-                            hasCarry = true;
+                            int pairs = (read - offset) / 2;
+                            for (int p = 0; p < pairs; p++, samplesRead++)
+                            {
+                                Consume(BitConverter.ToInt16(buffer, offset + p * 2));
+                            }
+
+                            if ((read - offset) % 2 == 1)
+                            {
+                                carry = buffer[read - 1];
+                                hasCarry = true;
+                            }
+                            if (duration.TotalSeconds > 0) Report((int)(98 * Math.Clamp(samplesRead / (sampleRate * duration.TotalSeconds), 0, 1)));
                         }
                     }
-                }
-                finally
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(buffer);
+                    }
+                }, sampleRate, audioStreamCount);
+
+                Report(99);
+                if (samplesRead == 0)
                 {
-                    ArrayPool<byte>.Shared.Return(buffer);
+                    Log.Warning("No audio samples found when generating waveform peaks.");
+                    var emptyJson = new
+                    {
+                        version = 2,
+                        channels = 1,
+                        sample_rate = sampleRate,
+                        samples_per_pixel = 1,
+                        bits = 8,
+                        length = 0,
+                        data = Array.Empty<int>()
+                    };
+                    await File.WriteAllTextAsync(waveformJsonPathTemp, JsonSerializer.Serialize(emptyJson));
+                    File.Move(waveformJsonPathTemp, waveformJsonPath, true);
+                    return;
                 }
 
                 if (blockCount > 0) FlushBlock();
@@ -743,8 +728,6 @@ namespace Segra.Backend.Media
                     WaveformProgress.TryRemove((type, id!), out _);
                     await MessageService.SendFrontendMessage("WaveformProgress", new { id, type = type.ToString(), percent = (int?)null });
                 }
-                if (tempPcmPath != null)
-                    try { File.Delete(tempPcmPath); } catch (IOException) { }
             }
         }
 
@@ -982,6 +965,35 @@ namespace Segra.Backend.Media
             catch (Exception ex)
             {
                 Log.Error($"Error adding bookmarks to {contentId}: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Changes a content item's bookmarks in its metadata and video file. Never throws.
+        /// </summary>
+        public static async Task UpdateBookmarks(string contentId, Action<List<Bookmark>> update)
+        {
+            try
+            {
+                var contentItem = AppState.Instance.Content.FirstOrDefault(c => c.Id == contentId);
+                if (contentItem == null)
+                    return;
+
+                var content = await UpdateMetadataFile(FolderNames.GetMetadataFilePath(contentItem.Type, contentId), c =>
+                {
+                    c.Bookmarks ??= [];
+                    update(c.Bookmarks);
+                });
+                if (content == null)
+                    return;
+
+                contentItem.Bookmarks = [.. content.Bookmarks];
+                AppState.Instance.NotifyContentUpdated();
+                EmbeddedMetadataService.Schedule(contentId);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Error updating bookmarks of {contentId}: {ex.Message}");
             }
         }
 

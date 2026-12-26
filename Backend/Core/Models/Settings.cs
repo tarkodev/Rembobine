@@ -111,6 +111,7 @@ namespace Segra.Backend.Core.Models
         private string _clipAudioQuality = "128k";
         private string _clipPreset = "veryfast";
         private bool _clipKeepSeparateAudioTracks = false;
+        private bool _clipStreamCopy = false;
         private List<int> _copyCompressSizesMb = new List<int> { 20, 50, 100, 500 };
         private float _soundEffectsVolume = 0.5f;
         private bool _showNewBadgeOnVideos = false;
@@ -588,6 +589,9 @@ namespace Segra.Backend.Core.Models
         [JsonPropertyName("enableAccountAndSharing")]
         public bool EnableAccountAndSharing { get; set; } = true;
 
+        [JsonPropertyName("showReleaseNotes")]
+        public bool ShowReleaseNotes { get; set; } = true;
+
         [JsonPropertyName("recordingMode")]
         public RecordingMode RecordingMode
         {
@@ -841,6 +845,19 @@ namespace Segra.Backend.Core.Models
             }
         }
 
+        [JsonPropertyName("clipStreamCopy")]
+        public bool ClipStreamCopy
+        {
+            get => _clipStreamCopy;
+            set
+            {
+                if (_clipStreamCopy != value)
+                {
+                    _clipStreamCopy = value;
+                }
+            }
+        }
+
         [JsonPropertyName("soundEffectsVolume")]
         public float SoundEffectsVolume
         {
@@ -938,6 +955,13 @@ namespace Segra.Backend.Core.Models
             get => _showLiveSessionCard;
             set => _showLiveSessionCard = value;
         }
+
+        [JsonPropertyName("discordRichPresence")]
+        public bool DiscordRichPresence { get; set; } = false;
+
+        // Backend-owned: an install from before Discord Rich Presence existed has not been asked about it yet
+        [JsonPropertyName("discordRichPresencePromptPending")]
+        public bool DiscordRichPresencePromptPending { get; set; } = false;
 
         [JsonPropertyName("enableSeparateAudioTracks")]
         public bool EnableSeparateAudioTracks
@@ -1334,6 +1358,10 @@ namespace Segra.Backend.Core.Models
         [JsonIgnore]
         public GameHighlightPaddingOverride? HighlightPadding { get; init; }
 
+        // The Split Sessions Into Matches setting when the recording started
+        [JsonIgnore]
+        public bool SplitIntoMatches { get; set; }
+
         // Webcam layout at start, with the session's webcam file when there is one
         [JsonIgnore]
         public WebcamLayer? Webcam { get; set; }
@@ -1429,6 +1457,16 @@ namespace Segra.Backend.Core.Models
             public void Dispose() => Complete(null);
         }
 
+        // Saved replays keep their copies, only added bookmarks reach them
+        public void UpdateBookmarks(Action<List<Bookmark>> update)
+        {
+            lock (_bookmarksLock)
+            {
+                update(Bookmarks);
+            }
+            AppState.Instance.NotifyRecordingUpdated();
+        }
+
         public void AddMatch(GameMatch match)
         {
             lock (_matchesLock)
@@ -1450,6 +1488,40 @@ namespace Segra.Backend.Core.Models
             lock (_matchesLock)
             {
                 return _matches.Select(m => m.Clone()).ToList();
+            }
+        }
+
+        private readonly object _filesLock = new();
+        // Files the recording continued in after a split, with when each one started
+        private readonly List<(string Path, TimeSpan Start)> _splitFiles = [];
+
+        public void AddSplitFile(string path, TimeSpan start)
+        {
+            lock (_filesLock)
+            {
+                _splitFiles.Add((Segra.Backend.Shared.PathUtils.Normalize(path), start));
+            }
+        }
+
+        // Every file of the recording in order, starting with FilePath, with when each one started
+        public List<(string Path, TimeSpan Start)> GetFiles()
+        {
+            lock (_filesLock)
+            {
+                return [(FilePath!, TimeSpan.Zero), .. _splitFiles];
+            }
+        }
+
+        // The file being written now and where it starts in the recording
+        [JsonIgnore]
+        public (string? Path, TimeSpan Start) CurrentFile
+        {
+            get
+            {
+                lock (_filesLock)
+                {
+                    return _splitFiles.Count > 0 ? _splitFiles[^1] : (FilePath, TimeSpan.Zero);
+                }
             }
         }
 

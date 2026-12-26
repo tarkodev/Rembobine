@@ -18,6 +18,7 @@ import { useImports } from '../Context/ImportContext';
 import Button from './Button';
 import LibraryFolderActions from './LibraryFolderActions';
 import MergeModal from './MergeModal';
+import EmptyLibraryState from './EmptyLibraryState';
 import { useDeleteConfirmation } from '../Hooks/useDeleteConfirmation';
 import { useLibraryGames } from '../Hooks/useLibraryGames';
 
@@ -413,10 +414,7 @@ export default function ContentPage({
           ))}
         </div>
       ) : (
-        <div className="flex flex-col items-center justify-center h-64 text-gray-500">
-          <Icon size={60} className="mb-4" />
-          <p className="text-xl">No {title.toLowerCase()} found</p>
-        </div>
+        <EmptyLibraryState contentType={contentType} Icon={Icon} />
       )}
 
       {marqueeRect && (

@@ -62,6 +62,24 @@ namespace Segra.Backend.App
         private static System.Threading.Timer? _autoInstallTimer;
         private static int _autoInstallStarted;
 
+        private static readonly TimeSpan PeriodicUpdateCheckInterval = TimeSpan.FromHours(4);
+        private static System.Threading.Timer? _periodicUpdateCheckTimer;
+
+        public static void StartPeriodicUpdateCheck()
+        {
+            if (_periodicUpdateCheckTimer != null)
+                return;
+
+            _periodicUpdateCheckTimer = new System.Threading.Timer(_ =>
+            {
+                // A downloaded update is already waiting for the auto-install timer.
+                if (LatestUpdateInfo != null)
+                    return;
+
+                _ = UpdateAppIfNecessary();
+            }, null, PeriodicUpdateCheckInterval, PeriodicUpdateCheckInterval);
+        }
+
         private static object SetCurrentUpdateProgress(string version, int progress, string status, string message)
         {
             var updateProgress = new
@@ -236,7 +254,7 @@ namespace Segra.Backend.App
                 _autoInstallTimer?.Dispose();
                 _autoInstallTimer = null;
 
-                Log.Information($"Installing update to version {LatestUpdateInfo.TargetFullRelease.Version} automatically while idle; Segra will restart in the tray");
+                Log.Information($"Installing update to version {LatestUpdateInfo.TargetFullRelease.Version} automatically while idle, Rembobine will restart in the tray");
                 ApplyUpdate(isAutoUpdate: true);
             }
             catch (Exception ex)
@@ -256,7 +274,7 @@ namespace Segra.Backend.App
 
             StopRecordingAndShutDownObs();
 
-            // Auto updates run unattended: no Velopack dialogs, and Segra comes back in the tray.
+            // Auto updates run unattended: no Velopack dialogs, and Rembobine comes back in the tray.
             string[]? restartArgs = isAutoUpdate ? [RestartMinimizedArg] : null;
             UpdateManager.WaitExitThenApplyUpdates(LatestUpdateInfo, silent: isAutoUpdate, restart: true, restartArgs);
             Environment.Exit(0);

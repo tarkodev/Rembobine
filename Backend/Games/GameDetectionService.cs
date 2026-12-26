@@ -232,6 +232,7 @@ namespace Segra.Backend.Games
         private static extern bool EnumProcesses([Out] int[] processIds, int size, out int bytesReturned);
 
         private static int[] _pidBuffer = new int[1024];
+        private static HashSet<int> _currentPids = new();
 
         private static void Start()
         {
@@ -239,7 +240,7 @@ namespace Segra.Backend.Games
             InitializeDriveMappings();
 
             // Polled here because WMI process events make the WMI service enumerate every process each second
-            _knownPids = EnumerateProcessIds();
+            EnumerateProcessIds(_knownPids);
             foreach (int pid in _knownPids)
                 TrackGame(pid, ResolveProcessPath(pid));
             PublishRunningGame(_knownPids);
@@ -256,11 +257,10 @@ namespace Segra.Backend.Games
             if (Interlocked.Exchange(ref _pollInProgress, 1) == 1) return;
             try
             {
-                var current = EnumerateProcessIds();
                 // A failed snapshot must not look like every process exited
-                if (current.Count == 0) return;
+                if (!EnumerateProcessIds(_currentPids) || _currentPids.Count == 0) return;
 
-                foreach (int pid in current)
+                foreach (int pid in _currentPids)
                 {
                     if (!_knownPids.Contains(pid))
                         HandleProcessStarted(pid, ResolveProcessPath(pid));
@@ -268,12 +268,12 @@ namespace Segra.Backend.Games
 
                 foreach (int pid in _knownPids)
                 {
-                    if (!current.Contains(pid))
+                    if (!_currentPids.Contains(pid))
                         HandleProcessStopped(pid);
                 }
 
-                PublishRunningGame(current);
-                _knownPids = current;
+                PublishRunningGame(_currentPids);
+                (_knownPids, _currentPids) = (_currentPids, _knownPids);
             }
             catch (Exception ex)
             {
@@ -285,16 +285,22 @@ namespace Segra.Backend.Games
             }
         }
 
-        private static HashSet<int> EnumerateProcessIds()
+        private static bool EnumerateProcessIds(HashSet<int> target)
         {
             while (true)
             {
                 if (!EnumProcesses(_pidBuffer, _pidBuffer.Length * sizeof(int), out int bytes))
-                    return [];
+                    return false;
 
                 // A full buffer may have cut the list short
                 if (bytes < _pidBuffer.Length * sizeof(int))
-                    return new HashSet<int>(new ArraySegment<int>(_pidBuffer, 0, bytes / sizeof(int)));
+                {
+                    target.Clear();
+                    int count = bytes / sizeof(int);
+                    for (int i = 0; i < count; i++)
+                        target.Add(_pidBuffer[i]);
+                    return true;
+                }
 
                 _pidBuffer = new int[_pidBuffer.Length * 2];
             }
@@ -424,29 +430,6 @@ namespace Segra.Backend.Games
                 Log.Warning($"Failed to enumerate /proc: {ex.Message}");
             }
             return pids;
-        }
-
-        // Linux stop path: resolve the exe once and compare against the tracked recording.
-        private static void HandleProcessStopped(int pid)
-        {
-            try
-            {
-                var recordingPid = AppState.Instance.Recording?.Pid;
-                var preRecordingPid = AppState.Instance.PreRecording?.Pid;
-
-                bool matchesRecordingPid = recordingPid.HasValue && pid == recordingPid.Value;
-                bool matchesPreRecordingPid = preRecordingPid.HasValue && pid == preRecordingPid.Value;
-
-                if (matchesRecordingPid || matchesPreRecordingPid)
-                {
-                    Log.Information($"[OnTrackedProcessExited] PID {pid} is no longer running. Stopping recording.");
-                    _ = Task.Run(() => OBSService.StopRecording(pid));
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"[HandleProcessStopped] Exception: {ex.Message}");
-            }
         }
 
         // A Steam Proton/Wine game shows up here only as a Wine/runtime wrapper; the real game is a
@@ -582,10 +565,16 @@ namespace Segra.Backend.Games
 
                 // Capture once: teardown can null PreRecording on another thread between the check and the dereference.
                 var preRecording = AppState.Instance.PreRecording;
-                if (preRecording != null && GameUtils.IsGameExePath(exePath))
+                if (preRecording != null && GameUtils.IsGameExePath(exePath)
+                    && GameSettingsService.FindForExePath(exePath)?.Record != false)
                 {
-                    preRecording.Exe = exePath;
-                    OBSService.UpdateGameCaptureWindow(exePath);
+                    // A pending catalog game only hands off to its own executables.
+                    var pendingEntry = GameUtils.ResolveEntryFromExePath(preRecording.Exe ?? "");
+                    if (pendingEntry == null || pendingEntry == GameUtils.ResolveEntryFromExePath(exePath))
+                    {
+                        preRecording.Exe = exePath;
+                        OBSService.UpdateGameCaptureWindow(exePath);
+                    }
                 }
 
                 if (ShouldRecordGame(pid, exePath))
@@ -599,41 +588,30 @@ namespace Segra.Backend.Games
             }
         }
 
-#if WINDOWS
+        // Shared stop-of-process handling: compare the exited PID directly against the tracked recording.
+        // The process has already exited by the time polling notices it is gone, so resolving its path
+        // would only fail (and on Windows trigger the WMI fallback on every exiting process).
         private static void HandleProcessStopped(int pid)
         {
-            if (AppState.Instance.Recording == null && AppState.Instance.PreRecording == null) return;
-
             try
             {
-                string exePath = ResolveProcessPath(pid);
-
-                if (IsIrrelevantProcessPath(exePath)) return;
-
-                string fileNameWithExtension = Path.GetFileName(exePath);
-
-                Log.Information($"[OnProcessStopped] Application stopped: PID {pid}, Path: {exePath}");
-
                 var recordingPid = AppState.Instance.Recording?.Pid;
                 var preRecordingPid = AppState.Instance.PreRecording?.Pid;
-                var recordingFileName = AppState.Instance.Recording?.FileName;
 
-                bool matchesFileName = !string.IsNullOrEmpty(recordingFileName) && fileNameWithExtension == recordingFileName;
                 bool matchesRecordingPid = recordingPid.HasValue && pid == recordingPid.Value;
                 bool matchesPreRecordingPid = preRecordingPid.HasValue && pid == preRecordingPid.Value;
 
-                if (matchesFileName || matchesRecordingPid || matchesPreRecordingPid)
+                if (matchesRecordingPid || matchesPreRecordingPid)
                 {
-                    Log.Information($"[OnTrackedProcessExited] Confirmed that PID {pid} is no longer running. Stopping recording.");
+                    Log.Information($"[OnTrackedProcessExited] PID {pid} is no longer running. Stopping recording.");
                     _ = Task.Run(() => OBSService.StopRecording(pid));
                 }
             }
             catch (Exception ex)
             {
-                Log.Error($"[OnProcessStopped] Exception: {ex.Message}");
+                Log.Error($"[HandleProcessStopped] Exception: {ex.Message}");
             }
         }
-#endif
 
         private static void StartGameRecording(int pid, string exePath, bool userInitiated = false)
         {

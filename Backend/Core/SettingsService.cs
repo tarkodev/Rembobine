@@ -269,6 +269,7 @@ namespace Segra.Backend.Core
                             Log.Warning($"Error processing property {property.Name}: {propEx.Message}");
                         }
                     }
+
                 }
 
                 if (!Settings.Instance.EnableAccountAndSharing) Settings.Instance.Auth = new();
@@ -410,6 +411,13 @@ namespace Segra.Backend.Core
                 hasChanges = true;
             }
 
+            if (settings.ClipStreamCopy != updatedSettings.ClipStreamCopy)
+            {
+                Log.Information($"ClipStreamCopy changed from '{settings.ClipStreamCopy}' to '{updatedSettings.ClipStreamCopy}'");
+                settings.ClipStreamCopy = updatedSettings.ClipStreamCopy;
+                hasChanges = true;
+            }
+
             if (settings.SoundEffectsVolume != updatedSettings.SoundEffectsVolume)
             {
                 Log.Information($"SoundEffectsVolume changed from '{settings.SoundEffectsVolume}' to '{updatedSettings.SoundEffectsVolume}'");
@@ -491,6 +499,14 @@ namespace Segra.Backend.Core
             {
                 Log.Information($"ShowLiveSessionCard changed from '{settings.ShowLiveSessionCard}' to '{updatedSettings.ShowLiveSessionCard}'");
                 settings.ShowLiveSessionCard = updatedSettings.ShowLiveSessionCard;
+                hasChanges = true;
+            }
+
+            if (settings.DiscordRichPresence != updatedSettings.DiscordRichPresence)
+            {
+                Log.Information($"DiscordRichPresence changed from '{settings.DiscordRichPresence}' to '{updatedSettings.DiscordRichPresence}'");
+                settings.DiscordRichPresence = updatedSettings.DiscordRichPresence;
+                DiscordPresenceService.Refresh();
                 hasChanges = true;
             }
 
@@ -1068,6 +1084,13 @@ namespace Segra.Backend.Core
                 hasChanges = true;
                 _ = Task.Run(() => UpdateService.UpdateAppIfNecessary(forceCheck: true));
                 _ = Task.Run(() => UpdateService.GetReleaseNotes(forceCheck: true));
+            }
+
+            if (settings.ShowReleaseNotes != updatedSettings.ShowReleaseNotes)
+            {
+                Log.Information($"ShowReleaseNotes changed from '{settings.ShowReleaseNotes}' to '{updatedSettings.ShowReleaseNotes}'");
+                settings.ShowReleaseNotes = updatedSettings.ShowReleaseNotes;
+                hasChanges = true;
             }
 
             if (settings.RunOnStartup != updatedSettings.RunOnStartup)

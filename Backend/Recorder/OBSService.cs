@@ -26,6 +26,7 @@ using static Segra.Backend.Shared.GeneralUtils;
 #if WINDOWS
 using System.Runtime.InteropServices;
 using Segra.Backend.Windows.Display;
+using Segra.Backend.Games.SteamTimeline;
 #endif
 
 namespace Segra.Backend.Recorder
@@ -54,6 +55,9 @@ namespace Segra.Backend.Recorder
 
         private static RecordingOutput? _output;
         private static ReplayBuffer? _bufferOutput;
+        // Set when the session output can start a new file mid-recording (see SplitRecordingFile)
+        private static volatile bool _canSplitRecording;
+        private static SignalConnection? _fileChangedConnection;
 
         // Set while the always-on display buffer owns the outputs; holds what its saves are tagged with.
         // The key is the configuration it was last started with (see SyncAlwaysOnBuffer).
@@ -877,6 +881,7 @@ namespace Segra.Backend.Recorder
                 _ = CreateDeviceLossProbeAsync();
 #endif
                 _ = GameDetectionService.StartAsync();
+                BackgroundWork.ScheduleMemoryRelease();
             }
             catch (Exception ex)
             {
@@ -1288,6 +1293,7 @@ namespace Segra.Backend.Recorder
             // below have passed, so a blocked start attempt can never clobber an active recording's settings.
             EffectiveRecordingSettings eff = GameSettingsService.Resolve(exePath);
             var startSettings = alwaysOn ? null : MessageService.GetRecordingStartSettings();
+            bool splitIntoMatches = Settings.Instance.SplitSessionsIntoMatches;
             if (alwaysOn)
                 eff.RecordingMode = RecordingMode.Buffer;
 
@@ -1428,13 +1434,16 @@ namespace Segra.Backend.Recorder
             {
                 // Layers, bottom to top: display capture, window capture, game capture
                 AddMonitorCapture();
-                _captureWindowSpec = $"*:*:{fileName}";
+                // A launcher's game exe can start before the sources exist, so take the latest one
+                string? preRecordingExe = AppState.Instance.PreRecording?.Exe;
+                string captureFileName = string.IsNullOrEmpty(preRecordingExe) ? fileName : Path.GetFileName(preRecordingExe);
+                _captureWindowSpec = $"*:*:{captureFileName}";
                 AddWindowCapture(_captureWindowSpec);
 
                 // The game hook serves one app per game, so leave it to OBS Studio while it streams or records
                 if (ObsStudioOutput.IsStreamingOrRecording())
                     Log.Information("OBS Studio is streaming or recording, skipping game capture");
-                else if (IsGameHookTaken(fileName))
+                else if (IsGameHookTaken(captureFileName))
                     Log.Information("Another app has the game hook, skipping game capture");
                 else
                     AddGameCapture(_captureWindowSpec, withHookTimeout: true);
@@ -1947,6 +1956,15 @@ namespace Segra.Backend.Recorder
 
             WebcamLayer? webcamLayer = CreateWebcamOutputs(_bufferOutput != null, _output != null, videoOutputPath, eff);
 
+            // Integrations can then end the file at a match end, so saving the matches needs no copying.
+            // The webcam file would need the same cuts, so sessions with a webcam are cut afterwards instead.
+            if (_output != null && webcamLayer == null && splitIntoMatches)
+            {
+                _output.Update(s => s.Set("split_file", true));
+                _fileChangedConnection = _output.ConnectSignal(OutputSignal.FileChanged, OnRecordingFileChanged);
+                _canSplitRecording = true;
+            }
+
             // Overwrite the file name with the hooked executable name if using game hook
             fileName = _hookedExecutableFileName ?? fileName;
 
@@ -1972,6 +1990,16 @@ namespace Segra.Backend.Recorder
 
                 // Set the exact start time for session recording (Full Session has bookmarks)
                 startTime = DateTime.Now;
+
+                // Names the files after a split. Set after starting, or the first file would be renamed too.
+                if (_canSplitRecording)
+                {
+                    _output.Update(s => s
+                        .Set("directory", Path.GetDirectoryName(videoOutputPath)!)
+                        .Set("format", "%CCYY-%MM-%DD_%hh-%mm-%ss")
+                        .Set("extension", "mp4")
+                        .Set("allow_spaces", false));
+                }
                 PlayRecordingStartSound(userInitiated, alwaysOn);
 
                 Log.Information("Session recording started successfully");
@@ -2037,6 +2065,7 @@ namespace Segra.Backend.Recorder
                 AudioTrackTypes = actualAudioTrackTypes,
                 StartSettings = startSettings,
                 HighlightPadding = new() { Before = before, After = after },
+                SplitIntoMatches = splitIntoMatches,
                 Webcam = webcamLayer
             };
             AppState.Instance.PreRecording = null;
@@ -2049,6 +2078,7 @@ namespace Segra.Backend.Recorder
             }
 
             RecordingPreviewService.OnRecordingStarted((uint)eff.FrameRate);
+            LiveThumbnailService.OnRecordingStarted(AppState.Instance.Recording);
 
             PlatformServices.Tray.SetRecording(true);
 
@@ -2073,11 +2103,15 @@ namespace Segra.Backend.Recorder
             _displayMonitorIndex = monitorIndex;
 
 #if WINDOWS
-            // DXGI captures exclusive fullscreen; WGC can't
-            _displaySource = MonitorCapture.FromMonitor(monitorIndex, "display")
-                .SetCaptureMethod(MonitorCaptureMethod.DesktopDuplication);
+            int obsMonitorIndex = ToObsMonitorIndex(monitorIndex);
+            // DXGI captures exclusive fullscreen but only works when OBS's GPU drives the monitor
+            bool useDxgi = IsMonitorOnObsAdapter(obsMonitorIndex);
+            _displaySource = MonitorCapture.FromMonitor(obsMonitorIndex, "display")
+                .SetCaptureMethod(useDxgi ? MonitorCaptureMethod.DesktopDuplication : MonitorCaptureMethod.WindowsGraphicsCapture);
 
-            Log.Information($"Display capture added for monitor {monitorIndex} using DXGI");
+            Log.Information(useDxgi
+                ? $"Display capture added for monitor {monitorIndex} using DXGI"
+                : $"Display capture added for monitor {monitorIndex} using WGC (monitor is on another GPU)");
 #else
             // Linux: on X11 use OBS's xshm screen capture. The PipeWire desktop-portal source is
             // Wayland-oriented and yields black frames on X11, so only use it when actually on Wayland.
@@ -2108,6 +2142,33 @@ namespace Segra.Backend.Recorder
             // Add to scene (display is behind game capture in layer order)
             _displayItem = _mainScene.AddSource(_displaySource);
         }
+
+#if WINDOWS
+        // OBSKit numbers monitors in EnumDisplayMonitors order, which can differ from AppState.Displays
+        private static int ToObsMonitorIndex(int displayIndex)
+        {
+            var displays = AppState.Instance.Displays;
+            if (displays == null || displayIndex < 0 || displayIndex >= displays.Count)
+                return displayIndex;
+
+            string deviceId = displays[displayIndex].DeviceId;
+            var monitor = MonitorCapture.AvailableMonitors
+                .FirstOrDefault(m => string.Equals(m.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
+            return monitor?.Index ?? displayIndex;
+        }
+
+        private static bool IsMonitorOnObsAdapter(int obsMonitorIndex)
+        {
+            var monitor = MonitorCapture.AvailableMonitors.FirstOrDefault(m => m.Index == obsMonitorIndex);
+            if (monitor == null) return true;
+
+            // Hybrid laptops also list the iGPU's panel under the dGPU, so compare the GPU that actually drives it.
+            // libobs always runs on adapter 0.
+            long? monitorLuid = DisplayConfigService.GetDisplayAdapterLuid(monitor.DeviceId);
+            long? obsLuid = DisplayConfigService.GetDxgiAdapterLuid(0);
+            return monitorLuid == null || obsLuid == null || monitorLuid == obsLuid;
+        }
+#endif
 
 #if !WINDOWS
         // The portal, not xrandr, decides which screen is shared, so size the canvas from the stream.
@@ -2191,7 +2252,11 @@ namespace Segra.Backend.Recorder
             int monitorIndex = ResolveSelectedMonitorIndex(warnIfNotFound: true);
             if (_displaySource is MonitorCapture monitorCapture)
             {
+#if WINDOWS
+                monitorCapture.SetMonitor(ToObsMonitorIndex(monitorIndex));
+#else
                 monitorCapture.SetMonitor(monitorIndex);
+#endif
                 _displayMonitorIndex = monitorIndex;
                 Log.Information($"Updated live display capture to monitor {monitorIndex}");
             }
@@ -2221,7 +2286,7 @@ namespace Segra.Backend.Recorder
                 _displayFollowsGame = true;
                 if (index == _displayMonitorIndex) return;
 
-                monitorCapture.SetMonitor(index);
+                monitorCapture.SetMonitor(ToObsMonitorIndex(index));
                 _displayMonitorIndex = index;
                 Log.Information($"Display capture switched to monitor {index} (the game's monitor)");
             }
@@ -2245,12 +2310,12 @@ namespace Segra.Backend.Recorder
 
         /// <summary>
         /// Resolves the monitor index to capture from the selected display setting, falling back to the
-        /// first monitor when no display is selected or the selected one can't be found.
+        /// primary monitor when no display is selected or the selected one can't be found.
         /// </summary>
         private static int ResolveSelectedMonitorIndex(bool warnIfNotFound)
         {
             if (Settings.Instance.SelectedDisplay == null)
-                return 0;
+                return PrimaryDisplayIndex();
 
             int? foundIndex = AppState.Instance.Displays
                 .Select((d, i) => new { Display = d, Index = i })
@@ -2262,14 +2327,20 @@ namespace Segra.Backend.Recorder
                 return foundIndex.Value;
 
             if (warnIfNotFound)
-                _ = MessageService.ShowModal("Display recording", "Could not find selected display. Defaulting to first automatically detected display.", "warning");
+                _ = MessageService.ShowModal("Display recording", "Could not find selected display. Defaulting to the primary display.", "warning");
 
-            return 0;
+            return PrimaryDisplayIndex();
+        }
+
+        private static int PrimaryDisplayIndex()
+        {
+            int index = AppState.Instance.Displays?.FindIndex(d => d.IsPrimary) ?? -1;
+            return index >= 0 ? index : 0;
         }
 
         /// <summary>
         /// Resolves the device id of the display that will be captured, mirroring the selection
-        /// AddMonitorCapture makes (the selected display if found, otherwise the first display).
+        /// AddMonitorCapture makes (the selected display if found, otherwise the primary display).
         /// Used to decide whether to record in HDR.
         /// </summary>
 #if WINDOWS
@@ -2286,7 +2357,7 @@ namespace Segra.Backend.Recorder
                     return match.DeviceId;
             }
 
-            return displays[0].DeviceId;
+            return displays[PrimaryDisplayIndex()].DeviceId;
         }
 
         /// <summary>
@@ -2561,7 +2632,7 @@ namespace Segra.Backend.Recorder
             try
             {
                 // Saved sessions with their bookmarks, for auto highlights
-                var savedSessions = new List<(string Id, List<Bookmark> Bookmarks)>();
+                var savedSessions = new List<MatchSplitService.SplitSession>();
                 if (session != null)
                 {
                     string filePath = session.FilePath!;
@@ -2570,26 +2641,33 @@ namespace Segra.Backend.Recorder
 
                     // Check if we should discard the session due to no manual bookmarks
                     bool hasManualBookmarks = bookmarks.Any(b => b.Type == BookmarkType.Manual);
+#if WINDOWS
+                    // A game that closed hands over its timeline markers a few seconds later, they correct the bookmarks
+                    await SteamTimelineService.BeforeSaving(session, wait: !discardSession || hasManualBookmarks);
+                    bookmarks = session.GetBookmarks();
+#endif
                     if (discardSession && !hasManualBookmarks)
                     {
                         Log.Information("Discarding session recording without manual bookmarks");
-                        MatchSplitService.DeleteOriginal(filePath, session.Webcam?.FilePath);
+                        await MatchSplitService.DiscardUnsavedFilesAsync(session);
                     }
                     else
                     {
                         // Ensure file is fully written to disk/network before thumbnail generation
-                        await EnsureFileReady(filePath);
+                        // After a split, FilePath is the first file, which is already saved
+                        await EnsureFileReady(session.CurrentFile.Path ?? filePath);
 
                         int? igdbId = !string.IsNullOrEmpty(session.ExePath)
                             ? GameUtils.GetIgdbIdFromExePath(session.ExePath)
                             : null;
                         WebcamLayer? webcam = await FinishWebcamLayer(session.Webcam, session.Webcam?.FilePath, filePath);
-                        var matchSessions = !skipCleanup && Settings.Instance.SplitSessionsIntoMatches
+                        // A recording that was split while recording is always saved per file
+                        var matchSessions = (!skipCleanup && session.SplitIntoMatches) || session.GetFiles().Count > 1
                             ? await MatchSplitService.SplitAsync(session, filePath, webcam, igdbId, keepOnlyBookmarked: discardSession)
                             : null;
                         if (matchSessions != null)
                         {
-                            savedSessions.AddRange(matchSessions.Select(m => (m.Id, m.Bookmarks)));
+                            savedSessions.AddRange(matchSessions);
                         }
                         else
                         {
@@ -2597,7 +2675,7 @@ namespace Segra.Backend.Recorder
                             if (sessionContentId == null)
                                 ContentService.DeleteWebcamFile(webcam?.FilePath);
                             else
-                                savedSessions.Add((sessionContentId, bookmarks));
+                                savedSessions.Add(new(sessionContentId, bookmarks));
                             await ContentService.CreateThumbnail(filePath, Content.ContentType.Session, sessionContentId);
                             // Decoding a long session's audio takes seconds, so it doesn't hold up the finishing state
                             var waveformWork = BackgroundWork.Begin(writesLibrary: false);
@@ -2622,14 +2700,7 @@ namespace Segra.Backend.Recorder
                 await StorageService.EnsureStorageBelowLimit();
                 await StorageService.DeleteExpiredContent();
 
-                // If the recording is not a replay buffer recording, AI is enabled and auto generate highlights is enabled -> analyze the video!
-                if (Settings.Instance.EnableAi && Settings.Instance.AutoGenerateHighlights)
-                {
-                    foreach (var saved in savedSessions.Where(saved => saved.Bookmarks.Any(b => b.Type.IncludeInHighlight())))
-                    {
-                        _ = AiService.CreateHighlight(saved.Id);
-                    }
-                }
+                MatchSplitService.CreateHighlights(savedSessions);
             }
             finally
             {
@@ -3201,6 +3272,22 @@ namespace Segra.Backend.Recorder
             catch (Exception ex)
             {
                 Log.Warning($"Failed to create application audio capture source for {exe}: {ex.Message}");
+            }
+        }
+
+        // The recording canvas as BGRA, or null when no recording scene is up
+        public static ScreenshotData? TakeCanvasScreenshot()
+        {
+            var scene = _mainScene;
+            if (scene == null || _isStoppingOrStopped) return null;
+            try
+            {
+                using var source = scene.AsSource;
+                return source.TakeScreenshot();
+            }
+            catch
+            {
+                return null;
             }
         }
 
@@ -4258,6 +4345,36 @@ namespace Segra.Backend.Recorder
         }
 
         /// <summary>
+        /// Continues the session recording in a new file from the next keyframe. Returns false when the
+        /// recording can't be split, e.g. while it is stopping.
+        /// </summary>
+        internal static bool SplitRecordingFile()
+        {
+            if (!_recorderLock.Wait(0))
+                return false;
+            try
+            {
+                return _canSplitRecording && _output != null && _output.SplitFile();
+            }
+            finally
+            {
+                _recorderLock.Release();
+            }
+        }
+
+        private static void OnRecordingFileChanged(nint calldata)
+        {
+            string? nextFile = Calldata.GetString(calldata, "next_file");
+            var recording = AppState.Instance.Recording;
+            if (string.IsNullOrEmpty(nextFile) || recording?.FilePath == null)
+                return;
+
+            recording.AddSplitFile(nextFile, DateTime.Now - recording.StartTime);
+            Log.Information($"Recording continues in {nextFile}");
+            MatchSplitService.SaveFinishedFile(recording, _activeEffectiveSettings?.DiscardSessionsWithoutBookmarks ?? Settings.Instance.DiscardSessionsWithoutBookmarks);
+        }
+
+        /// <summary>
         /// Clears output references. Outputs are manually disposed since AutoDispose is false;
         /// disposing an Output/ReplayBuffer also disconnects its Stopped/Saved subscriptions.
         /// </summary>
@@ -4271,6 +4388,9 @@ namespace Segra.Backend.Recorder
             lock (_replaySaveLock)
                 _previousSaveIndeterminate = false;
 
+            _canSplitRecording = false;
+            try { _fileChangedConnection?.Dispose(); } catch (Exception ex) { Log.Warning($"Error disconnecting file split signal: {ex.Message}"); }
+            _fileChangedConnection = null;
             try { _output?.Dispose(); } catch (Exception ex) { Log.Warning($"Error disposing output: {ex.Message}"); }
             _output = null;
 

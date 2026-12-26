@@ -136,6 +136,7 @@ namespace Segra.Backend.Core.Models
                 {
                     _recording = value;
                     SendToFrontend("State update: Recording");
+                    DiscordPresenceService.Refresh();
                 }
             }
         }

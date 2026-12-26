@@ -1,5 +1,6 @@
 using Serilog;
 using System.Globalization;
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -14,6 +15,7 @@ namespace Segra.Backend.Api
     internal class ContentServer
     {
         internal static int Port { get; private set; }
+        private const int StreamBufferSize = 262144;
 
         public static void StartServer()
         {
@@ -170,7 +172,11 @@ namespace Segra.Backend.Api
                 return;
             }
 
-            if (string.IsNullOrEmpty(timeParam))
+            if (query["live"] == "1")
+            {
+                await HandleLiveThumbnailRequest(input, response);
+            }
+            else if (string.IsNullOrEmpty(timeParam))
             {
                 response.ContentType = "image/jpeg";
                 response.AddHeader("Cache-Control", "public, max-age=86400");
@@ -239,6 +245,22 @@ namespace Segra.Backend.Api
             }
         }
 
+        // 204 until the backend has captured a frame that is not black
+        private static async Task HandleLiveThumbnailRequest(string input, HttpListenerResponse response)
+        {
+            byte[]? jpegBytes = LiveThumbnailService.Get(input);
+            if (jpegBytes == null)
+            {
+                response.StatusCode = (int)HttpStatusCode.NoContent;
+                return;
+            }
+
+            response.ContentType = "image/jpeg";
+            response.AddHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+            response.ContentLength64 = jpegBytes.Length;
+            await response.OutputStream.WriteAsync(jpegBytes, 0, jpegBytes.Length);
+        }
+
         private static async Task HandleContentRequest(HttpListenerContext context)
         {
             var query = HttpUtility.ParseQueryString(context.Request?.Url?.Query ?? "");
@@ -263,7 +285,7 @@ namespace Segra.Backend.Api
             {
                 // The session being recorded is served through its rebuilt index
                 var live = LiveMp4.Find(fileName);
-                if (live != null && AppState.Instance.Recording?.FilePath is string recordingPath && LiveMp4.SamePath(recordingPath, fileName))
+                if (live != null && AppState.Instance.Recording?.CurrentFile.Path is string recordingPath && LiveMp4.SamePath(recordingPath, fileName))
                     await StreamLiveVideo(live, context);
                 else
                     await StreamVideoFile(fileName, context);
@@ -354,7 +376,7 @@ namespace Segra.Backend.Api
             long start = 0;
             long end;
 
-            using (var fs = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 262144,
+            using (var fs = new FileStream(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1,
                 FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
                 long fileLength = fs.Length;
@@ -403,19 +425,26 @@ namespace Segra.Backend.Api
                     fs.Seek(start, SeekOrigin.Begin);
                 }
 
-                byte[] buffer = new byte[262144];
-                long bytesRemaining = contentLength;
-
-                while (bytesRemaining > 0)
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(StreamBufferSize);
+                try
                 {
-                    int bytesToRead = (int)Math.Min(buffer.Length, bytesRemaining);
-                    int bytesRead = await fs.ReadAsync(buffer, 0, bytesToRead);
+                    long bytesRemaining = contentLength;
 
-                    if (bytesRead == 0)
-                        break;
+                    while (bytesRemaining > 0)
+                    {
+                        int bytesToRead = (int)Math.Min(StreamBufferSize, bytesRemaining);
+                        int bytesRead = await fs.ReadAsync(buffer, 0, bytesToRead);
 
-                    await response.OutputStream.WriteAsync(buffer, 0, bytesRead);
-                    bytesRemaining -= bytesRead;
+                        if (bytesRead == 0)
+                            break;
+
+                        await response.OutputStream.WriteAsync(buffer, 0, bytesRead);
+                        bytesRemaining -= bytesRead;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
                 }
             }
         }
@@ -454,14 +483,21 @@ namespace Segra.Backend.Api
                 response.AddHeader("Content-Range", $"bytes {start}-{end}/{length}");
             response.ContentLength64 = end - start + 1;
 
-            using var fs = new FileStream(live.SourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 262144);
-            byte[] buffer = new byte[262144];
-            for (long position = start; position <= end;)
+            using var fs = new FileStream(live.SourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(StreamBufferSize);
+            try
             {
-                int read = live.Read(fs, position, buffer, (int)Math.Min(buffer.Length, end - position + 1));
-                if (read == 0) break;
-                await response.OutputStream.WriteAsync(buffer.AsMemory(0, read));
-                position += read;
+                for (long position = start; position <= end;)
+                {
+                    int read = live.Read(fs, position, buffer, (int)Math.Min(StreamBufferSize, end - position + 1));
+                    if (read == 0) break;
+                    await response.OutputStream.WriteAsync(buffer.AsMemory(0, read));
+                    position += read;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
             }
         }
 

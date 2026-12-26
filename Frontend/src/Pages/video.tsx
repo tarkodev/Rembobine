@@ -41,18 +41,12 @@ import { useSegments } from '../Context/SegmentsContext';
 import { useUploads } from '../Context/UploadContext';
 import { useModal } from '../Context/ModalContext';
 import UploadModal from '../Components/UploadModal';
-import type { LucideIcon, LucideProps } from 'lucide-react';
-import { Icon } from 'lucide-react';
-import { crosshair2Dot, soccerBall } from '@lucide/lab';
 import {
   Trash2,
   Settings,
   SquarePlus,
-  Bookmark as BookmarkIcon,
   BookmarkPlus,
   Clapperboard,
-  HeartHandshake,
-  Swords,
   Pause,
   Play,
   Upload,
@@ -63,7 +57,6 @@ import {
   ZoomOut,
   Headphones,
   Camera,
-  History,
 } from 'lucide-react';
 import { Volume1, Volume2, VolumeX, Maximize, Minimize, Check } from 'lucide';
 import { MorphIcon } from 'morphicons/react';
@@ -93,18 +86,11 @@ import WebcamOverlay from '../Components/WebcamOverlay';
 import WebcamToggle from '../Components/WebcamToggle';
 import MatchTooltip from '../Components/MatchTooltip';
 import { formatMatchStat, getMatchImage, matchResultTextClass } from '../Utils/MatchUtils';
+import { getIconMapping } from '../Utils/BookmarkIcons';
 
 const timecodeWidth = 108;
 const maxTimelineZoom = 1000;
 const mediaTimeUnit = 0.000001; // Media timestamps have microsecond precision.
-
-const Crosshair2Dot = React.forwardRef<SVGSVGElement, LucideProps>((props, ref) => (
-  <Icon {...props} ref={ref} iconNode={crosshair2Dot} />
-)) as LucideIcon;
-
-const SoccerBall = React.forwardRef<SVGSVGElement, LucideProps>((props, ref) => (
-  <Icon {...props} ref={ref} iconNode={soccerBall} />
-)) as LucideIcon;
 
 // Render waveform bars onto a canvas for a given pixel range [regionLeft, regionLeft + canvas.width).
 // peaksMax is the loudest absolute peak in the whole clip; bars are scaled against it so
@@ -150,17 +136,6 @@ const formatPlaybackRateLabel = (rate: number) => `${rate}x`;
 const PLAYER_BUTTON_CLASS =
   'flex items-center justify-center p-1.5 rounded-full text-white/90 cursor-pointer transition-colors hover:text-white hover:bg-white/15 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent';
 
-const DEFAULT_ICON_MAPPING: Record<BookmarkType, LucideIcon> = {
-  Manual: BookmarkIcon,
-  Kill: Crosshair2Dot,
-  Goal: SoccerBall,
-  Assist: HeartHandshake,
-  Death: Skull,
-  ReplaySaved: History,
-  ScreenshotSaved: Camera,
-  ClipSaved: Clapperboard,
-};
-
 const bookmarkMediaNames: Partial<Record<BookmarkType, string>> = {
   [BookmarkType.ReplaySaved]: 'Replay',
   [BookmarkType.ScreenshotSaved]: 'Screenshot',
@@ -170,17 +145,6 @@ const bookmarkMediaNames: Partial<Record<BookmarkType, string>> = {
 function bookmarkLabel(type: BookmarkType): string {
   const media = bookmarkMediaNames[type];
   return media ? `${media} Saved` : type;
-}
-
-const GAME_ICON_OVERRIDES: Record<number, Partial<Record<BookmarkType, LucideIcon>>> = {
-  115: { Kill: Swords }, // League of Legends
-};
-
-function getIconMapping(igdbId?: number): Record<BookmarkType, LucideIcon> {
-  if (igdbId && GAME_ICON_OVERRIDES[igdbId]) {
-    return { ...DEFAULT_ICON_MAPPING, ...GAME_ICON_OVERRIDES[igdbId] };
-  }
-  return DEFAULT_ICON_MAPPING;
 }
 
 const thumbnailAtTimeUrl = (videoPath: string, time: number) =>
@@ -3501,102 +3465,105 @@ export default function VideoComponent({ video }: { video: Content }) {
             </div>
           </div>
         </div>
-        <div className="flex flex-col h-full border-l bg-base-300 text-neutral-content w-52 2xl:w-70.25 border-base-400">
-          <div className="flex-1 pt-4 pl-4 pr-0.5 overflow-y-scroll">
-            {segments.map((seg, index) => (
-              <SegmentCard
-                key={seg.id}
-                segment={seg}
-                index={index}
-                moveCard={moveCard}
-                formatTime={formatTime}
-                isHovered={hoveredSegmentId === seg.id}
-                segmentHover={segmentHover}
-                removeSegment={removeSegment}
-                audioTrackNames={video.audioTrackNames}
-                audioTrackTypes={video.audioTrackTypes}
-                onAudioMixChange={(id, mix) =>
-                  updateSegment({ ...segments.find((s) => s.id === id)!, ...mix })
-                }
-              />
-            ))}
-            {clipOutputMode === 'combined' && segments.length > 0 && (
-              <div className="flex items-center justify-center pb-1">
-                <span
-                  className="text-sm font-medium text-gray-300 opacity-50 tabular-nums"
-                  title="Total length of all segments"
-                >
-                  {formatTime(totalSegmentsDuration)}
-                </span>
-              </div>
-            )}
-          </div>
-          <div className="relative flex items-center gap-2 px-4 pt-2 pb-4">
-            <Button
-              variant="primary"
-              size="sm"
-              className="flex-1 h-10 py-0 hover:text-accent transition-[color,background-color,border-color,opacity] duration-300"
-              onClick={handleClearSegments}
-              disabled={segments.length === 0}
-            >
-              <Trash2 className="w-4 h-4" />
-              <span>Clear</span>
-            </Button>
-            <div
-              ref={segmentOptionsRef}
-              className={`dropdown dropdown-top dropdown-end static! ${segmentOptionsOpen ? 'dropdown-open' : ''}`}
-            >
+        {/* Segments only matter where clips can be made */}
+        {showClipTools && (
+          <div className="flex flex-col h-full border-l bg-base-300 text-neutral-content w-52 2xl:w-70.25 border-base-400">
+            <div className="flex-1 pt-4 pl-4 pr-0.5 overflow-y-scroll">
+              {segments.map((seg, index) => (
+                <SegmentCard
+                  key={seg.id}
+                  segment={seg}
+                  index={index}
+                  moveCard={moveCard}
+                  formatTime={formatTime}
+                  isHovered={hoveredSegmentId === seg.id}
+                  segmentHover={segmentHover}
+                  removeSegment={removeSegment}
+                  audioTrackNames={video.audioTrackNames}
+                  audioTrackTypes={video.audioTrackTypes}
+                  onAudioMixChange={(id, mix) =>
+                    updateSegment({ ...segments.find((s) => s.id === id)!, ...mix })
+                  }
+                />
+              ))}
+              {clipOutputMode === 'combined' && segments.length > 0 && (
+                <div className="flex items-center justify-center pb-1">
+                  <span
+                    className="text-sm font-medium text-gray-300 opacity-50 tabular-nums"
+                    title="Total length of all segments"
+                  >
+                    {formatTime(totalSegmentsDuration)}
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className="relative flex items-center gap-2 px-4 pt-2 pb-4">
               <Button
                 variant="primary"
                 size="sm"
-                className="h-10 px-2.5 hover:text-accent"
-                aria-label="Segment options"
-                aria-expanded={segmentOptionsOpen}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  if (segmentOptionsOpen) closeSegmentOptions();
-                  else setSegmentOptionsOpen(true);
-                }}
+                className="flex-1 h-10 py-0 hover:text-accent transition-[color,background-color,border-color,opacity] duration-300"
+                onClick={handleClearSegments}
+                disabled={segments.length === 0}
               >
-                <Settings className="w-4 h-4" />
+                <Trash2 className="w-4 h-4" />
+                <span>Clear</span>
               </Button>
-              <ul
-                tabIndex={0}
-                className="dropdown-content menu bg-base-300 border border-base-400 rounded-lg z-[100] left-4! p-1.5 mb-2 shadow"
+              <div
+                ref={segmentOptionsRef}
+                className={`dropdown dropdown-top dropdown-end static! ${segmentOptionsOpen ? 'dropdown-open' : ''}`}
               >
-                <li>
-                  <label className="flex items-center gap-2 px-2! text-sm text-gray-300 hover:bg-transparent! active:bg-transparent!">
-                    <input
-                      type="checkbox"
-                      name="clipClearSegmentsAfterCreatingClip"
-                      checked={settings.clipClearSegmentsAfterCreatingClip}
-                      onChange={(e) =>
-                        updateSettings({ clipClearSegmentsAfterCreatingClip: e.target.checked })
-                      }
-                      className="checkbox checkbox-sm checkbox-accent"
-                    />
-                    Clear segments after export
-                  </label>
-                </li>
-                <li className="menu-title px-2 pt-2 pb-1 text-xs">Export mode</li>
-                {(['combined', 'separate'] as const).map((mode) => (
-                  <li key={mode}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="h-10 px-2.5 hover:text-accent"
+                  aria-label="Segment options"
+                  aria-expanded={segmentOptionsOpen}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    if (segmentOptionsOpen) closeSegmentOptions();
+                    else setSegmentOptionsOpen(true);
+                  }}
+                >
+                  <Settings className="w-4 h-4" />
+                </Button>
+                <ul
+                  tabIndex={0}
+                  className="dropdown-content menu bg-base-300 border border-base-400 rounded-lg z-[100] left-4! p-1.5 mb-2 shadow"
+                >
+                  <li>
                     <label className="flex items-center gap-2 px-2! text-sm text-gray-300 hover:bg-transparent! active:bg-transparent!">
                       <input
-                        type="radio"
-                        name="clipOutputMode"
-                        checked={clipOutputMode === mode}
-                        onChange={() => setClipOutputMode(mode)}
-                        className="radio radio-sm radio-accent"
+                        type="checkbox"
+                        name="clipClearSegmentsAfterCreatingClip"
+                        checked={settings.clipClearSegmentsAfterCreatingClip}
+                        onChange={(e) =>
+                          updateSettings({ clipClearSegmentsAfterCreatingClip: e.target.checked })
+                        }
+                        className="checkbox checkbox-sm checkbox-accent"
                       />
-                      {mode === 'combined' ? 'Combined' : 'Separate'}
+                      Clear segments after export
                     </label>
                   </li>
-                ))}
-              </ul>
+                  <li className="menu-title px-2 pt-2 pb-1 text-xs">Export mode</li>
+                  {(['combined', 'separate'] as const).map((mode) => (
+                    <li key={mode}>
+                      <label className="flex items-center gap-2 px-2! text-sm text-gray-300 hover:bg-transparent! active:bg-transparent!">
+                        <input
+                          type="radio"
+                          name="clipOutputMode"
+                          checked={clipOutputMode === mode}
+                          onChange={() => setClipOutputMode(mode)}
+                          className="radio radio-sm radio-accent"
+                        />
+                        {mode === 'combined' ? 'Combined' : 'Separate'}
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
     </DndProvider>
   );

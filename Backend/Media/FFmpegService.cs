@@ -241,6 +241,10 @@ namespace Segra.Backend.Media
         /// </summary>
         public static async Task<string?> DetectVideoCodec(string filePath)
         {
+            // Reading the MP4 index is much faster than starting ffmpeg
+            if ((await Mp4BoxReader.ReadVideoInfoAsync(filePath))?.Codec is { } codec)
+                return codec;
+
             try
             {
                 var processStartInfo = new ProcessStartInfo
@@ -594,7 +598,9 @@ namespace Segra.Backend.Media
 
             try
             {
-                bool isHdr = ExtractIsHdr(await GetMetadata(filePath));
+                // Reading the MP4 index is much faster than starting ffmpeg
+                bool isHdr = (await Mp4BoxReader.ReadVideoInfoAsync(filePath))?.IsHdr
+                             ?? ExtractIsHdr(await GetMetadata(filePath));
                 _hdrCache[cacheKey] = isHdr;
                 return isHdr;
             }
@@ -614,6 +620,10 @@ namespace Segra.Backend.Media
         /// </summary>
         public static async Task<(int Width, int Height, bool IsHdr)?> GetVideoFormat(string filePath)
         {
+            // Reading the MP4 index is much faster than starting ffmpeg
+            if (await Mp4BoxReader.ReadVideoInfoAsync(filePath) is { Width: > 0, Height: > 0, IsHdr: { } isHdr } info)
+                return (info.Width, info.Height, isHdr);
+
             try
             {
                 // Longer than the default timeout, since a sleeping drive can take seconds to spin up
@@ -751,6 +761,10 @@ namespace Segra.Backend.Media
         {
             for (int attempt = 1; attempt <= maxRetries; attempt++)
             {
+                // Reading the MP4 index is much faster than starting ffmpeg
+                if (await Mp4BoxReader.ReadVideoInfoAsync(videoFilePath) is { Duration.Ticks: > 0 } info)
+                    return info.Duration;
+
                 try
                 {
                     string metadata = await GetMetadata(videoFilePath);
@@ -797,6 +811,43 @@ namespace Segra.Backend.Media
                 "pipe:1"
             };
             return await RunAndCaptureOutput(args);
+        }
+
+        private const byte _liveBlackPixelThreshold = 20;
+
+        /// <summary>
+        /// Generates a thumbnail of the recording in progress, or null when the frame is fully black
+        /// </summary>
+        public static async Task<byte[]?> GenerateLiveThumbnail(string inputFilePath, double timeSeconds, int width)
+        {
+            string tempPath = Path.Combine(Path.GetTempPath(), $"segra-live-thumbnail-{Guid.NewGuid():N}.jpg");
+            try
+            {
+                bool isHdr = await IsHdrVideo(inputFilePath);
+                var arguments = new[]
+                {
+                    "-y",
+                    "-ss", timeSeconds.ToString(CultureInfo.InvariantCulture),
+                    "-i", inputFilePath,
+                    "-vf", BuildThumbnailVideoFilter(width, isHdr),
+                    "-qscale:v", "6",
+                    "-frames:v", "1",
+                    tempPath,
+                    "-vf", "scale=32:18,format=gray",
+                    "-frames:v", "1",
+                    "-f", "rawvideo",
+                    "pipe:1"
+                };
+                byte[] gray = await RunAndCaptureOutput(arguments);
+                if (gray.Length == 0 || gray.Max() <= _liveBlackPixelThreshold)
+                    return null;
+
+                return await File.ReadAllBytesAsync(tempPath);
+            }
+            finally
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
         }
 
         // Positions tried in order until a frame that is not black is found (tabbed-out game capture is black).
@@ -847,42 +898,81 @@ namespace Segra.Backend.Media
         }
 
         /// <summary>
-        /// Extracts audio as PCM data for waveform generation. When audioStreamCount
-        /// is above 1, mixes that many streams together via amix so the waveform
-        /// represents every audio device. Otherwise only the first audio stream is decoded.
+        /// Streams decoded mono 16-bit PCM audio from FFmpeg's stdout to the consumer.
+        /// When audioStreamCount is above 1, mixes that many streams together via amix so
+        /// the waveform represents every audio device. Otherwise only the first audio stream is decoded.
         /// </summary>
-        public static async Task ExtractPcmAudio(string inputFilePath, string outputPcmPath, int sampleRate, int audioStreamCount, Action<double> reportSeconds)
+        public static async Task StreamPcmAudio(string inputFilePath, Func<Stream, Task> consumePcm, int sampleRate = 11025, int audioStreamCount = 1)
         {
-            var args = new List<string>
+            if (!FFmpegExists())
             {
-                "-i", inputFilePath,
-                "-vn",
+                throw new FileNotFoundException($"FFmpeg executable not found at: {FFmpegExecutable}");
+            }
+
+            var processStartInfo = new ProcessStartInfo
+            {
+                FileName = GetFFmpegPath(),
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
             };
+
+            processStartInfo.ArgumentList.Add("-loglevel");
+            processStartInfo.ArgumentList.Add("level+info");
+            processStartInfo.ArgumentList.Add("-i");
+            processStartInfo.ArgumentList.Add(inputFilePath);
+            processStartInfo.ArgumentList.Add("-vn");
 
             if (audioStreamCount > 1)
             {
                 var inputs = string.Concat(Enumerable.Range(0, audioStreamCount).Select(i => $"[0:a:{i}]"));
-                args.Add("-filter_complex");
-                args.Add($"{inputs}amix=inputs={audioStreamCount}:normalize=0[aout]");
-                args.Add("-map");
-                args.Add("[aout]");
+                processStartInfo.ArgumentList.Add("-filter_complex");
+                processStartInfo.ArgumentList.Add($"{inputs}amix=inputs={audioStreamCount}:normalize=0[aout]");
+                processStartInfo.ArgumentList.Add("-map");
+                processStartInfo.ArgumentList.Add("[aout]");
             }
             else
             {
-                args.Add("-map");
-                args.Add("0:a:0");
+                processStartInfo.ArgumentList.Add("-map");
+                processStartInfo.ArgumentList.Add("0:a:0");
             }
 
-            args.AddRange(new[]
-            {
-                "-ac", "1",
-                "-ar", sampleRate.ToString(CultureInfo.InvariantCulture),
-                "-f", "s16le",
-                "-acodec", "pcm_s16le",
-                outputPcmPath
-            });
+            processStartInfo.ArgumentList.Add("-ac");
+            processStartInfo.ArgumentList.Add("1");
+            processStartInfo.ArgumentList.Add("-ar");
+            processStartInfo.ArgumentList.Add(sampleRate.ToString(CultureInfo.InvariantCulture));
+            processStartInfo.ArgumentList.Add("-f");
+            processStartInfo.ArgumentList.Add("s16le");
+            processStartInfo.ArgumentList.Add("-acodec");
+            processStartInfo.ArgumentList.Add("pcm_s16le");
+            processStartInfo.ArgumentList.Add("pipe:1");
 
-            await RunWithTimeProgress(args, reportSeconds);
+            var errors = new FFmpegErrorCollector();
+            using var process = new Process { StartInfo = processStartInfo };
+            process.ErrorDataReceived += (_, e) =>
+            {
+                if (!string.IsNullOrEmpty(e.Data)) errors.Add(e.Data);
+            };
+
+            process.Start();
+            process.BeginErrorReadLine();
+
+            try
+            {
+                await consumePcm(process.StandardOutput.BaseStream);
+                await process.WaitForExitAsync();
+
+                if (process.ExitCode != 0)
+                {
+                    throw new FFmpegException(process.ExitCode, errors.Detail);
+                }
+            }
+            catch
+            {
+                try { if (!process.HasExited) process.Kill(); } catch { }
+                throw;
+            }
         }
 
         // FFmpeg reports the output timestamp for both stream copy and decoding.

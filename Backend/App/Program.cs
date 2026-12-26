@@ -278,6 +278,12 @@ namespace Segra.Backend.App
                         Log.Error(ex, "Failed to initialize app state");
                     }
                 });
+                // Picks up sessions still waiting to have their trimmed start freed
+                SpaceReclaimService.Start();
+                DiscordPresenceService.Refresh();
+                if (!string.IsNullOrEmpty(Settings.Instance.Auth.Jwt))
+                    UploadService.CheckStaleUploads();
+
                 if (IsFirstRun)
                 {
                     // Default device selection needs the enumerated devices
@@ -286,6 +292,8 @@ namespace Segra.Backend.App
                     PlatformServices.Startup.SetStartupStatus(true);
                     SettingsService.SelectDefaultDevices();
                     _ = PresetsService.ApplyVideoPreset("high");
+                    // On for new installs only; existing users keep it off until they turn it on
+                    Settings.Instance.ClipStreamCopy = true;
                     _ = PresetsService.ApplyClipPreset("standard");
                 }
 
@@ -355,6 +363,7 @@ namespace Segra.Backend.App
 
                 // Check for updates
                 Task.Run(() => UpdateService.UpdateAppIfNecessary(forceCheck: true));
+                UpdateService.StartPeriodicUpdateCheck();
 
                 // Minimize to tray when relaunched after an automatic update, or when launched from
                 // startup with the Minimized startup window mode; otherwise open normally.

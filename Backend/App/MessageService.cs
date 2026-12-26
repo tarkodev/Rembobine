@@ -472,6 +472,18 @@ namespace Segra.Backend.App
                             _ = SendSettingsToFrontend("Screen selection reset");
                             Log.Information("Cleared the saved screen-share choice; the next display capture asks again");
                             break;
+                        case "AnswerDiscordPresencePrompt":
+                            bool enablePresence = root.TryGetProperty("Parameters", out JsonElement presenceAnswer)
+                                && presenceAnswer.ValueKind == JsonValueKind.Object
+                                && presenceAnswer.TryGetProperty("enable", out JsonElement enableElement)
+                                && enableElement.ValueKind == JsonValueKind.True;
+                            Log.Information($"Discord Rich Presence prompt answered: {(enablePresence ? "enable" : "keep disabled")}");
+                            Settings.Instance.DiscordRichPresence = enablePresence;
+                            Settings.Instance.DiscordRichPresencePromptPending = false;
+                            SettingsService.SaveSettings();
+                            DiscordPresenceService.Refresh();
+                            _ = SendSettingsToFrontend("Discord Rich Presence prompt answered");
+                            break;
                         case "UpdateSettings":
                             root.TryGetProperty("Parameters", out JsonElement settingsParameterElement);
                             Log.Information("UpdateSettings command received.");
@@ -867,7 +879,7 @@ namespace Segra.Backend.App
             "crfValue", "cqLevel", "encoder", "codec", "stretch4By3", "enableHdr", "replayBufferDuration",
             "replayBufferMaxSize", "inputDevices", "outputDevices", "forceMonoInputSources", "inputNoiseSuppression",
             "enableSeparateAudioTracks", "audioOutputMode", "applicationAudioCaptures", "gameIntegrations",
-            "webcamEnabled", "webcamDeviceId"
+            "webcamEnabled", "webcamDeviceId", "discardSessionsWithoutBookmarks", "splitSessionsIntoMatches"
         ];
 
         // Serialized exactly like the Settings message so the frontend can compare values directly
@@ -1114,6 +1126,7 @@ namespace Segra.Backend.App
             {
                 // Waits out a remount of the same view before deleting
                 _ = Task.Delay(2000).ContinueWith(_ => MatchSplitService.DeletePendingOriginal());
+                BackgroundWork.ScheduleMemoryRelease();
             }
         }
 
@@ -1125,8 +1138,10 @@ namespace Segra.Backend.App
             bool finished = recording?.FilePath != expectedPath;
             if (finished)
                 recording = OBSService.FinishingSession;
-            string? source = recording?.FilePath;
-            if (recording == null || string.IsNullOrEmpty(source) || source != expectedPath || !File.Exists(source))
+            // After a split only the file being written can be watched, with times moved to its start
+            (string? source, TimeSpan fileStart) = recording?.CurrentFile ?? (null, TimeSpan.Zero);
+            bookmarkTime = Math.Max(0, bookmarkTime - fileStart.TotalSeconds);
+            if (recording == null || recording.FilePath != expectedPath || string.IsNullOrEmpty(source) || !File.Exists(source))
             {
                 var saved = AppState.Instance.Content.FirstOrDefault(c => c.Type == Content.ContentType.Session && c.FilePath == expectedPath);
                 if (saved != null)
@@ -1178,15 +1193,18 @@ namespace Segra.Backend.App
                     Id = $"live-{Guid.NewGuid()}",
                     Type = Content.ContentType.Session,
                     Game = recording!.Game,
-                    Bookmarks = recording.GetBookmarks(),
-                    Matches = recording.GetMatches() is { Count: > 0 } matches ? matches : null,
+                    Bookmarks = recording.GetBookmarks()
+                        .Where(b => b.Time >= fileStart)
+                        .Select(b => fileStart == TimeSpan.Zero ? b : b.AtTime(b.Time - fileStart))
+                        .ToList(),
+                    Matches = recording.GetMatches().Where(m => m.EndTime > fileStart).Select(m => { var shifted = m.Shifted(-fileStart); shifted.StartTime = shifted.StartTime < TimeSpan.Zero ? TimeSpan.Zero : shifted.StartTime; return shifted; }).ToList() is { Count: > 0 } matches ? matches : null,
                     FileName = Path.GetFileNameWithoutExtension(source),
                     FilePath = source,
                     FileSizeKb = dataLength / 1024,
                     FileSize = $"{dataLength / 1048576.0:F0} MB",
                     Duration = duration,
-                    CreatedAt = recording.StartTime,
-                    RecordingStartedAt = recording.StartTime.ToUniversalTime(),
+                    CreatedAt = recording.StartTime + fileStart,
+                    RecordingStartedAt = recording.StartTime.ToUniversalTime() + fileStart,
                     AudioTrackNames = recording.AudioTrackNames,
                     AudioTrackTypes = recording.AudioTrackTypes,
                 };

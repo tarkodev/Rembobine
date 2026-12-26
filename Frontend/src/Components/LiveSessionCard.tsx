@@ -3,26 +3,13 @@ import { useEffect, useState } from 'react';
 import { Recording } from '../Models/types';
 import { useSelectedVideo } from '../Context/SelectedVideoContext';
 import { useRecordingSnapshot } from '../Hooks/useRecordingSnapshot';
-
-// One frame per recording, kept across remounts so it is only generated once
-const thumbnailCache = new Map<string, string>();
-
-// True when no pixel is brighter than near-black, checked on a downscaled copy
-const isFullyBlack = async (blob: Blob) => {
-  const bitmap = await createImageBitmap(blob);
-  const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 36;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return false;
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  for (let i = 0; i < data.length; i += 4) {
-    if (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] > 20) return false;
-  }
-  return true;
-};
+import { formatCreatedAt } from '../Utils/ContentFormat';
+import { gameIconSource } from '../Utils/GameIconSource';
+import { useAppState } from '../Context/AppStateContext';
+import { useSettings } from '../Context/SettingsContext';
+import LibraryGameIcon from './LibraryGameIcon';
+import { Monitor } from 'lucide-react';
+import { getLiveThumbnail, setLiveThumbnail } from '../Utils/LiveThumbnails';
 
 // The session being recorded; opening it plays a stream-copied snapshot of the file so far
 export default function LiveSessionCard({
@@ -35,39 +22,58 @@ export default function LiveSessionCard({
   const startMs = new Date(recording.startTime).getTime();
   const filePath = recording.filePath;
   const [thumbnailUrl, setThumbnailUrl] = useState(() =>
-    filePath ? thumbnailCache.get(filePath) : undefined,
+    filePath ? getLiveThumbnail(filePath) : undefined,
   );
   const [thumbnailLoaded, setThumbnailLoaded] = useState(() => !!thumbnailUrl);
   const { opening, openSnapshot } = useRecordingSnapshot();
   const { setSelectedVideo } = useSelectedVideo();
+  const { gameList } = useAppState();
+  const { games: gameSettings, loadGameArtwork } = useSettings();
+  const iconSrc = gameIconSource(
+    recording.game,
+    undefined,
+    gameList,
+    gameSettings,
+    loadGameArtwork,
+  );
+  // Opening usually takes well under a second, so the overlay only shows when it takes longer
+  const [showOpening, setShowOpening] = useState(false);
+  useEffect(() => {
+    if (!opening) {
+      setShowOpening(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowOpening(true), 300);
+    return () => clearTimeout(timer);
+  }, [opening]);
 
-  // Retried only until the file has enough data to read
+  // The backend captures the frame itself; fetched on mount and again once it reports it ready
   useEffect(() => {
     if (thumbnailUrl || !filePath) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const attempt = async () => {
-      const time = Math.max(0, Math.floor((Date.now() - startMs) / 1000 - 1));
+    const load = async () => {
       try {
-        const response = await fetch(`${getThumbnailUrl(filePath)}&time=${time}&width=960`);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const response = await fetch(`${getThumbnailUrl(filePath)}&live=1`);
+        if (response.status !== 200) return;
         const blob = await response.blob();
-        if (await isFullyBlack(blob)) throw new Error('Black frame');
         if (cancelled) return;
         const objectUrl = URL.createObjectURL(blob);
-        thumbnailCache.set(filePath, objectUrl);
+        setLiveThumbnail(filePath, objectUrl);
         setThumbnailUrl(objectUrl);
       } catch {
-        if (!cancelled) timer = setTimeout(attempt, 1000);
+        // Retried on the next LiveThumbnailReady
       }
     };
-    // OBS writes the first readable fragment about one keyframe interval (1 s) in
-    timer = setTimeout(attempt, Math.max(0, 1 - (Date.now() - startMs) / 1000) * 1000);
+    const handleMessage = (event: CustomEvent) => {
+      if (event.detail?.method === 'LiveThumbnailReady') load();
+    };
+    window.addEventListener('websocket-message', handleMessage as EventListener);
+    load();
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      window.removeEventListener('websocket-message', handleMessage as EventListener);
     };
-  }, [thumbnailUrl, filePath, startMs]);
+  }, [thumbnailUrl, filePath]);
 
   return (
     <div
@@ -97,7 +103,7 @@ export default function LiveSessionCard({
             REC
           </span>
         )}
-        {opening && (
+        {showOpening && (
           <div className="absolute inset-0 bg-black/70 flex items-center justify-center gap-2 text-sm text-white">
             <span className="loading loading-spinner loading-xs" />
             Opening...
@@ -107,14 +113,19 @@ export default function LiveSessionCard({
 
       <div className="card-body gap-1 pt-2 border border-t-0 border-[#49515b] rounded-b-[inherit]">
         <div className="flex justify-between items-center">
-          <h2 className="card-title !block truncate">{recording.game}</h2>
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            {recording.game === 'Manual Recording' ? (
+              <Monitor size={18} />
+            ) : (
+              <LibraryGameIcon src={iconSrc} name={recording.game} />
+            )}
+            <h2 className="card-title !block truncate min-w-0">{recording.game}</h2>
+          </div>
           {/* Same size as the menu button on other cards so the rows line up */}
           <span className="btn btn-ghost btn-sm btn-circle invisible" aria-hidden="true" />
         </div>
         <div className="text-sm text-gray-200">
-          Started{' '}
-          {new Date(startMs).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}{' '}
-          &bull; {new Date(startMs).toLocaleDateString()}
+          {formatCreatedAt(new Date(startMs).toISOString())}
         </div>
       </div>
     </div>

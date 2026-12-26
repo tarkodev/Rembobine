@@ -490,9 +490,22 @@ try {
     const video = document.querySelector("video");
     return video.paused && Math.abs(video.currentTime - 4.5) < 0.05;
   });
-  // The last 50 ms occupy only a few pixels. Both targets must still accept entry from above.
-  await seek(11.95);
+  // New segments cover 10% of the visible ruler. Zoom in to make a real
+  // ~45 ms segment at the end, then zoom out to test the two adjacent targets.
+  const zoomEnd = async (deltaY, steps) => {
+    await page.locator(".timeline-wrapper").evaluate(async (el, { deltaY, steps }) => {
+      const clientX = el.getBoundingClientRect().right - 3;
+      for (let i = 0; i < steps; i++) {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY, clientX, bubbles: true, cancelable: true }));
+      }
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    }, { deltaY, steps });
+  };
+  await zoomEnd(-100, 18);
+  await seek(11.96);
   await add.click();
+  await zoomEnd(100, 19);
   const shortTrack = await page.locator(".timeline-container").boundingBox();
   for (const [edge, time] of [["start", 11.95], ["end", 12]]) {
     await seek(5);

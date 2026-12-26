@@ -440,6 +440,7 @@ export interface Settings {
   receiveBetaUpdates: boolean;
   loadGameArtwork: boolean;
   enableAccountAndSharing: boolean;
+  showReleaseNotes: boolean;
   recordingMode: RecordingMode;
   replayBufferDuration: number; // in seconds
   replayBufferMaxSize: number; // in MB
@@ -458,6 +459,7 @@ export interface Settings {
   clipPreset: ClipPreset;
   clipUseRecordingEndTime: boolean;
   clipKeepSeparateAudioTracks: boolean;
+  clipStreamCopy: boolean;
   copyCompressSizesMb: number[]; // Hidden setting (no UI), sizes for "Copy as X MB"
   keybindings: Hotkey[];
   games: GameSetting[];
@@ -475,6 +477,8 @@ export interface Settings {
   showClipToolsOnClips: boolean;
   showImportInClipsAndHighlights: boolean;
   showLiveSessionCard: boolean;
+  discordRichPresence: boolean;
+  discordRichPresencePromptPending: boolean; // backend-owned, mirrored only
   enableSeparateAudioTracks: boolean; // Advanced: per-source audio tracks
   audioOutputMode: AudioOutputMode;
   applicationAudioCaptures: AppAudioCapture[]; // Apps captured as separate app audio
@@ -568,6 +572,7 @@ export const initialSettings: Settings = {
   receiveBetaUpdates: false,
   loadGameArtwork: true,
   enableAccountAndSharing: true,
+  showReleaseNotes: true,
   recordingMode: 'Hybrid',
   replayBufferDuration: 30,
   replayBufferMaxSize: 1000,
@@ -586,6 +591,7 @@ export const initialSettings: Settings = {
   clipPreset: 'veryfast',
   clipUseRecordingEndTime: false,
   clipKeepSeparateAudioTracks: false,
+  clipStreamCopy: false,
   copyCompressSizesMb: [20, 50, 100, 500],
   soundEffectsVolume: 1,
   recordingStartSoundMode: 'ManualOnly',
@@ -599,6 +605,8 @@ export const initialSettings: Settings = {
   showClipToolsOnClips: true,
   showImportInClipsAndHighlights: false,
   showLiveSessionCard: true,
+  discordRichPresence: false,
+  discordRichPresencePromptPending: false,
   enableSeparateAudioTracks: false,
   audioOutputMode: 'All',
   applicationAudioCaptures: [],

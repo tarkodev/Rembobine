@@ -25,6 +25,7 @@ export default function Sessions() {
   const showLiveCard = showLiveSessionCard && !!liveRecording?.filePath;
 
   const showProgress = showLiveCard || isFinishingRecording || isMergingSessions;
+  const isSavingRecording = isFinishingRecording && !showLiveCard;
 
   const progressCardElement = (
     <>
@@ -35,7 +36,7 @@ export default function Sessions() {
           isFinishing={isFinishing}
         />
       )}
-      {((isFinishingRecording && !showLiveCard) || isMergingSessions) && (
+      {(isSavingRecording || isMergingSessions) && (
         <ContentCard key="recording-progress" type="Session" isLoading />
       )}
     </>
@@ -47,7 +48,7 @@ export default function Sessions() {
       completedClipKeys={completedClipKeys}
       contentType="Session"
       sectionId="sessions"
-      title="Sessions"
+      title="Full Sessions"
       Icon={Play}
       progressItems={showProgress ? { recording: true } : {}}
       isProgressVisible={showProgress}
