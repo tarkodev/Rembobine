@@ -324,11 +324,12 @@ namespace Segra.Backend.Recorder
             using var work = BackgroundWork.Begin();
             using var pendingBookmark = bookmark;
             string? path = null;
+            string? webcamPath = null;
+            WebcamLayer? webcam = null;
+            DateTime endedAt = triggeredAt;
             bool published = false;
             try
             {
-                string? webcamPath;
-                DateTime endedAt;
                 double delay;
                 int requestedLength;
                 await turn.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
@@ -384,7 +385,7 @@ namespace Segra.Backend.Recorder
 
                 string savedPath = PathUtils.Normalize(path);
                 await EnsureFileReady(savedPath);
-                WebcamLayer? webcam = await FinishWebcamLayer(recording.Webcam, webcamPath, savedPath);
+                webcam = await FinishWebcamLayer(recording.Webcam, webcamPath, savedPath);
                 int? igdbId = !string.IsNullOrEmpty(recording.ExePath) ? GameUtils.GetIgdbIdFromExePath(recording.ExePath) : null;
                 string? bufferId = await ContentService.CreateMetadataFile(savedPath, Content.ContentType.Buffer,
                     recording.Game, igdbId: igdbId, audioTrackNames: recording.AudioTrackNames,
@@ -410,10 +411,15 @@ namespace Segra.Backend.Recorder
             {
                 NoteExitFailure();
                 Log.Warning(ex, "Replay request could not be completed");
+                if (!published && !string.IsNullOrEmpty(path) && VideoFile.IsManaged(path, Content.ContentType.Buffer))
+                {
+                    InterruptedRecording.KeepReplay(recording, path, endedAt, webcam, webcamPath);
+                    if (!_isExiting) _ = RecoveryService.CheckForOrphanedFilesAsync();
+                }
                 _ = SendFrontendMessage("ReplayBufferSaveFailed", new { });
                 _ = ShowModal(published ? "Replay saved" : "Replay could not be confirmed",
                     published ? "The replay was saved but the library could not refresh." :
-                    !string.IsNullOrEmpty(path) ? "The original replay and any camera file have been kept on disk. Check the library after restarting." :
+                    !string.IsNullOrEmpty(path) ? "The original replay and any camera file have been kept on disk. Use recovery to verify a copy." :
                     ex is IOException ? ex.Message : "Check the recording log for more information.", "warning");
             }
             finally
@@ -1258,6 +1264,10 @@ namespace Segra.Backend.Recorder
         private static EffectiveRecordingSettings? _activeEffectiveSettings;
         public static EffectiveRecordingSettings? ActiveEffectiveSettings => _activeEffectiveSettings;
 
+        // Accessed only under _recorderLock, while an output can have a file
+        // before its recording card is published.
+        private static Recording? _startingSession;
+
         // A user can start a game recording without selecting the display capture path (startManually).
         public static bool StartRecording(
             string name = "Manual Recording", string exePath = "Unknown", bool startManually = false,
@@ -1270,6 +1280,8 @@ namespace Segra.Backend.Recorder
             _recorderLock.Wait();
             try
             {
+                // A queued start must never restart an output after the shutdown check.
+                if (_isExiting || AppState.Instance.Recording != null) return false;
                 // Stop may have completed while an automatic start was queued on the recorder lock.
                 if (!userInitiated && pid is int gamePid && GameDetectionService.IsAutoRecordingPaused(gamePid, exePath))
                 {
@@ -1285,6 +1297,7 @@ namespace Segra.Backend.Recorder
             catch (Exception ex)
             {
                 Log.Error(ex, "Failed to start recording");
+                var partial = AppState.Instance.Recording ?? _startingSession;
                 AppState.Instance.PreRecording = null;
                 GameDetectionService.PreventRetryRecording = true;
 
@@ -1296,11 +1309,27 @@ namespace Segra.Backend.Recorder
 
                 try
                 {
+                    _isStoppingOrStopped = true;
+                    StopDiskSpaceMonitor();
+                    BeginStopWebcamRecording();
+                    StopOutput(_output, "incomplete startup");
+                    StopOutput(_bufferOutput, "incomplete replay startup");
+                    StopWebcamOutputs();
                     DisposeRecording();
                 }
                 catch (Exception cleanupEx)
                 {
                     Log.Error(cleanupEx, "Cleanup after the failed start also failed");
+                }
+                finally
+                {
+                    if (partial != null)
+                    {
+                        if (partial.FilePath != null && File.Exists(partial.FilePath))
+                            InterruptedRecording.Keep(partial, "Recorder startup was interrupted.");
+                        AppState.Instance.Recording = null;
+                        if (!_isExiting) _ = RecoveryService.CheckForOrphanedFilesAsync();
+                    }
                 }
 
                 if (!videoLost)
@@ -1313,6 +1342,7 @@ namespace Segra.Backend.Recorder
             }
             finally
             {
+                _startingSession = null;
                 _recorderLock.Release();
 
                 if (!started)
@@ -2006,7 +2036,8 @@ namespace Segra.Backend.Recorder
                 Directory.CreateDirectory(sessionDir);
                 string baseName = $"{sessionDir}/{DateTime.Now:yyyy-MM-dd_HH-mm-ss}";
                 videoOutputPath = $"{baseName}.mp4";
-                for (int suffix = 2; Path.Exists(videoOutputPath); suffix++)
+                for (int suffix = 2; Path.Exists(videoOutputPath) ||
+                    Path.Exists(Path.Combine(WebcamFolder, Path.GetFileName(videoOutputPath))); suffix++)
                     videoOutputPath = $"{baseName} ({suffix}).mp4";
 
                 uint recordTracksMask = trackCount >= 32 ? uint.MaxValue : (1u << trackCount) - 1u;
@@ -2054,14 +2085,39 @@ namespace Segra.Backend.Recorder
             // Overwrite the file name with the hooked executable name if using game hook
             fileName = _hookedExecutableFileName ?? fileName;
 
+            // Resolve game details before starting either output.
+            var (before, after) = GameSettingsService.ResolveHighlightPadding(exePath);
+            var active = new Recording()
+            {
+                Game = name,
+                FilePath = videoOutputPath,
+                FileName = fileName,
+                Pid = AppState.Instance.PreRecording?.Pid ?? pid, // may have been corrected to the real game PID
+                OutputAudio = useGameAudio ? (_gameAudioSource!.IsHooked ? "game" : "waiting")
+                    : _desktopSources.Count > 0 ? (audioOutputMode == AudioOutputMode.All ? "desktop" : "fallback")
+                    : "none",
+                IsUsingGameHook = IsGameCaptureHooked,
+                IsUsingWindowCapture = IsUsingWindowCapture,
+                ExePath = exePath,
+                CoverImageId = GameUtils.GetCoverImageIdFromExePath(exePath),
+                AudioTrackNames = actualAudioTrackNames,
+                AudioTrackTypes = actualAudioTrackTypes,
+                StartSettings = startSettings,
+                HighlightPadding = new() { Before = before, After = after },
+                SplitIntoMatches = splitIntoMatches,
+                Webcam = webcamLayer
+            };
             DateTime? startTime = null;
 
             if (_output != null)
             {
+                active.StartTime = DateTime.Now;
+                _startingSession = active;
                 if (!_output.Start())
                 {
                     string error = _output.LastError ?? "Unknown error";
                     Log.Error($"Failed to start recording: {error}");
+                    _startingSession = null;
                     if (RetryWithoutHdr(() => StartRecordingCore(name, exePath, startManually, pid, cancel, userInitiated, alwaysOn)) is bool startedInSdr)
                         return startedInSdr;
 
@@ -2075,16 +2131,24 @@ namespace Segra.Backend.Recorder
                 }
 
                 // Set the exact start time for session recording (Full Session has bookmarks)
-                startTime = DateTime.Now;
+                startTime = active.StartTime = DateTime.Now;
 
                 // Names the files after a split. Set after starting, or the first file would be renamed too.
                 if (_canSplitRecording)
                 {
-                    _output.Update(s => s
-                        .Set("directory", Path.GetDirectoryName(videoOutputPath)!)
-                        .Set("format", "%CCYY-%MM-%DD_%hh-%mm-%ss")
-                        .Set("extension", "mp4")
-                        .Set("allow_spaces", false));
+                    try
+                    {
+                        _output.Update(s => s
+                            .Set("directory", Path.GetDirectoryName(videoOutputPath)!)
+                            .Set("format", "%CCYY-%MM-%DD_%hh-%mm-%ss")
+                            .Set("extension", "mp4")
+                            .Set("allow_spaces", false));
+                    }
+                    catch (Exception ex)
+                    {
+                        _canSplitRecording = false;
+                        Log.Warning(ex, "Live splitting unavailable. Keeping the session in one file");
+                    }
                 }
                 PlayRecordingStartSound(userInitiated, alwaysOn);
 
@@ -2132,64 +2196,44 @@ namespace Segra.Backend.Recorder
             // The always-on buffer is not a recording: no card, tray state, priority boost or integrations
             if (alwaysOn)
             {
-                _alwaysOnBuffer = new Recording()
-                {
-                    StartTime = DateTime.Now,
-                    Game = name,
-                    FileName = fileName,
-                    ExePath = exePath,
-                    AudioTrackNames = actualAudioTrackNames,
-                    AudioTrackTypes = actualAudioTrackTypes,
-                    Webcam = webcamLayer
-                };
+                active.StartTime = DateTime.Now;
+                _alwaysOnBuffer = active;
                 AppState.Instance.AlwaysOnBufferActive = true;
                 return true;
             }
 
-            var (before, after) = GameSettingsService.ResolveHighlightPadding(exePath);
-            AppState.Instance.Recording = new Recording()
-            {
-                StartTime = startTime ?? DateTime.Now,
-                Game = name,
-                FilePath = videoOutputPath,
-                FileName = fileName,
-                Pid = AppState.Instance.PreRecording?.Pid ?? pid, // may have been corrected to the real game PID
-                OutputAudio = useGameAudio ? (_gameAudioSource!.IsHooked ? "game" : "waiting")
-                    : _desktopSources.Count > 0 ? (audioOutputMode == AudioOutputMode.All ? "desktop" : "fallback")
-                    : "none",
-                ReplayUnavailable = Volatile.Read(ref _hybridReplayFailed) != 0,
-                IsUsingGameHook = IsGameCaptureHooked,
-                IsUsingWindowCapture = IsUsingWindowCapture,
-                ExePath = exePath,
-                CoverImageId = GameUtils.GetCoverImageIdFromExePath(exePath),
-                AudioTrackNames = actualAudioTrackNames,
-                AudioTrackTypes = actualAudioTrackTypes,
-                StartSettings = startSettings,
-                HighlightPadding = new() { Before = before, After = after },
-                SplitIntoMatches = splitIntoMatches,
-                Webcam = webcamLayer
-            };
+            active.StartTime = startTime ?? DateTime.Now;
+            active.ReplayUnavailable = Volatile.Read(ref _hybridReplayFailed) != 0;
+            AppState.Instance.Recording = active;
             AppState.Instance.PreRecording = null;
+            StartDiskSpaceMonitor();
             _ = MessageService.SendStateToFrontend("OBS Start recording");
 
-            if (GameSettingsService.AddPlayedGame(name, exePath, null))
+            // A failed preference save or UI integration cannot invalidate a live muxer.
+            TryStartAccessory("recent games", () =>
             {
-                SettingsService.SaveSettings();
-                _ = MessageService.SendSettingsToFrontend("Added played game");
-            }
-
-            RecordingPreviewService.OnRecordingStarted((uint)eff.FrameRate);
-            LiveThumbnailService.OnRecordingStarted(AppState.Instance.Recording);
-
-            PlatformServices.Tray.SetRecording(true);
-
-            StartDiskSpaceMonitor();
+                if (GameSettingsService.AddPlayedGame(name, exePath, null))
+                {
+                    SettingsService.SaveSettings();
+                    _ = MessageService.SendSettingsToFrontend("Added played game");
+                }
+            });
+            TryStartAccessory("preview", () => RecordingPreviewService.OnRecordingStarted((uint)eff.FrameRate));
+            TryStartAccessory("thumbnail", () => LiveThumbnailService.OnRecordingStarted(active));
+            TryStartAccessory("tray", () => PlatformServices.Tray.SetRecording(true));
 
             Log.Information("Recording started: " + videoOutputPath);
-            GeneralUtils.SetProcessPriority(ProcessPriorityClass.High);
-            SetRecordingGpuPriority(true);
-            _ = GameIntegrationService.Start(GameUtils.GetIgdbIdFromExePath(exePath), GameUtils.GetGameNameFromExePath(exePath), exePath);
+            TryStartAccessory("process priority", () => GeneralUtils.SetProcessPriority(ProcessPriorityClass.High));
+            TryStartAccessory("GPU priority", () => SetRecordingGpuPriority(true));
+            TryStartAccessory("game integration", () =>
+                _ = GameIntegrationService.Start(GameUtils.GetIgdbIdFromExePath(exePath), GameUtils.GetGameNameFromExePath(exePath), exePath));
             return true;
+        }
+
+        private static void TryStartAccessory(string feature, Action start)
+        {
+            try { start(); }
+            catch (Exception ex) { Log.Warning(ex, "Recording started without {Feature}", feature); }
         }
 
         public static void AddMonitorCapture(bool warnIfNotFound = true)
@@ -2738,7 +2782,9 @@ namespace Segra.Backend.Recorder
             if (!VideoFile.IsManaged(path, Content.ContentType.Session) || !await VideoAccess.DrainCaches(path)
                 || VideoFile.Inspect(path) is not { } stamp || !VideoFile.RemoveUnindexed(path, stamp))
                 throw new IOException("Unable to remove the stopped recording.");
-            if (session.GetFiles().Count == 1) ContentService.DeleteWebcamFile(session.Webcam?.FilePath);
+            if (session.GetFiles().Count == 1 && session.Webcam is { Failed: false, FilePath: { Length: > 0 } camera }
+                && VideoFile.IsInFolder(camera, FolderNames.Webcam) && VideoFile.Inspect(camera) is { } cameraStamp)
+                VideoFile.RemoveUnindexed(camera, cameraStamp);
         }
 
         // Runs outside the recorder lock so a new recording can start meanwhile
@@ -2750,6 +2796,9 @@ namespace Segra.Backend.Recorder
             using var work = BackgroundWork.Begin();
             await _finishLock.WaitAsync();
             FinishingSession = session;
+            bool needsRecovery = false;
+            bool published = false;
+            WebcamLayer? webcam = null;
             try
             {
                 // Saved sessions with their bookmarks, for auto highlights
@@ -2781,7 +2830,7 @@ namespace Segra.Backend.Recorder
                         int? igdbId = !string.IsNullOrEmpty(session.ExePath)
                             ? GameUtils.GetIgdbIdFromExePath(session.ExePath)
                             : null;
-                        WebcamLayer? webcam = await FinishWebcamLayer(session.Webcam, session.Webcam?.FilePath, filePath);
+                        webcam = await FinishWebcamLayer(session.Webcam, session.Webcam?.FilePath, filePath);
                         // A recording that was split while recording is always saved per file
                         var matchSessions = (!skipCleanup && session.SplitIntoMatches) || session.GetFiles().Count > 1
                             ? await MatchSplitService.SplitAsync(session, filePath, webcam, igdbId, keepOnlyBookmarked: discardSession)
@@ -2789,19 +2838,17 @@ namespace Segra.Backend.Recorder
                         if (matchSessions != null)
                         {
                             savedSessions.AddRange(matchSessions);
+                            published = true;
+                            needsRecovery = session.GetFiles().Any(f => File.Exists(f.Path) && InterruptedRecording.IsPending(f.Path));
+                            if (needsRecovery) NoteExitFailure();
                         }
                         else
                         {
                             string? sessionContentId = await ContentService.CreateMetadataFile(filePath, Content.ContentType.Session, session.Game, bookmarks, igdbId: igdbId, audioTrackNames: session.AudioTrackNames, audioTrackTypes: session.AudioTrackTypes, gameExePath: session.ExePath, webcam: webcam, matches: session.GetMatches(), recordingStartedAt: session.StartTime, finalizedRecording: true);
-                            if (sessionContentId == null)
-                            {
-                                NoteExitFailure();
-                                InterruptedRecording.Keep(session, "Could not save the session details.");
-                                _ = ShowModal("Recording kept on disk", "Could not save library details. The original video and any camera recording have been kept for recovery.", "warning");
-                            }
-                            else
-                                savedSessions.Add(new(sessionContentId, bookmarks));
-                            if (sessionContentId != null) QueueVideoCaches(filePath, Content.ContentType.Session, sessionContentId);
+                            var content = await PendingVideo.ReadPublished(filePath, Content.ContentType.Session, sessionContentId);
+                            published = true;
+                            savedSessions.Add(new(content.Id, bookmarks));
+                            QueueVideoCaches(filePath, Content.ContentType.Session, content.Id);
                         }
 
                         Log.Information($"Recording details:");
@@ -2819,10 +2866,31 @@ namespace Segra.Backend.Recorder
 
                 MatchSplitService.CreateHighlights(savedSessions);
             }
+            catch (Exception ex) when (session != null && !published)
+            {
+                Log.Warning(ex, "Could not finish saving the session to the library");
+                NoteExitFailure();
+                // Only mark the unclaimed files. A live split may have committed earlier pieces.
+                var files = session.GetFiles();
+                for (int i = 0; i < files.Count; i++)
+                {
+                    var (path, start) = files[i];
+                    if (!VideoFile.IsManaged(path, Content.ContentType.Session)
+                        || AppState.Instance.Content.Any(c => VideoAccess.Same(c.FilePath, path))) continue;
+                    InterruptedRecording.KeepSession(session, path, start, i + 1 < files.Count ? files[i + 1].Start : null,
+                        i == 0 ? webcam : null, "Could not verify session details.");
+                }
+                needsRecovery = true;
+            }
             finally
             {
                 FinishingSession = null;
                 _finishLock.Release();
+                if (needsRecovery && !_isExiting)
+                {
+                    _ = ShowModal("Recording kept on disk", "Could not verify the library details. The original video and any camera recording have been kept for recovery.", "warning");
+                    _ = RecoveryService.CheckForOrphanedFilesAsync();
+                }
             }
         }
 

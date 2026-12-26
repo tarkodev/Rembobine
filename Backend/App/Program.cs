@@ -337,8 +337,8 @@ namespace Segra.Backend.App
 #endif
                 Task.Run(StorageService.EnsureStorageBelowLimit);
                 StorageService.StartAutoDeleteTimer();
-                Task.Run(ContentMigrationService.CleanupInterruptedCopiesAsync);
-                Task.Run(ContentMigrationService.CleanupOrphanedWebcamFilesAsync);
+                // An absent sidecar or temporary-looking name is not proof of ownership.
+                // Each migration cleans only its own staged files while it runs.
 
                 // Check for updates
                 Task.Run(() => UpdateService.UpdateAppIfNecessary(forceCheck: true));

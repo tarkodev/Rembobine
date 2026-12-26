@@ -62,6 +62,84 @@ if ($pending.ContainsKey('forced') -or !$copy.ProtectFromCleanup -or $copy.Bookm
 [IO.File]::SetLastWriteTimeUtc($unverified,[datetime]::UtcNow.AddDays(-1))
 if ($receipt.GetMethod('IsPending',$flags).Invoke($null,@([string]$unverified))) { throw 'Stale receipt trusted for changed file' }
 
+# A blocked session sidecar must not lose either half of a recording.
+Assert-PrivateRoots
+$camFolder = [IO.Directory]::CreateDirectory((Join-Path $root 'Webcam')).FullName
+$cameraPath = Join-Path $camFolder 'paired.mp4'
+$sessionPath = Join-Path $game 'paired.mp4'
+$cameraCollision = Join-Path $camFolder 'paired (Recovered).mp4'
+[IO.File]::WriteAllText($cameraCollision,'other file')
+[IO.File]::Copy($sample,$sessionPath)
+[IO.File]::Copy($sample,$cameraPath)
+$original = (Get-FileHash -LiteralPath $sample).Hash
+$paired = [Activator]::CreateInstance((Get-BackendType 'Core.Models.Recording'))
+$paired.StartTime = [datetime]::UtcNow.AddSeconds(-3)
+$paired.EndTime = $paired.StartTime.AddSeconds(3)
+$paired.Game = 'Example'
+$paired.FileName = 'paired.mp4'
+$paired.FilePath = $sessionPath
+$paired.Bookmarks.Add($marker)
+$paired.Webcam = [Activator]::CreateInstance((Get-BackendType 'Core.Models.WebcamLayer'))
+$paired.Webcam.FilePath = $cameraPath
+$paired.Webcam.Size = 27.5
+$paired.Webcam.X = 14.5
+$blockedCache = [IO.Directory]::CreateDirectory((Join-Path $fixture 'blocked-pair')).FullName
+try {
+    $settings.CacheFolder = $blockedCache
+    $blocked = $folders::GetMetadataFolderPath($session)
+    if (![IO.Path]::GetFullPath($blocked).StartsWith("$blockedCache\")) {throw 'Blocked directory escaped'}
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($blocked))
+    [IO.File]::WriteAllText($blocked,'force a metadata error')
+    [void]$recorder.GetMethod('FinishStoppedRecording',$flags).Invoke($null,@($paired,$false,$true)).GetAwaiter().GetResult()
+    if ((Get-FileHash -LiteralPath $sessionPath).Hash -ne $original -or
+        (Get-FileHash -LiteralPath $cameraPath).Hash -ne $original) {throw 'Original pair was altered after a catalog error'}
+    $file = $list.Invoke($null,@()) | Where-Object FileName -eq 'paired.mp4'
+    if (!$file -or !$file.Webcam.Synchronized -or $file.Webcam.Layer.Size -ne 27.5) {throw 'Camera information missing from recovery'}
+    $journal = $receipt.GetMethod('ReceiptPath',$flags).Invoke($null,@([string]$sessionPath))
+} finally { $settings.CacheFolder = $cache }
+Assert-PrivateRoots
+# Simulate a fresh launch with the receipt in a writable cache.
+$destination = $receipt.GetMethod('ReceiptPath',$flags).Invoke($null,@([string]$sessionPath))
+if (![IO.Path]::GetFullPath($destination).StartsWith("$cache\")) {throw 'Unexpected receipt path'}
+[IO.File]::Copy($journal,$destination)
+$file = $list.Invoke($null,@()) | Where-Object FileName -eq 'paired.mp4'
+if (!$file) { throw 'Another recovery hid a different recording having identical bytes and timestamps' }
+$pending.Add('paired',$file)
+[void]$recovery::HandleRecoveryConfirm((ConvertTo-Message @{recoveryId='paired';action='recover'})).GetAwaiter().GetResult()
+$restored = $state.Content | Where-Object FileName -eq 'paired (Recovered)'
+if (!$restored -or $restored.Webcam.Size -ne 27.5 -or $restored.Webcam.X -ne 14.5 -or
+    $restored.Bookmarks.Count -ne 1 -or $restored.Webcam.Offset -ne 0 -or
+    [IO.Path]::GetFullPath($restored.Webcam.FilePath) -eq $cameraPath -or
+    (Get-FileHash -LiteralPath $restored.Webcam.FilePath).Hash -ne $original -or
+    (Get-FileHash -LiteralPath $cameraPath).Hash -ne $original -or
+    [IO.File]::ReadAllText($cameraCollision) -ne 'other file') {throw "Recovery did not preserve the paired files. Found=$($null -ne $restored) camera=$($restored.Webcam | ConvertTo-Json -Compress) pending=$($pending.ContainsKey('paired'))"}
+
+$lostBuffer = Join-Path $replays 'unconfirmed.mp4'
+[IO.File]::Copy($sample,$lostBuffer)
+$replayEnd = [datetime]::UtcNow.AddMinutes(-5)
+$receipt.GetMethod('KeepReplay',$flags).Invoke($null,@($paired,[string]$lostBuffer,$replayEnd,$paired.Webcam,[string]$cameraPath))
+$lost = $list.Invoke($null,@()) | Where-Object FileName -eq 'unconfirmed.mp4'
+if (!$lost.Webcam.Synchronized -or $lost.Embedded.Bookmarks.Count -or $lost.ReplayEndedAt -ne $replayEnd) {throw 'Replay picked up unrelated session details'}
+$pending.Add('camera-changed',$lost)
+[IO.File]::SetLastWriteTimeUtc($cameraPath,[datetime]::UtcNow.AddDays(-1))
+[void]$recovery::HandleRecoveryConfirm((ConvertTo-Message @{recoveryId='camera-changed';action='recover'})).GetAwaiter().GetResult()
+$restoredReplay = $state.Content | Where-Object FileName -eq 'unconfirmed (Recovered)'
+if (!$restoredReplay -or $restoredReplay.Webcam -or $restoredReplay.RecordingStartedAt + $restoredReplay.Duration -ne $replayEnd -or
+    (Get-FileHash -LiteralPath $lostBuffer).Hash -ne $original -or (Get-FileHash -LiteralPath $cameraPath).Hash -ne $original) {
+    throw 'Recovery adopted a stale camera, lost the replay clock or changed the originals'
+}
+if (!$restored.Webcam.LibraryFileIdentity) {throw 'No identity for the recovered camera'}
+[IO.File]::WriteAllText($restored.Webcam.FilePath,'different recording')
+if (!$files::DeleteContent($restored.FilePath,$session,$restored.Id,$false).GetAwaiter().GetResult() -or
+    [IO.File]::ReadAllText($restored.Webcam.FilePath) -ne 'different recording' -or
+    (Get-FileHash -LiteralPath $cameraPath).Hash -ne $original) {throw 'Video deletion removed another camera file'}
+$exiting = $recorder.GetField('_isExiting',$flags)
+$exiting.SetValue($null,$true)
+try {
+    if ($recorder::StartRecording('Test','Unknown',$true,$null,$true)) {throw 'New recording started during shutdown'}
+} finally { $exiting.SetValue($null,$false) }
+Write-Output 'Failed session metadata, independent camera copy, replay clock and stale camera rejection passed.'
+
 # Saturate the diagnostic queue, verify immediate scoped failure and confirm a
 # stop still waits for the webcam even after the main replay has signalled.
 $queue = $recorder.GetField('_logChannel',$flags).GetValue($null)

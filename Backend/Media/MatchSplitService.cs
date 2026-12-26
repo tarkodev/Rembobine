@@ -118,7 +118,7 @@ namespace Segra.Backend.Media
             {
                 var files = session.GetFiles();
                 for (int i = progress.SavedFiles; i < files.Count; i++)
-                    DeleteOriginal(files[i].Path, i == 0 ? session.Webcam?.FilePath : null);
+                    DeleteOriginal(files[i].Path, i == 0 && session.Webcam is { Failed: false } camera ? camera.FilePath : null);
                 progress.SavedFiles = files.Count;
             }
             finally
@@ -220,12 +220,19 @@ namespace Segra.Backend.Media
                 createdAt: session.StartTime + end, igdbId: igdbId, audioTrackNames: session.AudioTrackNames, audioTrackTypes: session.AudioTrackTypes,
                 gameExePath: session.ExePath, matches: matches.Count > 0 ? matches : null,
                 recordingStartedAt: session.StartTime.ToUniversalTime() + offset, finalizedRecording: true);
-            if (id == null)
+            try
+            {
+                var published = await PendingVideo.ReadPublished(file, Content.ContentType.Session, id);
+                await ContentService.CreateThumbnail(file, Content.ContentType.Session, published.Id);
+                ContentService.QueueWaveform(file, Content.ContentType.Session, published.Id);
+                return new SplitSession(published.Id, bookmarks);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Could not confirm split session details for {Path}", file);
+                InterruptedRecording.KeepSession(session, file, offset, end > offset ? end : null, null, "Could not verify split file details.");
                 return null;
-
-            await ContentService.CreateThumbnail(file, Content.ContentType.Session, id);
-            ContentService.QueueWaveform(file, Content.ContentType.Session, id);
-            return new SplitSession(id, bookmarks);
+            }
         }
 
         // Matches and bookmarks are relative to the file, which starts at fileStart in the recording

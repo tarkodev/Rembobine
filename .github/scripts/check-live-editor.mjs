@@ -32,6 +32,14 @@ export async function checkLiveEditor(page, session) {
   await receive("RecoveryResult", { recoveryId: file.recoveryId, success: true });
   await page.locator("dialog .modal-header").waitFor({ state: "detached" });
 
+  const pair = { ...file, recoveryId:"camera", tracked:true, camera:{name:"camera.mp4",paired:true} };
+  await receive("RecoveryPrompt",{files:[pair],totalCount:1});
+  await page.getByText(/A separate webcam copy/).waitFor();
+  assert.equal(await button("Delete original").count(),0);
+  await button("Skip").click();
+  assert.equal((await sent("RecoveryConfirm", 2)).action,"skip");
+  await receive("RecoveryResult",{recoveryId:pair.recoveryId,success:true});
+  await page.locator("dialog .modal-header").waitFor({state:"detached"});
   const game = { pid:1234, name:"Test game", waitingForWindow:true };
   await receive("State", { hasLoadedObs:true, runningGame:game, preRecording:null, recording:null });
   await page.getByText("No game window found").waitFor();

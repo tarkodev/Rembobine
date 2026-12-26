@@ -1,4 +1,6 @@
 using Serilog;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Segra.Backend.App;
 using Segra.Backend.Core;
@@ -52,6 +54,10 @@ namespace Segra.Backend.Recorder
                     },
                     fileSize = ContentService.FormatFileSize(pair.Value.Stamp.Length),
                     detectedGame = pair.Value.Embedded?.Game ?? pair.Value.FolderGame,
+                    tracked = pair.Value.Tracked,
+                    camera = pair.Value.Webcam is { } camera
+                        ? new { name = Path.GetFileName(camera.Layer.FilePath), paired = camera.Synchronized && camera.Stamp != null }
+                        : null,
                     working = InProgress.Contains(pair.Key)
                 }).ToList();
                 return MessageService.SendFrontendMessage("RecoveryPrompt", new { files, totalCount = files.Count });
@@ -82,11 +88,11 @@ namespace Segra.Backend.Recorder
                         if (!await VideoAccess.DrainCaches(path) || !VideoFile.IsManaged(path, file.Type)
                             || LibraryFolderSync.IsRecordingPath(path) || !NeedsRecovery(path)
                             || VideoFile.Inspect(path) != file.Stamp
-                            || ReadTrackedFilePaths(FolderNames.GetMetadataFolderPath(file.Type), out _).Contains(path))
+                            || ReadTrackedFilePaths(FolderNames.GetMetadataFolderPath(file.Type), out _).Contains(path) != file.Tracked)
                             throw new IOException("The recording has changed.");
                         if (act.GetString() == "delete")
                         {
-                            if (!VideoFile.RemoveUnindexed(path, file.Stamp)) throw new IOException("The recording has changed.");
+                            if (file.Tracked || !VideoFile.RemoveUnindexed(path, file.Stamp)) throw new IOException("The recording has changed.");
                         }
                         else
                         {
@@ -169,10 +175,11 @@ namespace Segra.Backend.Recorder
                 {
                     // Ordinary library drops are indexed in place. Keep the recovery prompt for
                     // crashed OBS recordings that need an explicit remux.
-                    if (!trackedPaths.Contains(PathUtils.Normalize(videoFile))
+                    bool tracked = trackedPaths.Contains(PathUtils.Normalize(videoFile));
+                    if ((!tracked || InterruptedRecording.IsPending(videoFile))
                         && !LibraryFolderSync.IsRecordingPath(videoFile)
                         && VideoFile.IsManaged(videoFile, type) && NeedsRecovery(videoFile)
-                        && VideoFile.Inspect(videoFile) is { } stamp && !recovered.Contains(Fingerprint(stamp)))
+                        && VideoFile.Inspect(videoFile) is { } stamp && !recovered.Contains(Fingerprint(videoFile, stamp)))
                     {
                         // Detect game from parent folder name (e.g., "Full Sessions/PUBG/video.mp4" -> "PUBG")
                         string? folderGame = null;
@@ -186,13 +193,17 @@ namespace Segra.Backend.Recorder
                                 : folderName;
                         }
 
+                        var receipt = InterruptedRecording.Read(videoFile, stamp);
                         orphanedFiles.Add(new OrphanedFile
                         {
                             FilePath = videoFile,
                             Type = type,
                             FileName = Path.GetFileName(videoFile),
                             Stamp = stamp,
-                            Embedded = InterruptedRecording.Read(videoFile, stamp),
+                            Tracked = tracked,
+                            Embedded = receipt?.Details,
+                            Webcam = receipt?.Webcam,
+                            ReplayEndedAt = receipt?.ReplayEndedAt,
                             FolderGame = folderGame
                         });
                     }
@@ -202,7 +213,15 @@ namespace Segra.Backend.Recorder
             return orphanedFiles;
         }
 
-        private static string Fingerprint(VideoFile.Stamp stamp) => $"{stamp.Length}-{stamp.WriteUtc.Ticks}-{stamp.Digest}";
+        // File.Copy preserves mtime. Two equal recordings in different folders
+        // still need independent decisions. Keep the key stable across library moves.
+        private static string Fingerprint(string path, VideoFile.Stamp stamp)
+        {
+            string relative = Path.GetRelativePath(Settings.Instance.ContentFolder, path);
+            if (OperatingSystem.IsWindows()) relative = relative.ToUpperInvariant();
+            string origin = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(relative)));
+            return $"{origin}-{stamp.Length}-{stamp.WriteUtc.Ticks}-{stamp.Digest}";
+        }
 
         private static HashSet<string> ReadTrackedFilePaths(string metadataFolder, out HashSet<string> recovered)
         {
@@ -229,6 +248,58 @@ namespace Segra.Backend.Recorder
             }
 
             return paths;
+        }
+
+        private static async Task<TimeSpan> VerifyCopy(string path, VideoFile.Stamp expected,
+            PendingVideo copy, Action<double> onProgress)
+        {
+            if (VideoFile.Inspect(path) != expected) throw new IOException("The source changed before recovery.");
+            if (EmbeddedMetadataService.IsUnfinishedFragmented(path))
+                await RemuxUnfinished(path, copy.TemporaryPath, onProgress);
+            else
+            {
+                // A forced stop can still leave a seekable index. Keep the original
+                // byte-for-byte, and strictly decode the copy below.
+                await using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (VideoFile.Sample(input) != expected) throw new IOException("The file was replaced.");
+                input.Position = 0;
+                await using var output = File.Open(copy.TemporaryPath, FileMode.Truncate, FileAccess.Write, FileShare.None);
+                await input.CopyToAsync(output);
+            }
+            var duration = await PendingVideo.Validate(copy.TemporaryPath, audioTracks: await PendingVideo.AudioTracks(path));
+            if (VideoFile.Inspect(path) != expected) throw new IOException("The source changed during recovery.");
+            return duration;
+        }
+
+        // A recovered library entry must never own the only copy of a camera file.
+        // Leave an unverified camera separate rather than guessing its sync offset.
+        private static async Task<WebcamLayer?> RecoverCamera(InterruptedRecording.Camera? camera, string output,
+            TimeSpan duration)
+        {
+            if (camera is not { Synchronized: true, Stamp: { } stamp, Layer: var layer } ||
+                !double.IsFinite(layer.Offset) || !VideoFile.IsInFolder(layer.FilePath, FolderNames.Webcam)) return null;
+            try
+            {
+                string requested = PathUtils.Combine(Path.GetDirectoryName(layer.FilePath)!, Path.GetFileName(output));
+                using var pending = new PendingVideo(requested);
+                TimeSpan length = await VerifyCopy(layer.FilePath, stamp, pending, _ => { });
+                if (layer.Offset >= duration.TotalSeconds || layer.Offset + length.TotalSeconds <= 0 ||
+                    !VideoFile.IsInFolder(layer.FilePath, FolderNames.Webcam)) return null;
+                return new WebcamLayer
+                {
+                    FilePath = pending.PublishUnique(requested),
+                    Offset = layer.Offset,
+                    X = layer.X,
+                    Y = layer.Y,
+                    Size = layer.Size,
+                    Hidden = layer.Hidden
+                };
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Unable to verify a camera copy. Keeping its original separate");
+                return null;
+            }
         }
 
         private static async Task RecoverFile(OrphanedFile orphanedFile, string? detectedGame)
@@ -259,18 +330,9 @@ namespace Segra.Backend.Recorder
                 for (int n = 2; Path.Exists(output); n++)
                     output = PathUtils.Combine(folder, $"{displayName} (Recovered {n}).mp4");
                 using var pending = new PendingVideo(output);
-                if (EmbeddedMetadataService.IsUnfinishedFragmented(original))
-                    await RemuxUnfinished(original, pending.TemporaryPath, p => _ = SendProgress(p * 75, "importing"));
-                else
-                {
-                    // A forced stop can still leave a complete, seekable index. Keep
-                    // the original byte-for-byte, and strictly decode the copy below.
-                    await using var input = File.Open(original, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    await using var copy = File.Open(pending.TemporaryPath, FileMode.Truncate, FileAccess.Write, FileShare.None);
-                    await input.CopyToAsync(copy);
-                }
+                var duration = await VerifyCopy(original, orphanedFile.Stamp, pending, p => _ = SendProgress(p * 75, "importing"));
                 await SendProgress(80, "importing");
-                var duration = await PendingVideo.Validate(pending.TemporaryPath, audioTracks: await PendingVideo.AudioTracks(original));
+                var webcam = await RecoverCamera(orphanedFile.Webcam, output, duration);
                 if (VideoFile.Inspect(original) != orphanedFile.Stamp) throw new IOException("The source changed during recovery.");
                 pending.Publish(output);
 
@@ -302,22 +364,27 @@ namespace Segra.Backend.Recorder
                     audioTrackTypes: embedded?.AudioTrackTypes,
                     compressed: embedded?.Compressed ?? false,
                     gameExePath: sameGame ? embedded!.GameExePath : null,
+                    webcam: webcam,
+                    replayEndedAt: orphanedFile.ReplayEndedAt,
                     matches: embedded?.Matches,
                     recordingStartedAt: embedded?.RecordingStartedAt,
                     exportedAt: embedded?.ExportedAt,
                     sourceExcerpts: embedded?.SourceExcerpts,
-                    recoveryFingerprint: Fingerprint(orphanedFile.Stamp)
+                    recoveryFingerprint: Fingerprint(original, orphanedFile.Stamp)
                 );
                 await PendingVideo.ReadPublished(output, orphanedFile.Type, recoveredId);
 
                 await SendProgress(92, "importing");
                 await ContentService.CreateThumbnail(output, orphanedFile.Type, recoveredId);
                 await SendProgress(95, "importing");
-                _ = Task.Run(() => ContentService.CreateWaveformFile(output, orphanedFile.Type, recoveredId));
+                ContentService.QueueWaveform(output, orphanedFile.Type, recoveredId);
 
                 Log.Information($"Successfully recovered: {orphanedFile.FileName}");
                 await SendProgress(100, "done");
-                await MessageService.ShowModal("Recovered copy saved", $"Saved {duration:c} of verified media as “{Path.GetFileName(output)}”. The interrupted original was kept in the same folder. The last incomplete fragment may be missing.");
+                string cameraInfo = orphanedFile.Webcam == null ? "" : webcam != null
+                    ? " A verified webcam copy is linked. Both originals were kept."
+                    : " The webcam could not be verified and remains separate. Check the Webcam folder.";
+                await MessageService.ShowModal("Recovered copy saved", $"Saved {duration:c} of verified media as “{Path.GetFileName(output)}”. The original was kept. The last incomplete fragment may be missing." + cameraInfo);
             }
             catch (Exception ex)
             {
@@ -370,6 +437,9 @@ namespace Segra.Backend.Recorder
             public required string FileName { get; set; }
             public string? FolderGame { get; set; }
             public EmbeddedMetadata? Embedded { get; set; }
+            public InterruptedRecording.Camera? Webcam { get; init; }
+            public DateTime? ReplayEndedAt { get; init; }
+            public bool Tracked { get; init; }
         }
     }
 }

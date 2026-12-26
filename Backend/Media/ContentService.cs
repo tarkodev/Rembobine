@@ -68,6 +68,8 @@ namespace Segra.Backend.Media
                 var duration = await GetVideoDurationAsync(filePath);
                 if (replayEndedAt.HasValue && duration > TimeSpan.Zero)
                     recordingStartedAt = replayEndedAt.Value.ToUniversalTime() - duration;
+                if (webcam != null && webcam.LibraryFileIdentity == null && VideoFile.IsInFolder(webcam.FilePath, FolderNames.Webcam))
+                    webcam.LibraryFileIdentity = LibraryVideoIndex.ReadIdentity(webcam.FilePath);
                 var metadataContent = new Content
                 {
                     LibraryFileIdentity = LibraryVideoIndex.ReadIdentity(filePath),
@@ -833,7 +835,7 @@ namespace Segra.Backend.Media
                         else if (type is Content.ContentType.Clip or Content.ContentType.Highlight) RemoveBookmarksForDeletedMedia(BookmarkType.ClipSaved, id);
                         if (current.Webcam?.FilePath is { Length: > 0 } camera && VideoFile.IsInFolder(camera, FolderNames.Webcam)
                             && !AppState.Instance.Content.Any(c => c.Id != id && c.Webcam?.FilePath is { Length: > 0 } other && VideoAccess.Same(other, camera)))
-                            DeleteWebcamFile(camera);
+                            DeleteWebcamFile(current.Webcam);
                     }
                     File.Delete(sidecar);
                     RemoveTemp(FolderNames.GetThumbnailFilePath(type, id));
@@ -857,23 +859,15 @@ namespace Segra.Backend.Media
             return removed;
         }
 
-        public static void DeleteWebcamFile(string? path)
+        private static void DeleteWebcamFile(WebcamLayer camera)
         {
-            if (string.IsNullOrEmpty(path))
-                return;
-
             try
             {
-                if (File.Exists(path))
-                {
-                    File.Delete(path);
-                    Log.Information($"Webcam file deleted: {path}");
-                }
+                if (camera.LibraryFileIdentity == null || !VideoFile.IsInFolder(camera.FilePath, FolderNames.Webcam)
+                    || !VideoFile.Remove(camera.FilePath, camera.LibraryFileIdentity))
+                    Log.Warning("Keeping the unverified webcam file at {Path}", camera.FilePath);
             }
-            catch (Exception ex)
-            {
-                Log.Warning($"Failed to delete webcam file {path}: {ex.Message}");
-            }
+            catch (Exception ex) { Log.Warning(ex, "Unable to remove the webcam file at {Path}", camera.FilePath); }
         }
 
         public static (string displaySize, long sizeKb) GetFileSize(string filePath)

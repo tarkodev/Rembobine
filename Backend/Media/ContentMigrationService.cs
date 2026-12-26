@@ -17,7 +17,6 @@ namespace Segra.Backend.Media
     {
         private const string ProgressMessage = "ContentMigrationProgress";
         private const string TempSuffix = ".rembobinemigrating";
-        private static readonly TimeSpan LeftoverCleanupDelay = TimeSpan.FromMinutes(5);
 
         // Leave the same free-space floor StorageService keeps while recording.
         private const long SafetyMarginBytes = StorageService.MinimumRecordingFreeSpaceBytes;
@@ -97,6 +96,7 @@ namespace Segra.Backend.Media
                 IgnoreInaccessible = false
             });
 
+        // Keep this marker for rollbacks to versions that still sweep the library at startup.
         // Old webcam files can still belong to sessions whose sidecars haven't been recovered.
         // Our ownership of a partial copy in a pre-existing library is also unknown.
         internal static void PreserveExistingCleanupFiles(string contentFolder)
@@ -117,85 +117,6 @@ namespace Segra.Backend.Media
 
             File.WriteAllText(PreservedFilesPath + ".tmp", System.Text.Json.JsonSerializer.Serialize(preserved));
             File.Move(PreservedFilesPath + ".tmp", PreservedFilesPath, true);
-        }
-
-        private static bool TryGetPreservedFiles(out HashSet<string> files)
-        {
-            try
-            {
-                files = ReadPreservedFiles();
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Log.Warning(ex, "Skipping automatic cleanup: could not read the list of preserved files");
-                files = [];
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// Deletes partial copies left behind when the app was closed during a cross-drive move.
-        /// The originals were never touched, so only the temp files need to go.
-        /// </summary>
-        public static async Task CleanupInterruptedCopiesAsync()
-        {
-            await Task.Delay(LeftoverCleanupDelay);
-
-            // The current recording path, plus every folder holding a library video, so leftovers in a
-            // previous recording path (next to videos not moved yet) are found too
-            var searches = new List<(string Folder, SearchOption Option)>();
-            string contentFolder = Settings.Instance.ContentFolder;
-            if (!string.IsNullOrWhiteSpace(contentFolder))
-            {
-                foreach (var type in Enum.GetValues<Content.ContentType>())
-                    searches.Add((FolderNames.GetVideoFolderPath(contentFolder, type), SearchOption.AllDirectories));
-            }
-            foreach (string? folder in AppState.Instance.Content.ToList()
-                .Select(c => string.IsNullOrWhiteSpace(c?.FilePath) ? null : Path.GetDirectoryName(c.FilePath))
-                .Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                if (folder != null)
-                    searches.Add((folder, SearchOption.TopDirectoryOnly));
-            }
-
-            // Scan without the lock so a slow or network folder can't hold up starting a migration
-            var leftovers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (folder, option) in searches)
-            {
-                try
-                {
-                    if (IsCleanupDirectory(folder)) leftovers.UnionWith(FindPartialCopies(folder, option));
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning("Could not scan {Folder} for interrupted moves: {Message}", folder, ex.Message);
-                }
-            }
-
-            if (leftovers.Count == 0 || !TryGetPreservedFiles(out var preserved))
-                return;
-
-            // A migration started since the scan may own one of these files, so only delete while none is running
-            lock (_lock)
-            {
-                if (_isMigrating)
-                    return;
-
-                foreach (string leftover in leftovers)
-                {
-                    if (preserved.Contains(FullPathOrSelf(leftover))) continue;
-                    try
-                    {
-                        File.Delete(leftover);
-                        Log.Information("Deleted partial copy from an interrupted move: {File}", leftover);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warning("Could not delete partial copy {File}: {Message}", leftover, ex.Message);
-                    }
-                }
-            }
         }
 
         /// <summary>
@@ -497,104 +418,6 @@ namespace Segra.Backend.Media
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* best effort */ }
                 Log.Warning("Left webcam file in place; could not move {File}: {Message}", sourcePath, ex.Message);
             }
-        }
-
-        /// <summary>
-        /// Deletes files in the webcam folder that no video's metadata points to. Reads the metadata
-        /// sidecars directly so a video on a missing drive still keeps its webcam.
-        /// </summary>
-        public static async Task CleanupOrphanedWebcamFilesAsync()
-        {
-            await MigrationService.WaitForMigrationsAsync();
-            await Task.Delay(LeftoverCleanupDelay);
-
-            string contentFolder = Settings.Instance.ContentFolder;
-            if (string.IsNullOrWhiteSpace(contentFolder))
-                return;
-
-            string webcamFolder = PathUtils.Combine(contentFolder, FolderNames.Webcam);
-            if (!IsCleanupDirectory(webcamFolder) || !TryGetPreservedFiles(out var preserved))
-                return;
-
-            DateTime recentCutoff = DateTime.Now - LeftoverCleanupDelay;
-            int deleted = 0;
-            long deletedBytes = 0;
-
-            // Held so a running content migration can't move a webcam in between reading metadata and deleting
-            lock (_lock)
-            {
-                if (_isMigrating)
-                    return;
-
-                var referenced = new HashSet<string>(preserved, StringComparer.OrdinalIgnoreCase);
-                try
-                {
-                    foreach (var type in Enum.GetValues<Content.ContentType>())
-                    {
-                        string metadataFolder = FolderNames.GetMetadataFolderPath(type);
-                        if (!Directory.Exists(metadataFolder))
-                            continue;
-
-                        foreach (string file in Directory.EnumerateFiles(metadataFolder, "*.json", SearchOption.TopDirectoryOnly))
-                        {
-                            Content? metadata;
-                            try { metadata = System.Text.Json.JsonSerializer.Deserialize<Content>(File.ReadAllText(file)); }
-                            catch (System.Text.Json.JsonException) { continue; }
-
-                            if (!string.IsNullOrWhiteSpace(metadata?.Webcam?.FilePath))
-                                referenced.Add(FullPathOrSelf(metadata.Webcam.FilePath));
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning("Skipped webcam cleanup; could not read metadata: {Message}", ex.Message);
-                    return;
-                }
-
-                string? recordingWebcam = AppState.Instance.Recording?.Webcam?.FilePath;
-                if (!string.IsNullOrWhiteSpace(recordingWebcam))
-                    referenced.Add(FullPathOrSelf(recordingWebcam));
-
-                IEnumerable<string> files;
-                try
-                {
-                    files = Directory.GetFiles(webcamFolder);
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning("Could not scan {Folder} for orphaned webcam files: {Message}", webcamFolder, ex.Message);
-                    return;
-                }
-
-                foreach (string file in files)
-                {
-                    try
-                    {
-                        var info = new FileInfo(file);
-                        if (referenced.Contains(FullPathOrSelf(file)) || info.LastWriteTime > recentCutoff || info.CreationTime > recentCutoff)
-                            continue;
-
-                        long size = info.Length;
-                        info.Delete();
-                        deleted++;
-                        deletedBytes += size;
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warning("Could not delete orphaned webcam file {File}: {Message}", file, ex.Message);
-                    }
-                }
-            }
-
-            if (deleted > 0)
-                Log.Information("Deleted {Count} orphaned webcam files ({Size:F1} MB)", deleted, deletedBytes / (1024.0 * 1024.0));
-        }
-
-        private static string FullPathOrSelf(string path)
-        {
-            try { return Path.GetFullPath(path); }
-            catch { return path; }
         }
 
         private static async Task CopyWithProgressAsync(string source, string dest, long movedBytesBefore, long totalBytes, string migrationId, string displayName, int index, int total, CancellationToken token)

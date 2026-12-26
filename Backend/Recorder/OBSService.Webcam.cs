@@ -9,6 +9,7 @@ using Segra.Backend.Shared;
 using ObsKit.NET.Native.Types;
 using Segra.Backend.Core.Models;
 using static Segra.Backend.Shared.GeneralUtils;
+using static Segra.Backend.App.MessageService;
 
 namespace Segra.Backend.Recorder
 {
@@ -121,7 +122,10 @@ namespace Segra.Backend.Recorder
                 if (session && sessionVideoPath != null)
                 {
                     Directory.CreateDirectory(WebcamFolder);
+                    if ((File.GetAttributes(WebcamFolder) & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Webcam output directory was redirected.");
                     layer.FilePath = PathUtils.Combine(WebcamFolder, Path.GetFileName(sessionVideoPath));
+                    if (Path.Exists(layer.FilePath)) throw new IOException("The webcam destination already exists.");
                     _webcamOutput = new RecordingOutput("webcam_output", layer.FilePath);
                     _webcamOutput.Update(s => s.Set("tracks", 1L));
                     _webcamOutput.WithVideoEncoder(_webcamEncoder, _webcamCanvas);
@@ -143,15 +147,31 @@ namespace Segra.Backend.Recorder
         // The webcam is optional, so a failure here never stops the recording
         private static void StartWebcamOutputs(WebcamLayer? layer, bool startReplay)
         {
-            if (_webcamOutput != null && !_webcamOutput.Start())
+            if (_webcamOutput != null)
             {
-                Log.Warning($"Failed to start the webcam recording: {_webcamOutput.LastError ?? "Unknown error"}");
-                if (layer != null)
-                    layer.FilePath = string.Empty;
+                try
+                {
+                    if (!_webcamOutput.Start()) throw new IOException(_webcamOutput.LastError ?? "Unknown error");
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "Webcam recording failed to start. Keeping the main recording active");
+                    if (layer != null) layer.Failed = true;
+                    _ = ShowModal("Webcam unavailable", "The session is still recording without the webcam layer.", "warning");
+                }
             }
-
-            if (startReplay && _webcamBufferOutput != null && !_webcamBufferOutput.Start())
-                Log.Warning($"Failed to start the webcam replay buffer: {_webcamBufferOutput.LastError ?? "Unknown error"}");
+            if (startReplay && _webcamBufferOutput != null)
+            {
+                try
+                {
+                    if (!_webcamBufferOutput.Start()) throw new IOException(_webcamBufferOutput.LastError ?? "Unknown error");
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "Webcam replay failed to start. Keeping the main buffer active");
+                    _ = ShowModal("Webcam replay unavailable", "Replays will still be saved without the webcam layer.", "warning");
+                }
+            }
         }
 
         private static void OnWebcamOutputStopped(object? sender, OutputStoppedEventArgs e)
@@ -192,11 +212,9 @@ namespace Segra.Backend.Recorder
         private static Task<string?>? BeginWebcamReplaySave()
         {
             var buffer = _webcamBufferOutput;
-            if (buffer == null || !buffer.IsActive)
-                return null;
-
             try
             {
+                if (buffer == null || !buffer.IsActive) return null;
                 return buffer.SaveAsync(GetReplaySaveExpectedTimeout());
             }
             catch (Exception ex)

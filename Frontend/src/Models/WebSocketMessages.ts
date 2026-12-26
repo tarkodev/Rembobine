@@ -18,6 +18,8 @@ export interface StorageWarningMessage {
 export interface RecoveryFileData {
   recoveryId: string;
   working?: boolean;
+  tracked?: boolean;
+  camera?: { name: string; paired: boolean } | null;
   fileName: string;
   filePath: string;
   type: string;

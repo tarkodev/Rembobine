@@ -1765,6 +1765,10 @@ namespace Segra.Backend.Core.Models
             set => _filePath = Segra.Backend.Shared.PathUtils.Normalize(value ?? string.Empty);
         }
 
+        // Old camera paths have no identity. Keep those files when deleting their videos.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? LibraryFileIdentity { get; set; }
+
         // Seconds into the video where the webcam video starts
         public double Offset { get; set; }
 

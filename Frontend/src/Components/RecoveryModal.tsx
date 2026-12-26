@@ -223,6 +223,16 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
             Recover saves a separate copy of the complete fragments and verifies its video and
             audio. The original stays in this folder.
           </div>
+          {currentFile.camera && (
+            <p className="text-sm mt-2 break-all">
+              Webcam · {currentFile.camera.name}
+              <span className="block text-gray-400">
+                {currentFile.camera.paired
+                  ? 'A separate webcam copy will be linked if verified. Both originals are kept.'
+                  : 'Timing is unconfirmed. Keep the original webcam file separately.'}
+              </span>
+            </p>
+          )}
           {failure && (
             <div role="alert" className="mt-2 text-sm text-error">
               {failure}
@@ -290,9 +300,11 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
         <Button variant="success" disabled={!!working} onClick={() => handleAction('recover')}>
           {working ? 'Working…' : failure ? 'Retry recovery' : 'Recover a copy'}
         </Button>
-        <Button variant="danger" disabled={!!working} onClick={() => setIsConfirmingDelete(true)}>
-          Delete original
-        </Button>
+        {!currentFile.tracked && (
+          <Button variant="danger" disabled={!!working} onClick={() => setIsConfirmingDelete(true)}>
+            Delete original
+          </Button>
+        )}
         <Button variant="primary" disabled={!!working} onClick={() => handleAction('skip')}>
           Skip
         </Button>
