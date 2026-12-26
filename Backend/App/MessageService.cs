@@ -55,6 +55,8 @@ namespace Segra.Backend.App
             "ActiveHighlights",
             "SessionCutReview",
             "DeleteMultipleContentResult",
+            "DeleteMultipleScreenshotsResult",
+            "DeleteScreenshotFailed",
             "DeleteContentFailed",
             "BookmarkEditResult",
             "VideoFileRewritten",
@@ -249,13 +251,16 @@ namespace Segra.Backend.App
                                 {
                                     try
                                     {
-                                        int failed = await ScreenshotService.DeleteSelectedAsync(keys);
-                                        if (failed > 0)
-                                            await ShowModal("Could not delete all screenshots", $"{failed} could not be deleted. Check file access and try again.", "error");
+                                        var failed = await ScreenshotService.DeleteSelectedAsync(keys);
+                                        var deleted = keys.Except(failed).ToArray();
+                                        await SendFrontendMessage("DeleteMultipleScreenshotsResult", new { deleted, failed });
+                                        if (failed.Length > 0)
+                                            await ShowModal("Some screenshots were kept", $"Deleted {deleted.Length} of {failed.Length + deleted.Length}. Check file access and retry the remaining selection.", "warning");
                                     }
                                     catch (Exception ex)
                                     {
                                         Log.Warning(ex, "Could not finish screenshot deletion");
+                                        await SendFrontendMessage("DeleteMultipleScreenshotsResult", new { deleted = Array.Empty<string>(), failed = keys });
                                         await ShowModal("Could not finish screenshot deletion", "Check the gallery and try again.", "error");
                                     }
                                 });
@@ -669,6 +674,7 @@ namespace Segra.Backend.App
                 else
                 {
                     Log.Warning($"Content not found in state for deletion: {id}");
+                    await SendFrontendMessage("DeleteContentFailed", new { id });
                     await SendStateToFrontend("Content already removed");
                 }
             }
@@ -703,8 +709,19 @@ namespace Segra.Backend.App
                 failed.Add(id);
                 if (content != null && names.Count < 4) names.Add(content.FileName);
             }
-            await SettingsService.LoadContentFromFolderIntoState(true);
-            await SendFrontendMessage("DeleteMultipleContentResult", new { deleted, failed });
+            try
+            {
+                await SettingsService.LoadContentFromFolderIntoState(true);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Unable to reload the gallery after a batch deletion");
+                await ShowModal("Could not reload the library", "Check the folder before retrying. Some changes may not be visible yet.", "warning");
+            }
+            finally
+            {
+                await SendFrontendMessage("DeleteMultipleContentResult", new { deleted, failed });
+            }
             if (failed.Count > 0)
                 await ShowModal("Some videos were kept",
                     $"Deleted {deleted.Count} of {failed.Count + deleted.Count}. {failed.Count} could not be deleted.\n\n{string.Join("\n", names)}\n\nCheck for a running export, a changed file or a lock in another app. Retry the remaining selection.", "warning");

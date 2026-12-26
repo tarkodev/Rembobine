@@ -2,9 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Camera } from 'lucide-react';
 import { GallerySelectionBar, GallerySelectionCheckbox } from '../Components/GallerySelection';
 import { useGallerySelection } from '../Hooks/useGallerySelection';
-import { useDeleteConfirmation } from '../Hooks/useDeleteConfirmation';
+import { useDeleteSelection } from '../Hooks/useDeleteSelection';
 import { useModal } from '../Context/ModalContext';
-import { sendMessageToBackend } from '../Utils/MessageUtils';
 import LibraryFolderActions from '../Components/LibraryFolderActions';
 import ContentFilters, { ALL_GAMES, matchesGameFilter } from '../Components/ContentFilters';
 import type { SortOption } from '../Components/ContentFilters';
@@ -60,7 +59,6 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
   });
   const galleryRef = useRef<HTMLDivElement>(null);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
-  const confirmDelete = useDeleteConfirmation();
   const { isModalOpen } = useModal();
   const { scrollPositions, setScrollPosition } = useScroll();
 
@@ -102,19 +100,12 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
     return filtered.filter((shot) => screenshotKey(shot) === focusedKey);
   });
 
-  const deleteSelected = useCallback(() => {
-    const keys = [...selectedKeys];
-    if (!keys.length) return;
-    const label = keys.length === 1 ? '1 screenshot' : `${keys.length} screenshots`;
-    confirmDelete({
-      title: `Delete ${label}?`,
-      description: `Permanently delete the selected ${label}? This action cannot be undone.`,
-      onConfirm: () => {
-        sendMessageToBackend('DeleteMultipleScreenshots', { Keys: keys });
-        setSelectedKeys(new Set());
-      },
-    });
-  }, [selectedKeys, confirmDelete]);
+  const { deleteSelected, deleting, retry } = useDeleteSelection(
+    'screenshot',
+    filtered,
+    selectedKeys,
+    setSelectedKeys,
+  );
 
   const { handleCardClick, handleMarqueeMouseDown, marqueeRect, isSelectionMode } =
     useGallerySelection({
@@ -289,6 +280,8 @@ export default function Screenshots({ selectedScreenshot, onSelect }: Screenshot
       )}
       <GallerySelectionBar
         count={selectedKeys.size}
+        deleting={deleting}
+        retry={retry}
         dragging={marqueeRect !== null}
         onDelete={deleteSelected}
         onCancel={() => setSelectedKeys(new Set())}

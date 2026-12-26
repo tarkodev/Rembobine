@@ -51,8 +51,11 @@ if ($state.Screenshots.Count -ne 3 -or $state.Screenshots.MediaId -contains $mar
 [IO.File]::Delete($duplicate)
 $third = Find-Frame
 if ($third.FilePath -ne $moved -or $third.Title -ne 'External edit') { throw 'External rename lost or overwritten' }
-$failures = $shots.GetMethod('DeleteSelectedAsync',$flags).Invoke($null,(,[string[]]@($second.SelectionId.ToString()))).GetAwaiter().GetResult()
-if ($failures -ne 1 -or ![IO.File]::Exists($moved)) { throw 'No failure reported for stale multiselect' }
+$replacement = $state.Screenshots | Where-Object { $_.FilePath -eq $second.FilePath }
+if (!$replacement -or $replacement.SelectionId -eq $second.SelectionId) { throw 'Replacement screenshot reused the old selection' }
+$failures = $shots.GetMethod('DeleteSelectedAsync',$flags).Invoke($null,(,[string[]]@($second.SelectionId.ToString(),$replacement.SelectionId.ToString()))).GetAwaiter().GetResult()
+if ([IO.File]::Exists($replacement.FilePath)) {throw 'Other member of the batch was not removed'}
+if ($failures.Count -ne 1 -or $failures[0] -ne $second.SelectionId.ToString() -or ![IO.File]::Exists($moved)) { throw 'No failure reported for stale multiselect' }
 
 # A former default root and the active one have distinct maps. Only a
 # non-conflicting timestamped item belongs to the second index.

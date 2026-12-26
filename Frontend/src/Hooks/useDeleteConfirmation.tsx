@@ -4,6 +4,7 @@ import { useModal } from '../Context/ModalContext';
 import { useSettings } from '../Context/SettingsContext';
 
 interface DeleteConfirmationOptions {
+  alwaysConfirm?: boolean;
   title?: string;
   description: ReactNode;
   confirmText?: string;
@@ -16,12 +17,13 @@ export function useDeleteConfirmation() {
 
   return useCallback(
     ({
+      alwaysConfirm = false,
       title = 'Delete this item?',
       description,
       confirmText = 'Delete',
       onConfirm,
     }: DeleteConfirmationOptions) => {
-      if (!settings.confirmBeforeDeleting) {
+      if (!alwaysConfirm && !settings.confirmBeforeDeleting) {
         onConfirm();
         return;
       }

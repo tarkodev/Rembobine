@@ -6,6 +6,79 @@ export async function checkLibraryUi(page, session) {
   }, [method, content]);
   const button = (name) => page.getByRole("button", { name, exact: true });
   await page.goto("http://editor.test/");
+  await receive("Settings",{confirmBeforeDeleting:false});
+  const screenshots = [0,1].map(n=>({
+    fileName: n+".png",filePath:"X:/"+n+".png",game:session.game,title:"Capture "+n,
+    selectionId:"00000000-0000-0000-0000-00000000000"+n, createdAt:session.createdAt,fileSizeBytes:200,isImported:false
+  }));
+  await receive("State",{content:[{...session,protectFromCleanup:true},{...session,id:"other",filePath:"X:/other.mp4",title:"Other match"}], screenshots});
+  const dialog=page.getByRole("dialog");
+  const calls = (method) => page.evaluate(m=>window.testMessages.filter(x=>x.Method===m).map(x=>x.Parameters),method);
+  for(const [section, method, ids] of [
+    ["Full Sessions","DeleteMultipleContent",["session","other"]],
+    ["Screenshots","DeleteMultipleScreenshots",screenshots.map(s=>s.selectionId)]
+  ]) {
+    await button(section).click();
+    const card = page.locator('[data-content-id="'+ids[0]+'"]');
+    await card.click({modifiers:["Control"]});
+    await page.getByText("1 Selected",{exact:true}).waitFor();
+    await page.keyboard.press("Delete");
+    await dialog.getByText("This action cannot be undone.").waitFor();
+    if(section==="Full Sessions") await dialog.getByText(/Protected from automatic cleanup: 1/).waitFor();
+    assert.deepEqual(await calls(method),[]);
+    await dialog.getByRole("button",{name:"Cancel"}).click();
+    await dialog.waitFor({state:"hidden"});
+    await page.keyboard.press("Control+a");
+    await page.getByText("2 Selected",{exact:true}).waitFor();
+    await page.locator("[data-marquee-ignore]").filter({hasText:"Selected"}).getByRole("button",{name:"Delete",exact:true}).click();
+    await dialog.getByRole("button",{name:"Delete"}).click();
+    await dialog.waitFor({state:"hidden"});
+    const requests = await calls(method);
+    assert.equal(requests.length,1);
+    assert.deepEqual((requests[0].Ids ?? requests[0].Keys).sort(),[...ids].sort());
+    await receive(method+"Result",{deleted:[ids[0]],failed:[ids[1]]});
+    await page.getByText("1 Selected",{exact:true}).waitFor();
+    await button("Retry delete").click();
+    await dialog.getByRole("button",{name:"Delete"}).click();
+    await dialog.waitFor({state:"hidden"});
+    const retry = (await calls(method))[1];
+    assert.deepEqual(retry.Ids ?? retry.Keys,[ids[1]]);
+    await receive(method+"Result",{deleted:[ids[1]],failed:[]});
+    await page.getByText("1 Selected",{exact:true}).waitFor({state:"hidden"});
+    await card.click();
+    const header = page.locator("header").filter({has:button("Rename")});
+    await header.getByRole("button",{name:"Delete",exact:true}).click();
+    await header.getByRole("button",{name:"Confirm",exact:true}).waitFor();
+    assert.deepEqual(await calls(section==="Screenshots"?"DeleteScreenshot":"DeleteContent"),[]);
+    await page.keyboard.press("Escape");
+    await header.getByRole("button",{name:"Delete",exact:true}).waitFor();
+    await button("Back").click();
+    const isVideo = section==="Full Sessions";
+    const single = isVideo ? "DeleteContent" : "DeleteScreenshot";
+    const openMenu = async (id) => {
+      const row = page.locator('[data-content-id="'+id+'"]');
+      await row.hover();
+      await row.getByLabel(isVideo ? "Video actions" : "Screenshot actions").first().click();
+      await page.getByRole("button",{name:"Delete",exact:true}).filter({visible:true}).last().click();
+    };
+    if (isVideo) {
+      await openMenu(ids[0]);
+      await dialog.getByText(/Protected from automatic cleanup/).waitFor();
+      await dialog.getByRole("button",{name:"Cancel"}).click();
+      await dialog.waitFor({state:"hidden"});
+    }
+    await receive("Settings",{confirmBeforeDeleting:true});
+    await openMenu(ids[1]);
+    await dialog.getByRole("button",{name:"Cancel"}).click();
+    await dialog.waitFor({state:"hidden"});
+    assert.deepEqual(await calls(single),[]);
+    await receive("Settings",{confirmBeforeDeleting:false});
+    await openMenu(ids[1]);
+    await page.waitForFunction(method => window.testMessages.some(m=>m.Method===method),single);
+    assert.equal((await calls(single)).length,1);
+  }
+  console.log("Selections, keyboard confirmation, viewer cancellation and partial retry passed with quick delete on.");
+  await page.goto("http://editor.test/");
   await button("Highlights").click();
   const first = { id:"one", status:"processing", progress:10, message:"Extracting", content:session };
   const second = { ...first, id:"two", progress:24, content:{...session,id:"other",title:"Other match"} };

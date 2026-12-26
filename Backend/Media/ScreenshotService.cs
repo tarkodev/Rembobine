@@ -862,10 +862,10 @@ namespace Segra.Backend.Media
             await RefreshAfterDeleteAsync(captured);
         }
 
-        internal static async Task<int> DeleteSelectedAsync(string[] keys)
+        internal static async Task<string[]> DeleteSelectedAsync(string[] keys)
         {
             var selected = keys.ToHashSet(StringComparer.Ordinal);
-            int failed = 0;
+            var failed = new List<string>();
             bool captured = false;
             lock (_libraryLock)
             {
@@ -878,13 +878,13 @@ namespace Segra.Backend.Media
                     }
                     catch (Exception ex)
                     {
-                        failed++;
+                        failed.Add(item.SelectionId.ToString()!);
                         Log.Warning(ex, "Could not delete selected screenshot {File}", item.FilePath);
                     }
                 }
             }
             await RefreshAfterDeleteAsync(captured);
-            return failed + selected.Count;
+            return [.. failed, .. selected];
         }
 
         private static async Task RefreshAfterDeleteAsync(bool captured)

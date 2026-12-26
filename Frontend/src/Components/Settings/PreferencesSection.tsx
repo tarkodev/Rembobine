@@ -107,7 +107,7 @@ export default function PreferencesSection({ settings, updateSettings }: Prefere
       key: 'confirmBeforeDeleting',
       label: 'Confirm Before Deleting',
       description:
-        'Ask before deleting from the gallery (including selections and shortcuts) or removing game paths. The player and interrupted originals always require confirmation.',
+        'Ask before deleting from a card menu, removing a bookmark, segment or game path. Selections, the Delete key, the player’s Delete button, protected videos and interrupted recordings always require confirmation.',
     },
     {
       key: 'pauseAtSegmentEnd',

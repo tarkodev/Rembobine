@@ -6,7 +6,7 @@ import { useSelectedVideo } from '../Context/SelectedVideoContext';
 import type { PendingClip } from '../Context/ClippingContext';
 import type { Content, ContentType } from '../Models/types';
 import { useScroll } from '../Context/ScrollContext';
-import { useLayoutEffect, useRef, useState, useMemo, useEffect, useCallback } from 'react';
+import { useLayoutEffect, useRef, useState, useMemo, useEffect } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { Merge } from 'lucide-react';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
@@ -19,7 +19,7 @@ import Button from './Button';
 import LibraryFolderActions from './LibraryFolderActions';
 import MergeModal from './MergeModal';
 import EmptyLibraryState from './EmptyLibraryState';
-import { useDeleteConfirmation } from '../Hooks/useDeleteConfirmation';
+import { useDeleteSelection } from '../Hooks/useDeleteSelection';
 import { useLibraryGames } from '../Hooks/useLibraryGames';
 
 // Escape a filename for use inside a CSS attribute-selector string. Windows
@@ -53,7 +53,6 @@ export default function ContentPage({
   const { setSelectedVideo } = useSelectedVideo();
   const { scrollPositions, setScrollPosition } = useScroll();
   const { isModalOpen, openModal, closeModal } = useModal();
-  const confirmDelete = useDeleteConfirmation();
   const { imports } = useImports();
   const containerRef = useRef<HTMLDivElement>(null);
   const isSettingScroll = useRef(false);
@@ -64,9 +63,6 @@ export default function ContentPage({
   const handledImportIdsRef = useRef<Set<string>>(new Set());
 
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
-  const [deleting, setDeleting] = useState(false);
-  const [failedDeletes, setFailedDeletes] = useState<string[]>([]);
-  const deleteBatch = useRef<Set<string> | null>(null);
   const [highlightedContentId, setHighlightedContentId] = useState<string | null>(null);
   const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -166,22 +162,12 @@ export default function ContentPage({
     [filteredItems, pendingClips],
   );
 
-  const handleDeleteSelected = useCallback(() => {
-    if (selectedItems.size === 0 || deleteBatch.current) return;
-
-    const ids = Array.from(selectedItems);
-
-    const count = ids.length;
-    confirmDelete({
-      title: `Delete ${count} ${count === 1 ? 'item' : 'items'}?`,
-      description: `Are you sure you want to permanently delete the selected ${count === 1 ? 'item' : `${count} items`}?\n\nThis action cannot be undone.`,
-      onConfirm: () => {
-        deleteBatch.current = new Set(ids);
-        setDeleting(true);
-        sendMessageToBackend('DeleteMultipleContent', { Ids: ids });
-      },
-    });
-  }, [selectedItems, confirmDelete]);
+  const { deleteSelected, deleting, retry } = useDeleteSelection(
+    'video',
+    contentItems,
+    selectedItems,
+    setSelectedItems,
+  );
 
   // Whether a selection can be merged without re-encoding, keyed by its sorted ids
   const [mergeChecks, setMergeChecks] = useState<Record<string, boolean>>({});
@@ -200,29 +186,12 @@ export default function ContentPage({
 
   useEffect(() => {
     const handleMergeCheck = (event: CustomEvent<{ method: string; content: any }>) => {
-      if (event.detail.method === 'DeleteMultipleContentResult' && deleteBatch.current) {
-        const { deleted, failed } = event.detail.content as { deleted: string[]; failed: string[] };
-        if (![...deleted, ...failed].some((id) => deleteBatch.current?.has(id))) return;
-        deleteBatch.current = null;
-        setDeleting(false);
-        setFailedDeletes(failed);
-        setSelectedItems((current) => new Set([...current].filter((id) => !deleted.includes(id))));
-        return;
-      }
       if (event.detail.method !== 'MergeCheck') return;
       const { ids, fast } = event.detail.content as { ids: string[]; fast: boolean };
       setMergeChecks((prev) => ({ ...prev, [[...ids].sort().join(',')]: fast }));
     };
-    // A reconnect sends a fresh library. Don't leave Delete disabled if the reply was lost.
-    const reconnected = (event: Event) => {
-      if ((event as CustomEvent).detail.method !== 'AppVersion') return;
-      deleteBatch.current = null;
-      setDeleting(false);
-    };
-    window.addEventListener('websocket-message', reconnected);
     window.addEventListener('websocket-message', handleMergeCheck as EventListener);
     return () => {
-      window.removeEventListener('websocket-message', reconnected);
       window.removeEventListener('websocket-message', handleMergeCheck as EventListener);
     };
   }, []);
@@ -353,7 +322,7 @@ export default function ContentPage({
       selectedItems,
       setSelectedItems,
       shortcutsEnabled: !isModalOpen,
-      onDelete: handleDeleteSelected,
+      onDelete: deleteSelected,
     });
 
   // Keep the same keyed card and DOM input when its finished file enters a different sort position.
@@ -447,11 +416,9 @@ export default function ContentPage({
       <GallerySelectionBar
         count={selectedItems.size}
         deleting={deleting}
-        retry={
-          selectedItems.size > 0 && [...selectedItems].every((id) => failedDeletes.includes(id))
-        }
+        retry={retry}
         dragging={marqueeRect !== null}
-        onDelete={handleDeleteSelected}
+        onDelete={deleteSelected}
         onCancel={() => setSelectedItems(new Set())}
       >
         <span

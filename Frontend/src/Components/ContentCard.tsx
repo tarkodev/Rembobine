@@ -361,9 +361,15 @@ export default function ContentCard({
 
     const displayName = content!.title || content!.game || content!.fileName;
     confirmDelete({
+      alwaysConfirm: content?.protectFromCleanup,
       title: `Delete ${type.toLowerCase()}?`,
       description: (
         <>
+          {content?.protectFromCleanup && (
+            <p className="text-warning mb-2">
+              Protected from automatic cleanup. Manual deletion still removes this video.
+            </p>
+          )}
           Are you sure you want to permanently delete <strong>{displayName}</strong>?
           <br />
           <span className="text-sm text-gray-400">This action cannot be undone.</span>
@@ -796,6 +802,7 @@ export default function ContentCard({
           >
             <label
               ref={dropdownTriggerRef}
+              aria-label="Video actions"
               tabIndex={isBusy ? -1 : 0}
               className={`btn btn-ghost btn-sm btn-circle hover:bg-white/10 active:bg-white/10 ${isDropdownOpen ? OPEN_MENU_BUTTON_CLASS : ''}`}
             >
