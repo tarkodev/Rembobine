@@ -1,5 +1,6 @@
 import { getThumbnailUrl } from '../Utils/FileUtils';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { sendMessageToBackend } from '../Utils/MessageUtils';
 import { Recording } from '../Models/types';
 import { useSelectedVideo } from '../Context/SelectedVideoContext';
 import { useRecordingSnapshot } from '../Hooks/useRecordingSnapshot';
@@ -25,7 +26,9 @@ export default function LiveSessionCard({
     filePath ? getLiveThumbnail(filePath) : undefined,
   );
   const [thumbnailLoaded, setThumbnailLoaded] = useState(() => !!thumbnailUrl);
-  const { opening, openSnapshot } = useRecordingSnapshot();
+  const [noPicture, setNoPicture] = useState(false);
+  const card = useRef<HTMLDivElement>(null);
+  const { opening, openSnapshot, failure } = useRecordingSnapshot();
   const { setSelectedVideo } = useSelectedVideo();
   const { gameList } = useAppState();
   const { games: gameSettings, loadGameArtwork } = useSettings();
@@ -47,36 +50,46 @@ export default function LiveSessionCard({
     return () => clearTimeout(timer);
   }, [opening]);
 
-  // The backend captures the frame itself; fetched on mount and again once it reports it ready
+  // Ask for a fresh sample only while this card is on screen. An old cached
+  // image is not evidence that the game is still visible to OBS.
   useEffect(() => {
-    if (thumbnailUrl || !filePath) return;
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const response = await fetch(`${getThumbnailUrl(filePath)}&live=1`);
-        if (response.status !== 200) return;
-        const blob = await response.blob();
-        if (cancelled) return;
-        const objectUrl = URL.createObjectURL(blob);
-        setLiveThumbnail(filePath, objectUrl);
-        setThumbnailUrl(objectUrl);
-      } catch {
-        // Retried on the next LiveThumbnailReady
-      }
+    if (!filePath || !card.current) return;
+    let visible = false;
+    const update = () => {
+      if (visible && !document.hidden && !isFinishing)
+        sendMessageToBackend('RefreshLiveThumbnail', { filePath });
     };
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      update();
+    });
+    observer.observe(card.current);
+    const load = () => setThumbnailUrl(`${getThumbnailUrl(filePath)}&live=1&t=${Date.now()}`);
     const handleMessage = (event: CustomEvent) => {
-      if (event.detail?.method === 'LiveThumbnailReady') load();
+      const { method, content } = event.detail;
+      if (method !== 'LiveThumbnailReady' || content.filePath !== filePath) return;
+      if (content.available === false) {
+        setNoPicture(true);
+        setThumbnailLoaded(false);
+        setLiveThumbnail(filePath);
+        setThumbnailUrl(undefined);
+      } else load();
     };
     window.addEventListener('websocket-message', handleMessage as EventListener);
+    document.addEventListener('visibilitychange', update);
+    const timer = window.setInterval(update, 15000);
     load();
     return () => {
-      cancelled = true;
+      observer.disconnect();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
       window.removeEventListener('websocket-message', handleMessage as EventListener);
     };
-  }, [thumbnailUrl, filePath]);
+  }, [filePath, isFinishing]);
 
   return (
     <div
+      ref={card}
       className={`card card-compact bg-base-300 text-gray-300 w-full ${opening ? 'cursor-default' : 'cursor-pointer'}`}
       onClick={() => {
         if (filePath) openSnapshot(filePath, setSelectedVideo);
@@ -94,7 +107,16 @@ export default function LiveSessionCard({
             width={1600}
             height={900}
             draggable={false}
-            onLoad={() => setThumbnailLoaded(true)}
+            onLoad={() => {
+              if (filePath) setLiveThumbnail(filePath, thumbnailUrl);
+              setThumbnailLoaded(true);
+              setNoPicture(false);
+            }}
+            onError={() => {
+              setThumbnailLoaded(false);
+              if (filePath) setLiveThumbnail(filePath);
+              setThumbnailUrl(undefined);
+            }}
           />
         )}
         {!isFinishing && (
@@ -102,6 +124,29 @@ export default function LiveSessionCard({
             <span className="h-2 w-2 rounded-full bg-red-500" />
             REC
           </span>
+        )}
+        {noPicture && !isFinishing && !opening && !failure && (
+          <div
+            className="absolute inset-x-0 bottom-0 bg-black/85 p-2 text-center text-sm text-warning"
+            role="status"
+          >
+            Preview is black or unavailable. Check the capture source.
+          </div>
+        )}
+        {failure && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 p-2 text-sm text-white">
+            <span role="alert">{failure}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={(event) => {
+                event.stopPropagation();
+                if (filePath) openSnapshot(filePath, setSelectedVideo);
+              }}
+            >
+              Retry
+            </button>
+          </div>
         )}
         {showOpening && (
           <div className="absolute inset-0 bg-black/70 flex items-center justify-center gap-2 text-sm text-white">

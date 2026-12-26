@@ -297,7 +297,7 @@ namespace Segra.Backend.Media
                 throw new FileNotFoundException($"FFmpeg executable not found at: {FFmpegExecutable}");
             }
 
-            arguments = "-loglevel level+info " + arguments;
+            arguments = "-loglevel level+info -progress pipe:1 -nostats " + arguments;
             var errors = new FFmpegErrorCollector();
 
             Log.Information($"[Process {processId}] Starting FFmpeg");
@@ -319,10 +319,9 @@ namespace Segra.Backend.Media
                 // Handle standard output (non-blocking)
                 process.OutputDataReceived += (sender, e) =>
                 {
-                    if (!string.IsNullOrEmpty(e.Data))
-                    {
-                        Log.Information($"[Process {processId}] FFmpeg stdout: {e.Data}");
-                    }
+                    if (totalDuration is not > 0 || !TryReadProgress(e.Data, out double seconds)) return;
+                    try { progressCallback(Math.Clamp(seconds / totalDuration.Value, 0, 1)); }
+                    catch (Exception ex) { Log.Warning(ex, "Unable to update progress of FFmpeg job {Id}", processId); }
                 };
 
                 // Handle standard error (non-blocking)
@@ -332,24 +331,6 @@ namespace Segra.Backend.Media
 
                     Log.Information($"[Process {processId}] FFmpeg stderr: {e.Data}");
                     errors.Add(e.Data);
-
-                    try
-                    {
-                        if (totalDuration.HasValue)
-                        {
-                            var timeMatch = Regex.Match(e.Data, @"time=(\d+:\d+:\d+\.\d+)");
-                            if (timeMatch.Success)
-                            {
-                                var ts = TimeSpan.Parse(timeMatch.Groups[1].Value, CultureInfo.InvariantCulture);
-                                var progress = ts.TotalSeconds / totalDuration.Value;
-                                progressCallback?.Invoke(progress);
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warning($"[Process {processId}] Failed to parse FFmpeg progress: {ex.Message}");
-                    }
                 };
 
                 try
@@ -587,15 +568,27 @@ namespace Segra.Backend.Media
 
             // FFmpeg reports total hours, even after 24 hours. TimeSpan's hour component stops at 23.
             var timestamp = ffmpegOutput.AsSpan(startIndex, endIndex - startIndex).Trim();
+            return TryParseMediaTime(timestamp, out var value) ? value : TimeSpan.Zero;
+        }
+
+        // Old clients use HH:MM:SS.fff with total hours. The .NET serializer
+        // also writes d.HH:MM:SS.fffffff. Neither depends on the system locale.
+        internal static bool TryParseMediaTime(ReadOnlySpan<char> timestamp, out TimeSpan result)
+        {
+            result = TimeSpan.Zero;
             int colon = timestamp.IndexOf(':');
-            if (colon < 1 ||
+            if (colon < 1) return false;
+            if (timestamp[..colon].Contains('.'))
+                return TimeSpan.TryParseExact(timestamp, "c", CultureInfo.InvariantCulture, out result) && result >= TimeSpan.Zero;
+            if (
                 !int.TryParse(timestamp[..colon], NumberStyles.None, CultureInfo.InvariantCulture, out int hours) ||
                 !TimeSpan.TryParseExact(timestamp[(colon + 1)..], [@"mm\:ss", @"mm\:ss\.FFFFFFF"],
                     CultureInfo.InvariantCulture, out var remainder) ||
                 hours > (TimeSpan.MaxValue.Ticks - remainder.Ticks) / TimeSpan.TicksPerHour)
-                return TimeSpan.Zero;
+                return false;
 
-            return TimeSpan.FromHours(hours) + remainder;
+            result = TimeSpan.FromHours(hours) + remainder;
+            return true;
         }
 
         // HDR transfer as ffmpeg reports it in the stream info: PQ = smpte2084, HLG = arib-std-b67.
@@ -1012,14 +1005,21 @@ namespace Segra.Backend.Media
         }
 
         // FFmpeg reports the output timestamp for both stream copy and decoding.
+        private static bool TryReadProgress(string? line, out double seconds)
+        {
+            seconds = 0;
+            const string prefix = "out_time_us=";
+            if (line == null || !line.StartsWith(prefix, StringComparison.Ordinal) ||
+                !long.TryParse(line.AsSpan(prefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out long us)) return false;
+            seconds = Math.Max(0, us / 1_000_000d);
+            return true;
+        }
+
         internal static Task RunWithTimeProgress(IEnumerable<string> args, Action<double> reportSeconds, CancellationToken token = default)
         {
             return RunSimple(["-progress", "pipe:1", "-nostats", .. args], line =>
             {
-                const string prefix = "out_time_us=";
-                if (line.StartsWith(prefix, StringComparison.Ordinal) &&
-                    long.TryParse(line.AsSpan(prefix.Length), out var microseconds))
-                    reportSeconds(microseconds / 1_000_000d);
+                if (TryReadProgress(line, out double seconds)) reportSeconds(seconds);
             }, token);
         }
     }

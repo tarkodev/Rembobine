@@ -40,6 +40,7 @@ import { useClipping } from '../Context/ClippingContext';
 import { useSegments } from '../Context/SegmentsContext';
 import { useUploads } from '../Context/UploadContext';
 import { useModal } from '../Context/ModalContext';
+import { useBookmarkEdit } from '../Hooks/useBookmarkEdit';
 import UploadModal from '../Components/UploadModal';
 import {
   Trash2,
@@ -1503,10 +1504,10 @@ export default function VideoComponent({ video }: { video: Content }) {
   // Add a new segment at the current video position
   const handleAddSegment = async () => {
     if (!videoRef.current || !Number.isFinite(duration) || duration <= 0) return;
-    // Keep a new segment one tenth of the visible ruler, down to a single frame.
+    // Cap the initial selection on long recordings. The handles can still span the session.
     const segmentDuration = Math.min(
       duration,
-      Math.max(1 / timelineFrameRate, duration / zoom / 10),
+      Math.max(1 / timelineFrameRate, Math.min(30, duration / zoom / 10)),
     );
     const start = Math.min(currentTime, duration - segmentDuration);
     const end = Math.min(start + segmentDuration, duration);
@@ -2398,73 +2399,19 @@ export default function VideoComponent({ video }: { video: Content }) {
     });
   };
 
-  const handleAddBookmark = () => {
-    if (!videoRef.current) return;
-
-    const currentTimeInSeconds = videoRef.current.currentTime;
-    // Format time as HH:MM:SS.mmm for consistency with backend
-    const hours = Math.floor(currentTimeInSeconds / 3600);
-    const minutes = Math.floor((currentTimeInSeconds % 3600) / 60);
-    const seconds = Math.floor(currentTimeInSeconds % 60);
-    const milliseconds = Math.floor((currentTimeInSeconds % 1) * 1000);
-
-    const formattedTime = `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}.${milliseconds.toString().padStart(3, '0')}`;
-
-    // Default to Manual bookmark type if not specified
-    const bookmarkType = BookmarkType.Manual;
-
-    // Generate a random ID between 1 and MAX_INT
-    const bookmarkId = Math.floor(Math.random() * 2147483647) + 1;
-
-    // Create a new bookmark object
-    const newBookmark: Bookmark = {
-      id: bookmarkId,
-      type: bookmarkType,
-      time: formattedTime,
-    };
-
-    // Add the bookmark to the video's bookmarks array
-    video.bookmarks.push(newBookmark);
-
-    // Force a re-render to show the new bookmark
-    const bookmarks = [...video.bookmarks];
-    video.bookmarks = bookmarks;
-
-    // Send message to backend to add bookmark
-    sendMessageToBackend('AddBookmark', {
-      ContentId: video.id,
-      Type: bookmarkType,
-      Time: formattedTime,
-      Id: bookmarkId,
-    });
-  };
-
+  const { addBookmark, removeBookmark } = useBookmarkEdit(video.id);
   const handleDeleteBookmark = useCallback(
     (bookmarkId: number) => {
       closeBookmarkMenu();
-      // Find the bookmark in the video's bookmarks array
-      const bookmarkIndex = video.bookmarks.findIndex((b) => b.id === bookmarkId);
-
-      if (bookmarkIndex !== -1) {
-        const bookmark = video.bookmarks[bookmarkIndex];
-        confirmDelete({
-          title: 'Delete bookmark?',
-          description: `Delete the ${bookmark.type.toLowerCase()} bookmark at ${bookmark.time}? This action cannot be undone.`,
-          onConfirm: () => {
-            video.bookmarks.splice(bookmarkIndex, 1);
-
-            const bookmarks = [...video.bookmarks];
-            video.bookmarks = bookmarks;
-
-            sendMessageToBackend('DeleteBookmark', {
-              ContentId: video.id,
-              Id: bookmarkId,
-            });
-          },
-        });
-      }
+      const bookmark = timelineBookmarks.find((b) => b.id === bookmarkId);
+      if (!bookmark) return;
+      confirmDelete({
+        title: 'Delete bookmark?',
+        description: `Delete the ${bookmark.type.toLowerCase()} bookmark at ${bookmark.time}? This action cannot be undone.`,
+        onConfirm: () => removeBookmark(bookmarkId),
+      });
     },
-    [video, confirmDelete, closeBookmarkMenu],
+    [timelineBookmarks, confirmDelete, closeBookmarkMenu, removeBookmark],
   );
 
   const handleDeleteSegment = (segmentId: number) => {
@@ -3456,7 +3403,11 @@ export default function VideoComponent({ video }: { video: Content }) {
                     variant="primary"
                     size="sm"
                     className="h-10 hover:text-accent"
-                    onClick={handleAddBookmark}
+                    aria-label="Add bookmark"
+                    title="Add a bookmark at the playback position"
+                    onClick={() => {
+                      if (videoRef.current) addBookmark(videoRef.current.currentTime);
+                    }}
                   >
                     <BookmarkPlus className="w-5 h-5" />
                   </Button>

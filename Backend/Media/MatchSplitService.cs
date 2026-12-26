@@ -219,7 +219,7 @@ namespace Segra.Backend.Media
             string? id = await ContentService.CreateMetadataFile(file, Content.ContentType.Session, session.Game, bookmarks,
                 createdAt: session.StartTime + end, igdbId: igdbId, audioTrackNames: session.AudioTrackNames, audioTrackTypes: session.AudioTrackTypes,
                 gameExePath: session.ExePath, matches: matches.Count > 0 ? matches : null,
-                recordingStartedAt: session.StartTime.ToUniversalTime() + offset);
+                recordingStartedAt: session.StartTime.ToUniversalTime() + offset, finalizedRecording: true);
             if (id == null)
                 return null;
 

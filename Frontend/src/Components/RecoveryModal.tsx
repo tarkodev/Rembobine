@@ -108,6 +108,18 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
   useEffect(() => {
     const receive = (event: Event) => {
       const { method, content } = (event as CustomEvent).detail;
+      if (method === 'RecoveryPrompt') {
+        const next: RecoveryFileData[] = content.files;
+        if (!next.length) {
+          onClose();
+          return;
+        }
+        setWorking(next.find((file) => file.working)?.recoveryId ?? null);
+        setRemainingFiles(next);
+        setCurrentIndex((index) => Math.min(index, next.length - 1));
+        setIsConfirmingDelete(false);
+        return;
+      }
       if (
         method !== 'RecoveryResult' ||
         !remainingFiles.some((f) => f.recoveryId === content.recoveryId)

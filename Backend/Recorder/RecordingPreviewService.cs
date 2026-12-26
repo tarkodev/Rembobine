@@ -120,14 +120,16 @@ namespace Segra.Backend.Recorder
 
             try
             {
+                // The optional JPEG monitor does not need to encode at game frame rate.
+                uint divisor = Math.Max(1u, (_recordingFps + 14) / 15);
                 _subscription = Obs.SubscribeRawVideo(
                     VideoFormat.BGRA,
                     PreviewWidth,
                     PreviewHeight,
                     OnFrame,
-                    frameRateDivisor: 1);
+                    frameRateDivisor: divisor);
                 Log.Information("Recording preview enabled ({W}x{H} @ {Fps}fps)",
-                    PreviewWidth, PreviewHeight, _recordingFps);
+                    PreviewWidth, PreviewHeight, _recordingFps / (double)divisor);
                 return true;
             }
             catch (Exception ex)

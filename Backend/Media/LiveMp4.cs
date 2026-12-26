@@ -57,9 +57,47 @@ namespace Segra.Backend.Media
         {
             public string Type = "";
             public byte[]? Data;
+            public Action<BeWriter>? WriteTable;
+            public byte Version;
+            public int TableSize;
             public List<Box>? Children;
 
             public Box? Child(string type) => Children?.FirstOrDefault(c => c.Type == type);
+        }
+
+        // Audio and video tracks can each contain millions of samples. Small
+        // fixed pages avoid both spare list capacity and repeated large copies.
+        private sealed class SampleSizes
+        {
+            private const int Page = 16384;
+            private readonly List<uint[]> pages = [];
+            public int Count { get; private set; }
+            public uint FixedSize { get; private set; }
+
+            public void Add(uint size)
+            {
+                if (Count == 0) FixedSize = size;
+                if (FixedSize != size) FixedSize = 0;
+                if (Count % Page == 0) pages.Add(new uint[Page]);
+                pages[^1][Count++ % Page] = size;
+            }
+
+            public void WriteTo(BeWriter writer)
+            {
+                int remaining = Count;
+                foreach (var page in pages)
+                {
+                    int used = Math.Min(remaining, Page);
+                    for (int i = 0; i < used; i++) writer.U32(page[i]);
+                    remaining -= used;
+                }
+            }
+        }
+
+        private static void AppendRun(List<(uint Count, uint Value)> runs, uint value)
+        {
+            if (runs.Count == 0 || runs[^1].Value != value) runs.Add((1, value));
+            else runs[^1] = (runs[^1].Count + 1, value);
         }
 
         private sealed class Track
@@ -69,13 +107,32 @@ namespace Segra.Backend.Media
             public bool IsVideo;
             public bool IsAudio;
             public uint TrexDuration, TrexSize, TrexFlags;
-            public readonly List<uint> Sizes = new();
-            public readonly List<uint> Durations = new();
-            public readonly List<int> Cts = new();
-            public readonly List<uint> SyncSamples = new();
-            public readonly List<(long Offset, uint Count)> Chunks = new();
-            public readonly List<(int First, int Count, ulong Tfdt, bool MissingDurations)> Fragments = new();
+            public readonly SampleSizes Sizes = new();
+            public readonly List<(uint Count, uint Value)> Durations = [];
+            public readonly List<(uint Count, uint Value)> Cts = [];
+            public readonly List<uint> SyncSamples = [];
+            public readonly List<(long Offset, uint Count)> Chunks = [];
             public ulong TotalDuration;
+            public ulong FragmentStart;
+            public readonly List<uint> Current = [];
+
+            // Delay only the current fragment. Its successor supplies the
+            // missing durations sometimes omitted by fragmented MP4 writers.
+            public void FinishFragment(ulong? next)
+            {
+                if (Current.Count == 0) return;
+                uint estimated = next.HasValue && next.Value > FragmentStart
+                    ? checked((uint)((next.Value - FragmentStart) / (ulong)Current.Count))
+                    : Durations.Count > 0 ? Durations[^1].Value : 1;
+                TotalDuration = FragmentStart;
+                foreach (var duration in Current)
+                {
+                    uint delta = duration == 0 ? Math.Max(1u, estimated) : duration;
+                    AppendRun(Durations, delta);
+                    TotalDuration += delta;
+                }
+                Current.Clear();
+            }
         }
 
         private static readonly HashSet<string> _containers = new() { "moov", "trak", "mdia", "minf", "stbl", "edts", "mvex", "moof", "traf" };
@@ -139,27 +196,29 @@ namespace Segra.Backend.Media
                 return null;
 
             foreach (var track in tracks.Values)
-                FillMissingDurations(track);
+                track.FinishFragment(null);
 
             uint movieTimescale = ReadMovieTimescale(moov);
             byte[] ftyp = BuildFtyp();
             long dataLength = dataEnd - dataStart;
 
-            // co64 entries are fixed size, so the moov length does not depend on the offsets
-            byte[] probe = Serialize(BuildMoov(moov, tracks, movieTimescale, 0, dataStart));
-            long virtualDataStart = ftyp.Length + probe.Length + 16;
-            byte[] moovBytes = Serialize(BuildMoov(moov, tracks, movieTimescale, virtualDataStart, dataStart));
+            var index = BuildMoov(moov, tracks, movieTimescale);
+            int headerLength = checked(ftyp.Length + SerializedSize(index) + 16);
+            byte[] result = GC.AllocateUninitializedArray<byte>(headerLength);
+            ftyp.CopyTo(result, 0);
+            WriteBox(index, result.AsMemory(ftyp.Length, headerLength - ftyp.Length - 16), headerLength - dataStart);
 
             byte[] mdatHeader = new byte[16];
             BinaryPrimitives.WriteUInt32BigEndian(mdatHeader, 1);
             Encoding.ASCII.GetBytes("mdat").CopyTo(mdatHeader, 4);
             BinaryPrimitives.WriteUInt64BigEndian(mdatHeader.AsSpan(8), (ulong)(16 + dataLength));
 
+            mdatHeader.CopyTo(result, headerLength - 16);
             var video = tracks.Values.FirstOrDefault(t => t.IsVideo) ?? tracks.Values.First();
             return new LiveMp4
             {
                 SourcePath = path,
-                Header = [.. ftyp, .. moovBytes, .. mdatHeader],
+                Header = result,
                 DataStart = dataStart,
                 DataLength = dataLength,
                 Duration = TimeSpan.FromSeconds(video.TotalDuration / (double)Math.Max(1u, video.Timescale)),
@@ -184,11 +243,12 @@ namespace Segra.Backend.Media
                 headerLength = 16;
             }
             // size 0 means "to end of file", which is a box still being written
-            return size >= headerLength && pos + size <= fileLength;
+            return size >= headerLength && size <= fileLength - pos;
         }
 
         private static byte[] ReadAt(FileStream fs, long pos, long size)
         {
+            if (size > 128 * 1024 * 1024) throw new InvalidDataException("MP4 index box too large.");
             byte[] bytes = new byte[size];
             fs.Position = pos;
             fs.ReadExactly(bytes);
@@ -213,7 +273,7 @@ namespace Segra.Backend.Media
                 {
                     size = end - pos;
                 }
-                if (size < headerLength || pos + size > end) break;
+                if (size < headerLength || size > end - pos) break;
 
                 var box = new Box { Type = type };
                 if (_containers.Contains(type))
@@ -234,23 +294,31 @@ namespace Segra.Backend.Media
         }
 
         private static int SerializedSize(Box box) =>
-            8 + (box.Children?.Sum(SerializedSize) ?? box.Data?.Length ?? 0);
+            checked(8 + (box.Children?.Sum(SerializedSize) ?? box.Data?.Length ?? box.TableSize));
 
-        private static int WriteBox(Box box, Span<byte> target)
+        private static int WriteBox(Box box, Memory<byte> target, long shift = 0)
         {
             int size = 8;
             if (box.Children != null)
             {
                 foreach (var child in box.Children)
-                    size += WriteBox(child, target[size..]);
+                    size += WriteBox(child, target[size..], shift);
             }
             else if (box.Data != null)
             {
                 box.Data.CopyTo(target[size..]);
                 size += box.Data.Length;
             }
-            BinaryPrimitives.WriteUInt32BigEndian(target, (uint)size);
-            Encoding.ASCII.GetBytes(box.Type, target.Slice(4, 4));
+            else if (box.WriteTable != null)
+            {
+                var writer = new BeWriter(target.Slice(size, box.TableSize), shift);
+                writer.U32((uint)box.Version << 24);
+                box.WriteTable(writer);
+                if (writer.Position != box.TableSize) throw new InvalidDataException("Incorrect MP4 table size.");
+                size += box.TableSize;
+            }
+            BinaryPrimitives.WriteUInt32BigEndian(target.Span, (uint)size);
+            Encoding.ASCII.GetBytes(box.Type, target.Span.Slice(4, 4));
             return size;
         }
 
@@ -315,16 +383,17 @@ namespace Segra.Backend.Media
                 byte[]? tfdt = traf.Child("tfdt")?.Data;
                 ulong decodeTime = tfdt == null ? track.TotalDuration : tfdt[0] == 1 ? U64(tfdt, 4) : U32(tfdt, 4);
 
-                int fragmentFirst = track.Sizes.Count;
-                bool missingDurations = false;
+                track.FinishFragment(tfdt == null ? null : decodeTime);
+                track.FragmentStart = tfdt == null ? track.TotalDuration : decodeTime;
                 long nextOffset = baseOffset;
 
                 foreach (var trun in traf.Children!.Where(c => c.Type == "trun"))
                 {
                     byte[] d = trun.Data!;
-                    int version = d[0];
                     uint flags = U32(d, 0) & 0xFFFFFF;
                     uint count = U32(d, 4);
+                    if (count > 5_000_000 || count > int.MaxValue - track.Sizes.Count)
+                        throw new InvalidDataException("Invalid MP4 sample count.");
                     o = 8;
                     long offset = nextOffset;
                     if ((flags & 0x1) != 0) { offset = baseOffset + (int)U32(d, o); o += 4; }
@@ -335,48 +404,22 @@ namespace Segra.Backend.Media
                     for (int i = 0; i < count; i++)
                     {
                         uint duration = defaultDuration, size = defaultSize, sampleFlags = defaultFlags;
-                        int cts = 0;
+                        uint cts = 0;
                         if ((flags & 0x100) != 0) { duration = U32(d, o); o += 4; }
                         if ((flags & 0x200) != 0) { size = U32(d, o); o += 4; }
                         if ((flags & 0x400) != 0) { sampleFlags = U32(d, o); o += 4; }
                         else if (i == 0 && firstFlags.HasValue) sampleFlags = firstFlags.Value;
-                        if ((flags & 0x800) != 0) { cts = version == 1 ? (int)U32(d, o) : (int)U32(d, o); o += 4; }
+                        if ((flags & 0x800) != 0) { cts = U32(d, o); o += 4; }
 
-                        if (duration == 0) missingDurations = true;
                         track.Sizes.Add(size);
-                        track.Durations.Add(duration);
-                        track.Cts.Add(cts);
-                        if ((sampleFlags & 0x10000) == 0) track.SyncSamples.Add((uint)track.Sizes.Count);
+                        track.Current.Add(duration);
+                        AppendRun(track.Cts, cts);
+                        if (track.IsVideo && (sampleFlags & 0x10000) == 0) track.SyncSamples.Add((uint)track.Sizes.Count);
                         runBytes += size;
                     }
                     if (count > 0) track.Chunks.Add((offset, count));
                     nextOffset = offset + runBytes;
                 }
-
-                track.Fragments.Add((fragmentFirst, track.Sizes.Count - fragmentFirst, decodeTime, missingDurations));
-                track.TotalDuration = decodeTime + (ulong)track.Durations.Skip(fragmentFirst).Sum(x => (long)x);
-            }
-        }
-
-        // Spreads a fragment's span (from the next fragment's decode time) over its samples
-        private static void FillMissingDurations(Track track)
-        {
-            for (int f = 0; f < track.Fragments.Count; f++)
-            {
-                var (first, count, tfdt, missing) = track.Fragments[f];
-                if (!missing || count == 0) continue;
-                uint each;
-                if (f + 1 < track.Fragments.Count)
-                    each = (uint)((track.Fragments[f + 1].Tfdt - tfdt) / (ulong)count);
-                else
-                    each = first > 0 ? track.Durations[first - 1] : 1;
-                for (int i = first; i < first + count; i++)
-                    if (track.Durations[i] == 0) track.Durations[i] = Math.Max(1u, each);
-            }
-            if (track.Fragments.Count > 0)
-            {
-                var (first, _, tfdt, _) = track.Fragments[^1];
-                track.TotalDuration = tfdt + (ulong)track.Durations.Skip(first).Sum(x => (long)x);
             }
         }
 
@@ -389,7 +432,7 @@ namespace Segra.Backend.Media
             return Serialize(new Box { Type = "ftyp", Data = payload.ToArray() });
         }
 
-        private static Box BuildMoov(Box original, Dictionary<uint, Track> tracks, uint movieTimescale, long virtualDataStart, long dataStart)
+        private static Box BuildMoov(Box original, Dictionary<uint, Track> tracks, uint movieTimescale)
         {
             ulong movieDuration = 0;
             var children = new List<Box>();
@@ -406,26 +449,37 @@ namespace Segra.Backend.Media
                 var track = tracks[tkhd[0] == 1 ? U32(tkhd, 20) : U32(tkhd, 12)];
                 ulong trackMovieDuration = track.TotalDuration * movieTimescale / Math.Max(1u, track.Timescale);
                 if (track.IsVideo || movieDuration == 0) movieDuration = Math.Max(movieDuration, trackMovieDuration);
-                children.Add(BuildTrak(box, track, movieTimescale, trackMovieDuration, virtualDataStart, dataStart));
+                children.Add(BuildTrak(box, track, movieTimescale, trackMovieDuration));
             }
 
             var mvhd = children.First(c => c.Type == "mvhd");
-            children[children.IndexOf(mvhd)] = new Box { Type = "mvhd", Data = PatchDuration(mvhd.Data!, 12, 16, 20, 24, movieDuration) };
+            children[children.IndexOf(mvhd)] = new Box { Type = "mvhd", Data = PatchDuration(mvhd.Data!, 16, movieDuration) };
             return new Box { Type = "moov", Children = children };
         }
 
-        // Writes a duration into a version 0 (32-bit) or version 1 (64-bit) header field
-        private static byte[] PatchDuration(byte[] data, int v0TimescaleOffset, int v0DurationOffset, int v1TimescaleOffset, int v1DurationOffset, ulong duration)
+        // ISO BMFF v1 widens creation time, modification time and duration.
+        // 0xffffffff is reserved for an unknown duration, so widen at equality too.
+        internal static byte[] PatchDuration(byte[] data, int durationOffset, ulong duration)
         {
+            if (data[0] == 0 && duration >= uint.MaxValue)
+            {
+                byte[] wider = new byte[checked(data.Length + 12)];
+                data.AsSpan(0, 4).CopyTo(wider);
+                wider[0] = 1;
+                BinaryPrimitives.WriteUInt64BigEndian(wider.AsSpan(4), U32(data, 4));
+                BinaryPrimitives.WriteUInt64BigEndian(wider.AsSpan(12), U32(data, 8));
+                data.AsSpan(12, durationOffset - 12).CopyTo(wider.AsSpan(20));
+                BinaryPrimitives.WriteUInt64BigEndian(wider.AsSpan(durationOffset + 8), duration);
+                data.AsSpan(durationOffset + 4).CopyTo(wider.AsSpan(durationOffset + 16));
+                return wider;
+            }
             byte[] copy = (byte[])data.Clone();
-            if (copy[0] == 1)
-                BinaryPrimitives.WriteUInt64BigEndian(copy.AsSpan(v1DurationOffset), duration);
-            else
-                BinaryPrimitives.WriteUInt32BigEndian(copy.AsSpan(v0DurationOffset), (uint)Math.Min(duration, uint.MaxValue));
+            if (copy[0] == 1) BinaryPrimitives.WriteUInt64BigEndian(copy.AsSpan(durationOffset + 8), duration);
+            else BinaryPrimitives.WriteUInt32BigEndian(copy.AsSpan(durationOffset), checked((uint)duration));
             return copy;
         }
 
-        private static Box BuildTrak(Box trak, Track track, uint movieTimescale, ulong trackMovieDuration, long virtualDataStart, long dataStart)
+        private static Box BuildTrak(Box trak, Track track, uint movieTimescale, ulong trackMovieDuration)
         {
             var children = new List<Box>();
             foreach (var box in trak.Children!)
@@ -434,13 +488,13 @@ namespace Segra.Backend.Media
                 {
                     case "tkhd":
                         // v0: flags, ctime, mtime, track_ID, reserved, duration; v1 has 64-bit times
-                        children.Add(new Box { Type = "tkhd", Data = PatchDuration(box.Data!, 0, 20, 0, 28, trackMovieDuration) });
+                        children.Add(new Box { Type = "tkhd", Data = PatchDuration(box.Data!, 20, trackMovieDuration) });
                         break;
                     case "edts":
                         children.Add(BuildEdts(box, track, movieTimescale, trackMovieDuration));
                         break;
                     case "mdia":
-                        children.Add(BuildMdia(box, track, virtualDataStart, dataStart));
+                        children.Add(BuildMdia(box, track));
                         break;
                     default:
                         children.Add(box);
@@ -461,27 +515,37 @@ namespace Segra.Backend.Media
             if (track.IsAudio && mediaTime > 0)
                 segment -= Math.Min(segment, (ulong)mediaTime * movieTimescale / Math.Max(1u, track.Timescale));
 
-            byte[] data = new byte[8 + 12];
+            bool wide = segment >= uint.MaxValue || mediaTime is < int.MinValue or > int.MaxValue;
+            byte[] data = new byte[wide ? 28 : 20];
             BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(4), 1);
-            BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(8), (uint)Math.Min(segment, uint.MaxValue));
-            BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(12), (int)mediaTime);
-            BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(16), 1 << 16);
+            if (wide)
+            {
+                data[0] = 1;
+                BinaryPrimitives.WriteUInt64BigEndian(data.AsSpan(8), segment);
+                BinaryPrimitives.WriteInt64BigEndian(data.AsSpan(16), mediaTime);
+            }
+            else
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(8), (uint)segment);
+                BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(12), (int)mediaTime);
+            }
+            BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(data.Length - 4), 1 << 16);
             return new Box { Type = "edts", Children = [new Box { Type = "elst", Data = data }] };
         }
 
-        private static Box BuildMdia(Box mdia, Track track, long virtualDataStart, long dataStart)
+        private static Box BuildMdia(Box mdia, Track track)
         {
             var children = new List<Box>();
             foreach (var box in mdia.Children!)
             {
                 if (box.Type == "mdhd")
                 {
-                    children.Add(new Box { Type = "mdhd", Data = PatchDuration(box.Data!, 0, 16, 0, 24, track.TotalDuration) });
+                    children.Add(new Box { Type = "mdhd", Data = PatchDuration(box.Data!, 16, track.TotalDuration) });
                 }
                 else if (box.Type == "minf")
                 {
                     var minfChildren = box.Children!
-                        .Select(c => c.Type == "stbl" ? BuildStbl(c, track, virtualDataStart, dataStart) : c)
+                        .Select(c => c.Type == "stbl" ? BuildStbl(c, track) : c)
                         .ToList();
                     children.Add(new Box { Type = "minf", Children = minfChildren });
                 }
@@ -493,93 +557,75 @@ namespace Segra.Backend.Media
             return new Box { Type = "mdia", Children = children };
         }
 
-        private static Box BuildStbl(Box stbl, Track track, long virtualDataStart, long dataStart)
+        // Boxes write sample tables directly into the final header. No probe moov,
+        // table MemoryStreams, or second serialization for the co64 offsets.
+        private static Box BuildStbl(Box stbl, Track track)
         {
             var children = new List<Box> { stbl.Child("stsd")! };
-            int count = track.Sizes.Count;
-
-            // stts: run-length sample durations
-            var stts = new List<(uint Count, uint Delta)>();
-            foreach (uint duration in track.Durations)
-            {
-                if (stts.Count > 0 && stts[^1].Delta == duration) stts[^1] = (stts[^1].Count + 1, duration);
-                else stts.Add((1, duration));
-            }
-            children.Add(FullBox("stts", 0, w =>
-            {
-                w.U32((uint)stts.Count);
-                foreach (var (c, d) in stts) { w.U32(c); w.U32(d); }
-            }));
-
-            // ctts: signed composition offsets (version 1), only when any are non-zero
-            if (track.Cts.Any(c => c != 0))
-            {
-                var ctts = new List<(uint Count, int Offset)>();
-                foreach (int cts in track.Cts)
+            static Box Runs(string type, byte version, List<(uint Count, uint Value)> runs) =>
+                Table(type, version, checked(4 + runs.Count * 8), w =>
                 {
-                    if (ctts.Count > 0 && ctts[^1].Offset == cts) ctts[^1] = (ctts[^1].Count + 1, cts);
-                    else ctts.Add((1, cts));
-                }
-                children.Add(FullBox("ctts", 1, w =>
-                {
-                    w.U32((uint)ctts.Count);
-                    foreach (var (c, off) in ctts) { w.U32(c); w.U32((uint)off); }
-                }));
-            }
+                    w.U32((uint)runs.Count);
+                    foreach (var (count, value) in runs) { w.U32(count); w.U32(value); }
+                });
+            children.Add(Runs("stts", 0, track.Durations));
+            if (track.Cts.Count > 1 || track.Cts.Count > 0 && track.Cts[0].Value != 0)
+                children.Add(Runs("ctts", 1, track.Cts));
 
-            // stss: omitted when every sample is a sync sample
-            if (track.IsVideo && track.SyncSamples.Count < count)
-            {
-                children.Add(FullBox("stss", 0, w =>
+            if (track.IsVideo && track.SyncSamples.Count < track.Sizes.Count)
+                children.Add(Table("stss", 0, checked(4 + track.SyncSamples.Count * 4), w =>
                 {
                     w.U32((uint)track.SyncSamples.Count);
-                    foreach (uint s in track.SyncSamples) w.U32(s);
+                    foreach (uint sample in track.SyncSamples) w.U32(sample);
                 }));
-            }
 
-            // stsc: one chunk per trun
-            var stsc = new List<(uint FirstChunk, uint Samples)>();
+            // One chunk per trun. Only emit a row when the samples per chunk change.
+            int changes = 0;
             for (int i = 0; i < track.Chunks.Count; i++)
+                if (i == 0 || track.Chunks[i - 1].Count != track.Chunks[i].Count) changes++;
+            children.Add(Table("stsc", 0, checked(4 + changes * 12), w =>
             {
-                uint samples = track.Chunks[i].Count;
-                if (stsc.Count == 0 || stsc[^1].Samples != samples) stsc.Add(((uint)i + 1, samples));
-            }
-            children.Add(FullBox("stsc", 0, w =>
-            {
-                w.U32((uint)stsc.Count);
-                foreach (var (first, samples) in stsc) { w.U32(first); w.U32(samples); w.U32(1); }
+                w.U32((uint)changes);
+                for (int i = 0; i < track.Chunks.Count; i++)
+                {
+                    uint samples = track.Chunks[i].Count;
+                    if (i > 0 && samples == track.Chunks[i - 1].Count) continue;
+                    w.U32((uint)i + 1); w.U32(samples); w.U32(1);
+                }
             }));
 
-            children.Add(FullBox("stsz", 0, w =>
+            uint fixedSize = track.Sizes.FixedSize;
+            children.Add(Table("stsz", 0, checked(8 + (fixedSize != 0 ? 0 : track.Sizes.Count * 4)), w =>
             {
-                w.U32(0);
-                w.U32((uint)count);
-                foreach (uint size in track.Sizes) w.U32(size);
+                w.U32(fixedSize);
+                w.U32((uint)track.Sizes.Count);
+                if (fixedSize == 0) track.Sizes.WriteTo(w);
             }));
-
-            children.Add(FullBox("co64", 0, w =>
+            children.Add(Table("co64", 0, checked(4 + track.Chunks.Count * 8), w =>
             {
                 w.U32((uint)track.Chunks.Count);
-                foreach (var (offset, _) in track.Chunks) w.U64((ulong)(virtualDataStart + (offset - dataStart)));
+                foreach (var (offset, _) in track.Chunks) w.U64(checked((ulong)(offset + w.OffsetShift)));
             }));
-
             return new Box { Type = "stbl", Children = children };
         }
 
-        private sealed class BeWriter
+        private sealed class BeWriter(Memory<byte> buffer, long shift)
         {
-            public readonly MemoryStream Stream = new();
-            private readonly byte[] _buf = new byte[8];
-            public void U32(uint v) { BinaryPrimitives.WriteUInt32BigEndian(_buf, v); Stream.Write(_buf, 0, 4); }
-            public void U64(ulong v) { BinaryPrimitives.WriteUInt64BigEndian(_buf, v); Stream.Write(_buf, 0, 8); }
+            public long OffsetShift => shift;
+            public int Position { get; private set; }
+            public void U32(uint value)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(buffer.Span[Position..], value);
+                Position += 4;
+            }
+            public void U64(ulong value)
+            {
+                BinaryPrimitives.WriteUInt64BigEndian(buffer.Span[Position..], value);
+                Position += 8;
+            }
         }
 
-        private static Box FullBox(string type, byte version, Action<BeWriter> body)
-        {
-            var w = new BeWriter();
-            w.U32((uint)version << 24);
-            body(w);
-            return new Box { Type = type, Data = w.Stream.ToArray() };
-        }
+        private static Box Table(string type, byte version, int bytes, Action<BeWriter> write) =>
+            new() { Type = type, TableSize = checked(4 + bytes), Version = version, WriteTable = write };
     }
 }

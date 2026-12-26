@@ -103,9 +103,10 @@ namespace Segra.Backend.Media
         public static bool KeepsIndexFirst(Content content) =>
             content.Type is Content.ContentType.Clip or Content.ContentType.Highlight || content.Compressed;
 
-        public static Task EmbedAsync(Content content, bool prepareIndex = false) => TryEmbedAsync(content, prepareIndex, reload: false);
+        public static Task EmbedAsync(Content content, bool prepareIndex = false, bool finalizedRecording = false) =>
+            TryEmbedAsync(content, prepareIndex, reload: false, finalizedRecording);
 
-        private static async Task<bool> TryEmbedAsync(Content content, bool prepareIndex, bool reload)
+        private static async Task<bool> TryEmbedAsync(Content content, bool prepareIndex, bool reload, bool finalizedRecording = false)
         {
             bool indexFirst = prepareIndex && KeepsIndexFirst(content);
 
@@ -146,7 +147,7 @@ namespace Segra.Backend.Media
                         .OrderBy(b => b.Time).ToList(),
                     Matches = content.Matches is { Count: > 0 } ? content.Matches : null,
                 };
-                rewritten = await Task.Run(() => Embed(filePath, metadata, indexFirst));
+                rewritten = await Task.Run(() => Embed(filePath, metadata, indexFirst, finalizedRecording));
             }
             catch (Exception ex)
             {
@@ -254,7 +255,7 @@ namespace Segra.Backend.Media
             }
         }
 
-        private static bool Embed(string filePath, EmbeddedMetadata metadata, bool indexFirst)
+        private static bool Embed(string filePath, EmbeddedMetadata metadata, bool indexFirst, bool finalizedRecording)
         {
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
             var moov = ReadMoov(fs, out var top);
@@ -284,6 +285,7 @@ namespace Segra.Backend.Media
                 return false;
             }
 
+            if (finalizedRecording) CheckRecordingClocks(moov, movieDuration / (double)timescale);
             uint? chapterTrackId = RemoveChapters(moov);
             var udta = moov.FirstOrDefault(b => b.Type == "udta" && b.Children != null);
             if (udta == null)

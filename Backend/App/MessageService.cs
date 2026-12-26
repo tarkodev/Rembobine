@@ -48,8 +48,10 @@ namespace Segra.Backend.App
             "pong",
             "RecordingPreviewState",
             "RecordingPreviewFrame",
+            "LiveThumbnailReady",
             "DeleteMultipleContentResult",
             "DeleteContentFailed",
+            "BookmarkEditResult",
             "VideoFileRewritten",
             "WaveformCreated",
             "WaveformProgress",
@@ -412,6 +414,11 @@ namespace Segra.Backend.App
                             if (root.GetProperty("Parameters").GetProperty("filePath").GetString() is { Length: > 0 } path &&
                                 AppState.Instance.Recording is { EndTime: null } current && current.FilePath == path)
                                 _ = Task.Run(() => OBSService.DiscardRecording(current));
+                            break;
+                        case "RefreshLiveThumbnail":
+                            if (root.TryGetProperty("Parameters", out var refresh) &&
+                                refresh.TryGetProperty("filePath", out var framePath) && framePath.GetString() is string frame)
+                                LiveThumbnailService.Refresh(frame);
                             break;
                         case "ToggleRecordingPreview":
                             RecordingPreviewService.Toggle();
@@ -1238,7 +1245,7 @@ namespace Segra.Backend.App
                     Game = recording!.Game,
                     Bookmarks = recording.GetBookmarks()
                         .Where(b => b.Time >= fileStart)
-                        .Select(b => fileStart == TimeSpan.Zero ? b : b.AtTime(b.Time - fileStart))
+                        .Select(b => fileStart == TimeSpan.Zero ? b : b.AtTime(b.Time - fileStart, preserveId: true))
                         .ToList(),
                     Matches = recording.GetMatches().Where(m => m.EndTime > fileStart).Select(m => { var shifted = m.Shifted(-fileStart); shifted.StartTime = shifted.StartTime < TimeSpan.Zero ? TimeSpan.Zero : shifted.StartTime; return shifted; }).ToList() is { Count: > 0 } matches ? matches : null,
                     FileName = Path.GetFileNameWithoutExtension(source),
@@ -1266,8 +1273,12 @@ namespace Segra.Backend.App
             catch (Exception ex)
             {
                 Log.Error(ex, "Failed to open the session being recorded");
-                await SendFrontendMessage("RecordingSnapshotFailed", new { requestId, message = "Could not open the recording." });
-                await ShowModal("Could not open the recording", "The session being recorded could not be opened. Check the log for more details.", "error");
+                await SendFrontendMessage("RecordingSnapshotFailed", new
+                {
+                    requestId,
+                    message = ex is InvalidDataException ? "No complete video fragment is available yet. Wait a few seconds and retry." : "Could not read the recording. Check file access and retry."
+                });
+                // The requesting player displays the failure and offers a retry.
             }
         }
 

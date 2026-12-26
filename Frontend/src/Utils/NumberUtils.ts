@@ -8,7 +8,10 @@ export function clampInt(value: string, min: number, max: number, fallback: numb
 
 // .NET TimeSpan uses [days.]HH:MM:SS[.fraction] for durations and bookmark positions.
 export function timeStringToSeconds(timeStr: string): number {
-  const [dayHours, minutes, seconds] = timeStr.split(':');
+  const parts = timeStr.split(':');
+  if (parts.length === 2) return Number(parts[0]) * 60 + Number(parts[1]);
+  if (parts.length === 1) return Number(parts[0]);
+  const [dayHours, minutes, seconds] = parts;
   const [days, hours] = dayHours.includes('.')
     ? dayHours.split('.').map(Number)
     : [0, Number(dayHours)];

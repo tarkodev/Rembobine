@@ -37,8 +37,9 @@ namespace Segra.Backend.Core.Models
             LegacyClipDuration = null;
         }
 
-        public Bookmark AtTime(TimeSpan time) => new()
+        public Bookmark AtTime(TimeSpan time, bool preserveId = false) => new()
         {
+            Id = preserveId ? Id : Random.Shared.Next(1, int.MaxValue),
             Type = Type,
             Subtype = Subtype,
             MediaId = MediaId,

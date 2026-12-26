@@ -36,7 +36,7 @@ namespace Segra.Backend.Media
         /// Writes the metadata file for a video and returns the new content id, or null when it could not be written.
         /// The id is the file name of the metadata, thumbnail and waveform files.
         /// </summary>
-        public static async Task<string?> CreateMetadataFile(string filePath, Content.ContentType type, string game, List<Bookmark>? bookmarks = null, string? title = null, DateTime? createdAt = null, int? igdbId = null, bool isImported = false, List<string>? audioTrackNames = null, List<string>? audioTrackTypes = null, bool compressed = false, string? gameExePath = null, WebcamLayer? webcam = null, List<GameMatch>? matches = null, DateTime? recordingStartedAt = null, DateTime? replayEndedAt = null, DateTime? exportedAt = null, List<SourceExcerpt>? sourceExcerpts = null, string? recoveryFingerprint = null, bool protectFromCleanup = false)
+        public static async Task<string?> CreateMetadataFile(string filePath, Content.ContentType type, string game, List<Bookmark>? bookmarks = null, string? title = null, DateTime? createdAt = null, int? igdbId = null, bool isImported = false, List<string>? audioTrackNames = null, List<string>? audioTrackTypes = null, bool compressed = false, string? gameExePath = null, WebcamLayer? webcam = null, List<GameMatch>? matches = null, DateTime? recordingStartedAt = null, DateTime? replayEndedAt = null, DateTime? exportedAt = null, List<SourceExcerpt>? sourceExcerpts = null, string? recoveryFingerprint = null, bool protectFromCleanup = false, bool finalizedRecording = false)
         {
             bookmarks ??= [];
             filePath = PathUtils.Normalize(filePath);
@@ -108,7 +108,7 @@ namespace Segra.Backend.Media
                     MetadataWriteLock.Release();
                 }
 
-                await EmbeddedMetadataService.EmbedAsync(metadataContent, prepareIndex: true);
+                await EmbeddedMetadataService.EmbedAsync(metadataContent, prepareIndex: true, finalizedRecording: finalizedRecording);
                 return metadataContent.Id;
             }
             catch (Exception ex)
@@ -953,117 +953,78 @@ namespace Segra.Backend.Media
             }
         }
 
-        public static async Task HandleAddBookmark(JsonElement message)
+        public static Task HandleAddBookmark(JsonElement message) => EditBookmark(message, delete: false);
+        public static Task HandleDeleteBookmark(JsonElement message) => EditBookmark(message, delete: true);
+
+        private static TimeSpan ReadPosition(JsonElement message)
         {
-            try
-            {
-                if (message.TryGetProperty("ContentId", out JsonElement contentIdElement) &&
-                    message.TryGetProperty("Type", out JsonElement typeElement) &&
-                    message.TryGetProperty("Time", out JsonElement timeElement) &&
-                    message.TryGetProperty("Id", out JsonElement idElement))
-                {
-                    string? contentId = contentIdElement.GetString();
-                    string? bookmarkTypeStr = typeElement.GetString();
-                    string? timeString = timeElement.GetString();
-                    int bookmarkId = idElement.GetInt32();
-
-                    if (string.IsNullOrEmpty(contentId) || string.IsNullOrEmpty(timeString))
-                    {
-                        Log.Error("Required parameters are null or empty in AddBookmark message");
-                        return;
-                    }
-
-                    BookmarkType bookmarkType = BookmarkType.Manual;
-                    if (!string.IsNullOrEmpty(bookmarkTypeStr) && Enum.TryParse<BookmarkType>(bookmarkTypeStr, out var parsedType))
-                    {
-                        bookmarkType = parsedType;
-                    }
-
-                    var contentItem = AppState.Instance.Content.FirstOrDefault(c => c.Id == contentId);
-
-                    if (contentItem == null)
-                    {
-                        Log.Error($"Content item not found for {contentId}");
-                        return;
-                    }
-
-                    var bookmark = new Bookmark
-                    {
-                        Id = bookmarkId,
-                        Type = bookmarkType,
-                        Time = TimeSpan.Parse(timeString)
-                    };
-
-                    await AddBookmarks(contentId, [bookmark]);
-                    await MessageService.SendStateToFrontend("Added bookmark");
-                }
-                else
-                {
-                    Log.Error("Required properties missing in AddBookmark message.");
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"Error handling AddBookmark: {ex.Message}");
-            }
+            if (message.TryGetProperty("TimeUs", out var us) && us.TryGetInt64(out long value)
+                && value >= 0 && value <= TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMicrosecond)
+                return TimeSpan.FromTicks(value * TimeSpan.TicksPerMicrosecond);
+            if (message.TryGetProperty("Time", out var time) && FFmpegService.TryParseMediaTime(time.GetString(), out var position))
+                return position;
+            throw new InvalidDataException("Invalid bookmark position.");
         }
 
-        public static async Task HandleDeleteBookmark(JsonElement message)
+        private static async Task EditBookmark(JsonElement message, bool delete)
         {
+            string? contentId = null;
+            int id = 0;
+            Bookmark? bookmark = null;
+            bool saved = false;
             try
             {
-                if (message.TryGetProperty("ContentId", out JsonElement contentIdElement) &&
-                    message.TryGetProperty("Id", out JsonElement idElement))
+                contentId = message.GetProperty("ContentId").GetString();
+                id = message.GetProperty("Id").GetInt32();
+                if (string.IsNullOrEmpty(contentId)) throw new InvalidDataException("Missing bookmark target.");
+                if (!delete)
                 {
-                    string? contentId = contentIdElement.GetString();
-                    int bookmarkId = idElement.GetInt32();
-
-                    if (string.IsNullOrEmpty(contentId))
-                    {
-                        Log.Error("Required parameters are null or empty in DeleteBookmark message");
-                        return;
-                    }
-
-                    var contentItem = AppState.Instance.Content.FirstOrDefault(c => c.Id == contentId);
-
-                    if (contentItem == null)
-                    {
-                        Log.Error($"Content item not found for {contentId}");
-                        return;
-                    }
-
-                    string metadataFilePath = FolderNames.GetMetadataFilePath(contentItem.Type, contentItem.Id);
-
-                    var content = await UpdateMetadataFile(metadataFilePath, c =>
-                    {
-                        if (c.Bookmarks != null)
-                        {
-                            c.Bookmarks = c.Bookmarks.Where(b => b.Id != bookmarkId).ToList();
-                        }
-                    });
-
-                    if (content == null)
-                    {
-                        return;
-                    }
-
-                    if (contentItem.Bookmarks != null)
-                    {
-                        contentItem.Bookmarks = contentItem.Bookmarks.Where(b => b.Id != bookmarkId).ToList();
-                    }
-                    EmbeddedMetadataService.Schedule(contentItem.Id);
-
-                    await MessageService.SendStateToFrontend("Deleted bookmark");
-                    Log.Information($"Deleted bookmark with id {bookmarkId} from {metadataFilePath}");
+                    var type = message.TryGetProperty("Type", out var name) && Enum.TryParse<BookmarkType>(name.GetString(), out var value)
+                        ? value : BookmarkType.Manual;
+                    bookmark = new Bookmark { Id = id, Type = type, Time = ReadPosition(message) };
                 }
-                else
+
+                var snapshot = MessageService.LiveContent;
+                Content? target;
+                if (snapshot != null && snapshot.Id == contentId)
                 {
-                    Log.Error("Required properties missing in DeleteBookmark message.");
+                    if (AppState.Instance.Recording?.EditSnapshotBookmark(snapshot, id, bookmark) == true)
+                    {
+                        saved = true;
+                        return;
+                    }
+                    // A snapshot can outlive the recording on the player's Back stack.
+                    target = AppState.Instance.Content.FirstOrDefault(c => c.Type == Content.ContentType.Session &&
+                        VideoAccess.Same(c.FilePath, snapshot.FilePath) && snapshot.RecordingStartedAt.HasValue &&
+                        c.GetRecordingStartTime() == snapshot.RecordingStartedAt);
                 }
+                else target = AppState.Instance.Content.FirstOrDefault(c => c.Id == contentId);
+                if (target == null) throw new IOException("Session is no longer available.");
+
+                using var lease = VideoAccess.TryRead(target.FilePath);
+                if (lease == null) throw new IOException("The video is being changed.");
+                var result = await UpdateMetadataFile(FolderNames.GetMetadataFilePath(target.Type, target.Id), current =>
+                {
+                    if (current.Id != target.Id || !VideoAccess.Same(current.FilePath, target.FilePath) ||
+                        current.LibraryFileIdentity != target.LibraryFileIdentity || (bookmark != null && bookmark.Time > current.Duration))
+                        throw new IOException("This video changed.");
+                    var previous = current.GetBookmarks().FirstOrDefault(b => b.Id == id);
+                    if (bookmark != null && previous != null && (previous.Time != bookmark.Time || previous.Type != bookmark.Type))
+                        throw new IOException("Bookmark id already in use.");
+                    current.ApplyBookmark(id, bookmark);
+                });
+                if (result == null) throw new IOException("The bookmark could not be saved.");
+                saved = true;
+                target.ApplyBookmark(id, bookmark);
+                if (snapshot?.Id == contentId) snapshot.ApplyBookmark(id, bookmark);
+                AppState.Instance.NotifyContentUpdated();
+                EmbeddedMetadataService.Schedule(target.Id);
             }
-            catch (Exception ex)
+            catch (Exception ex) { Log.Warning(ex, "Unable to update bookmark {Id} on {ContentId}", id, contentId); }
+            finally
             {
-                Log.Error($"Error handling DeleteBookmark: {ex.Message}");
+                await MessageService.SendFrontendMessage("BookmarkEditResult", new { contentId, id, delete, bookmark, saved });
+                if (saved) await MessageService.SendStateToFrontend("Edited bookmark");
             }
         }
 

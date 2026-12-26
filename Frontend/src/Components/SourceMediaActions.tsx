@@ -32,7 +32,7 @@ export default function SourceMediaActions({
 }: SourceMediaActionsProps) {
   const { content, recording } = useAppState();
   const settings = useSettings();
-  const { opening, openSnapshot } = useRecordingSnapshot();
+  const { opening, openSnapshot, failure } = useRecordingSnapshot();
   const { previousVideoId, openLinkedMedia } = useSelectedVideo();
   const { segments, addSegment, setActiveSegmentId } = useSegments();
   const isClip = bookmarkType === BookmarkType.ClipSaved;
@@ -122,8 +122,13 @@ export default function SourceMediaActions({
         onClick={() => openSource(false)}
       >
         <Film size={20} />
-        {opening ? 'Opening…' : 'Open Full Session'}
+        {opening ? 'Opening…' : failure ? 'Retry Full Session' : 'Open Full Session'}
       </Button>
+      {failure && (
+        <div role="alert" className="max-w-60 px-3 text-xs text-warning">
+          {failure}
+        </div>
+      )}
       {isClip && (
         <Button
           variant="menu"

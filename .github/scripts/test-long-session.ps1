@@ -40,6 +40,110 @@ try {
     & $ffmpeg -nostdin -loglevel error -i $thumbnail -vf 'scale=1:1,format=gray' -frames:v 1 -f rawvideo $pixel
     if ($LASTEXITCODE -or [IO.File]::ReadAllBytes($pixel)[0] -lt 200) { throw 'Expected a white thumbnail after hour 24' }
     Write-Host 'Long-session durations and thumbnail seek passed.'
+    $flags = [Reflection.BindingFlags]'Static,NonPublic'
+    $progress = $service.GetMethod('TryReadProgress',$flags)
+    foreach ($us in [long]86400010000,97975820000,360001120000) {
+        $parameters = [object[]]@("out_time_us=$us",[double]0)
+        if (!$progress.Invoke($null,$parameters) -or [math]::Abs($parameters[1] - $us / 1000000.0) -gt 0.000001) {
+            throw "Wrong FFmpeg progress at $us"
+        }
+    }
+
+    $files = $assembly.GetType('Segra.Backend.Media.ContentService',$true)
+    $state = $assembly.GetType('Segra.Backend.Core.Models.AppState',$true)::Instance
+    $messages = $assembly.GetType('Segra.Backend.App.MessageService',$true)
+    $settingsType = $assembly.GetType('Segra.Backend.Core.Models.Settings',$true)
+    $settings = $settingsType::Instance
+    $settings.BeginBulkUpdate()
+    $root = Join-Path $fixture 'library'
+    $cache = Join-Path $fixture 'cache'
+    $settingsType.GetField('_contentFolder','Instance,NonPublic').SetValue($settings,$root.Replace('\','/'))
+    $settings.CacheFolder = $cache
+    if ([IO.Path]::GetFullPath($settings.ContentFolder) -ne $root -or [IO.Path]::GetFullPath($settings.CacheFolder) -ne $cache) { throw 'Fixture escaped' }
+    $folder = [IO.Directory]::CreateDirectory((Join-Path $root 'Full Sessions')).FullName
+    $path = Join-Path $folder 'example.mp4'
+    [IO.File]::Copy($video,$path)
+    $session = $assembly.GetType('Segra.Backend.Core.Models.Content+ContentType',$true)::Session
+    $id = $files::CreateMetadataFile($path,$session,'Example').GetAwaiter().GetResult()
+    if (!$id) { throw 'Long video not indexed' }
+    $loader = $assembly.GetType('Segra.Backend.Core.SettingsService',$true)
+    $embed = $assembly.GetType('Segra.Backend.Media.EmbeddedMetadataService',$true)
+    [void]$loader::LoadContentFromFolderIntoState($false,$false).GetAwaiter().GetResult()
+    function Invoke-Bookmark($Parameters, [switch]$Delete) {
+        $message = [Text.Json.JsonDocument]::Parse([string]($Parameters | ConvertTo-Json -Compress)).RootElement.Clone()
+        if ($Delete) { [void]$files::HandleDeleteBookmark($message).GetAwaiter().GetResult() }
+        else { [void]$files::HandleAddBookmark($message).GetAwaiter().GetResult() }
+    }
+    $index = 0
+    foreach ($stamp in '23:59:59.999','24:00:00.000','27:12:55.820','1.03:12:55.820','53:59:59.500') {
+        Invoke-Bookmark @{ContentId=$id;Type='Manual';Time=$stamp;Id=(++$index)}
+    }
+    Invoke-Bookmark @{ContentId=$id;Type='Manual';TimeUs=[long]97975820123;Id=6}
+    Invoke-Bookmark @{ContentId=$id;Type='Manual';Time='24:65:00';Id=7}
+    [void]$embed::FlushAsync().GetAwaiter().GetResult()
+    [void]$loader::LoadContentFromFolderIntoState($false,$false).GetAwaiter().GetResult()
+    foreach ($item in $state.Content[0],$embed::ReadAsync($path).GetAwaiter().GetResult()) {
+        $marks = @($item.Bookmarks | Sort-Object Id)
+        if ($marks.Count -ne 6 -or $marks[1].Time.TotalHours -ne 24 -or $marks[2].Time -ne $marks[3].Time -or
+            $marks[4].Time.TotalSeconds -ne 194399.5 -or $marks[5].Time.Ticks -ne 979758201230) {
+            throw 'Long bookmark was lost, rounded or wrapped'
+        }
+    }
+    Write-Host 'FFmpeg progress up to 100h and confirmed bookmarks through 53:59:59.500 passed.'
+
+    # Test the player snapshot on the second file of an active session.
+    $rec = [Activator]::CreateInstance($assembly.GetType('Segra.Backend.Core.Models.Recording',$true))
+    $rec.StartTime = [datetime]::UtcNow.AddHours(-28)
+    $rec.FilePath = $path
+    $rec.FileName = 'example.mp4'
+    $rec.Game = 'Example'
+    $next = Join-Path $folder 'split.mp4'
+    $rec.AddSplitFile($next,[timespan]::FromHours(27))
+    $snap = [Activator]::CreateInstance($assembly.GetType('Segra.Backend.Core.Models.Content',$true))
+    $snap.Id = 'live-example'
+    $snap.FilePath = $next
+    $snap.Duration = [timespan]::FromMinutes(55)
+    $snap.RecordingStartedAt = $rec.StartTime.AddHours(27)
+    $state.GetType().GetField('_recording','Instance,NonPublic').SetValue($state,$rec)
+    $messages.GetProperty('LiveContent').SetValue($null,$snap)
+    Invoke-Bookmark @{ContentId=$snap.Id;Type='Manual';TimeUs=2500000;Id=17}
+    if ($rec.GetBookmarks().Count -ne 1 -or $rec.GetBookmarks()[0].Time.TotalSeconds -ne 97202.5 -or
+        $snap.Bookmarks[0].Time.TotalSeconds -ne 2.5 -or $rec.GetBookmarks()[0].Id -ne 17) { throw 'Wrong live session clock' }
+    Invoke-Bookmark @{ContentId=$snap.Id;Id=17} -Delete
+    if ($rec.GetBookmarks().Count -or $snap.Bookmarks.Count) { throw 'Live bookmark removal failed' }
+    $rec.AddSplitFile((Join-Path $folder 'later.mp4'),[timespan]::FromHours(28))
+    Invoke-Bookmark @{ContentId=$snap.Id;Type='Manual';TimeUs=3000000;Id=18}
+    if ($rec.GetBookmarks().Count) { throw 'Stale snapshot affected a new part' }
+    Write-Host 'Live bookmark creation, split offsets, removal and stale-snapshot rejection passed.'
+
+    $live = $assembly.GetType('Segra.Backend.Media.LiveMp4',$true)
+    $patch = $live.GetMethod('PatchDuration',$flags)
+    foreach ($offset in 16,20) {
+        $header = [byte[]]::new(100)
+        $header[3]=3; $header[7]=7; $header[11]=9; $header[15]=11; $header[$offset+4]=13
+        $wide = $patch.Invoke($null,@($header,[int]$offset,[uint64]5079040000))
+        if ($wide.Length -ne 112 -or $wide[0] -ne 1 -or $wide[3] -ne 3 -or $wide[11] -ne 7 -or
+            $wide[19] -ne 9 -or $wide[23] -ne 11 -or $wide[$offset+16] -ne 13 -or
+            [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt64($wide,$offset+8)) -ne 5079040000) { throw '64-bit MP4 header conversion failed' }
+    }
+    # 32 hours of 44.1 kHz AAC with the low 32 bits of the sample count in mdhd.
+    function Set-U32([byte[]]$Buffer,[int]$Offset,[long]$Value) {
+        [Array]::Copy([BitConverter]::GetBytes([Net.IPAddress]::HostToNetworkOrder([int]$Value)),0,$Buffer,$Offset,4)
+    }
+    $audio = [byte[]]::new(36)
+    $audio[0]=1
+    Set-U32 $audio 20 44100
+    Set-U32 $audio 28 (115200L * 44100 - 4294967296)
+    $stts = [byte[]]::new(16)
+    Set-U32 $stts 4 1
+    Set-U32 $stts 8 4961250
+    Set-U32 $stts 12 1024
+    $fix = $embed.GetMethod('ReconcileAudioDuration',$flags)
+    $updated = $fix.Invoke($null,@($audio,$stts,[uint32]4961250,[double]115200))
+    if ([Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt64($updated,24)) -ne 115200L * 44100 -or
+        $null -ne $fix.Invoke($null,@($audio,$stts,[uint32]4961249,[double]115200)) -or
+        $null -ne $fix.Invoke($null,@($audio,$stts,[uint32]4961250,[double]115203))) { throw 'Audio duration reconciliation failed' }
+    Write-Host '64-bit MP4 clocks and exact OBS duration wrap passed.'
 } finally {
     [Environment]::CurrentDirectory = $previous
     if ([IO.Path]::GetDirectoryName($fixture) -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -and

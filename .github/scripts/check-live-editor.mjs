@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+
+export async function checkLiveEditor(page, session) {
+  const receive = (method, content) => page.evaluate(([method, content]) => {
+    window.dispatchEvent(new CustomEvent("websocket-message", { detail: { method, content } }));
+  }, [method, content]);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const sent = async (method, index = 0) => {
+    const job = await page.waitForFunction(([method, index]) =>
+      window.testMessages.filter(m => m.Method === method)[index], [method, index], {timeout: 5000});
+    return (await job.jsonValue()).Parameters;
+  };
+  await page.goto("http://editor.test/");
+  await page.locator('[data-content-id="session"]').waitFor();
+  const file = {
+    recoveryId: "interrupted", fileName: "interrupted.mp4", filePath: "X:/interrupted.mp4",
+    type: "Session", typeLabel: "Full Session", fileSize: "2 MB", detectedGame: "Fixture",
+  };
+  const prompt = { files: [file], totalCount: 1 };
+  await receive("RecoveryPrompt", prompt);
+  await button("Recover a copy").click();
+  assert.equal((await sent("RecoveryConfirm")).action, "recover");
+  assert.ok(await button("Working…").isDisabled());
+  await receive("RecoveryPrompt", { ...prompt, files: [{ ...file, working: true }] });
+  await receive("RecoveryResult", { recoveryId: file.recoveryId, success: false, error: "No complete fragments" });
+  await page.getByText("No complete fragments").waitFor();
+  await button("Delete original").click();
+  await page.getByText("Permanently delete the interrupted original?").waitFor();
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await button("Retry recovery").click();
+  assert.equal((await sent("RecoveryConfirm", 1)).action, "recover");
+  await receive("RecoveryResult", { recoveryId: file.recoveryId, success: true });
+  await page.locator("dialog .modal-header").waitFor({ state: "detached" });
+
+  const recording = { game: "Live example", fileName: "live", filePath: "X:/live.mp4",
+    startTime: new Date().toISOString(), bookmarks: [], isUsingGameHook: true };
+  await receive("State", { recording, content: [session] });
+  const rec = page.getByText("REC", { exact: true });
+  await rec.waitFor();
+  await receive("LiveThumbnailReady", { filePath: recording.filePath, available: false });
+  await page.getByText(/Preview is black/).waitFor();
+  await receive("LiveThumbnailReady", { filePath: recording.filePath, available: true });
+  await page.getByText(/Preview is black/).waitFor({state:"detached"});
+  await rec.click();
+  const first = await sent("OpenRecordingSnapshot");
+  await receive("RecordingSnapshotFailed", {requestId: first.requestId, message:"Not enough complete frames"});
+  await page.getByText("Not enough complete frames").waitFor();
+  await button("Retry").click();
+  const second = await sent("OpenRecordingSnapshot",1);
+  assert.notEqual(first.requestId, second.requestId);
+  await receive("RecordingSnapshotReady", {requestId:first.requestId, session});
+  const snapshot = {...session, ...recording, id:"live-test", type:"Session"};
+  await receive("RecordingSnapshotReady", {requestId:second.requestId,session:snapshot});
+  await page.waitForFunction(() => document.querySelector("video")?.readyState >= 2);
+  await page.locator("video").first().evaluate(async video => {
+    video.pause();
+    const done = new Promise(resolve => video.addEventListener("seeked",resolve,{once:true}));
+    video.currentTime = 2.5;
+    await done;
+  });
+  await button("Add bookmark").click();
+  const edit = await sent("AddBookmark");
+  assert.equal(edit.ContentId, snapshot.id);
+  assert.equal(edit.TimeUs, 2500000);
+  const marker = page.locator(`[data-bookmark-control="${edit.Id}"]`);
+  assert.equal(await marker.count(),0);
+  await receive("BookmarkEditResult",{contentId:snapshot.id,id:edit.Id,saved:false});
+  await page.getByText("Could not save bookmark").waitFor();
+  await button("Retry").click();
+  assert.deepEqual(await sent("AddBookmark",1),edit);
+  await receive("BookmarkEditResult",{contentId:snapshot.id,id:edit.Id,saved:true,bookmark:{id:edit.Id,type:"Manual",time:"00:00:02.5000000"}});
+  await marker.waitFor();
+  console.log("Recovery acknowledgments, reconnect, failed live open, retry and live bookmarks passed.");
+}

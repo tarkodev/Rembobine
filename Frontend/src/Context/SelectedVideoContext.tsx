@@ -4,6 +4,7 @@ import {
   useState,
   ReactNode,
   useCallback,
+  useEffect,
   useRef,
   type RefObject,
 } from 'react';
@@ -51,6 +52,33 @@ const SelectedVideoContext = createContext<SelectedVideoContextProps | undefined
 export const SelectedVideoProvider = ({ children }: { children: ReactNode }) => {
   const [selection, setSelection] = useState<VideoSelection>({ video: null, playlist: [] });
   const videoRef = useRef<HTMLVideoElement>(null);
+
+  // A live snapshot is absent from the regular library State message. Keep
+  // its confirmed edits even when it is on the Back stack.
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const { method, content } = (event as CustomEvent).detail;
+      if (
+        method !== 'BookmarkEditResult' ||
+        !content.saved ||
+        !content.contentId?.startsWith('live-')
+      )
+        return;
+      function update(current: VideoSelection): VideoSelection {
+        if (current.video?.id === content.contentId && current.video) {
+          const bookmarks = current.video.bookmarks.filter((b) => b.id !== content.id);
+          if (!content.delete) bookmarks.push(content.bookmark);
+          return { ...current, video: { ...current.video, bookmarks } };
+        }
+        if (!current.previous) return current;
+        const previous = update(current.previous);
+        return previous === current.previous ? current : { ...current, previous };
+      }
+      setSelection(update);
+    };
+    window.addEventListener('websocket-message', receive);
+    return () => window.removeEventListener('websocket-message', receive);
+  }, []);
 
   const setSelectedVideo = useCallback((video: Content | null, list?: string[]) => {
     const paused = videoRef.current?.paused;

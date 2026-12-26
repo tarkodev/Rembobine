@@ -38,7 +38,6 @@ namespace Segra.Backend.Recorder
         {
             lock (_pendingRecoveries)
             {
-                if (_pendingRecoveries.Count == 0) return Task.CompletedTask;
                 var files = _pendingRecoveries.Select(pair => new
                 {
                     recoveryId = pair.Key,

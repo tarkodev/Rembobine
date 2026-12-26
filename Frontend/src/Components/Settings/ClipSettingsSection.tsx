@@ -411,11 +411,12 @@ export default function ClipSettingsSection({
         <div>
           <div className="font-semibold">Quick Cut</div>
           <div className="text-sm opacity-70 mt-0.5">
-            Saves clips almost instantly. The video stays exactly as it was recorded.
+            Copies the recorded video without re-encoding when possible. Turn this off for precise
+            cuts.
           </div>
           <div className="text-sm text-warning mt-0.5">
-            Keep in mind: clips can start slightly earlier than where you cut, and it does not work
-            for clips with a webcam.
+            A clip can include up to two seconds before the selection, back to the preceding
+            keyframe. Webcam overlays require re-encoding.
           </div>
         </div>
       </label>

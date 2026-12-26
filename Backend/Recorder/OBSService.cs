@@ -2675,7 +2675,7 @@ namespace Segra.Backend.Recorder
                         }
                         else
                         {
-                            string? sessionContentId = await ContentService.CreateMetadataFile(filePath, Content.ContentType.Session, session.Game, bookmarks, igdbId: igdbId, audioTrackNames: session.AudioTrackNames, audioTrackTypes: session.AudioTrackTypes, gameExePath: session.ExePath, webcam: webcam, matches: session.GetMatches(), recordingStartedAt: session.StartTime);
+                            string? sessionContentId = await ContentService.CreateMetadataFile(filePath, Content.ContentType.Session, session.Game, bookmarks, igdbId: igdbId, audioTrackNames: session.AudioTrackNames, audioTrackTypes: session.AudioTrackTypes, gameExePath: session.ExePath, webcam: webcam, matches: session.GetMatches(), recordingStartedAt: session.StartTime, finalizedRecording: true);
                             if (sessionContentId == null)
                                 await ShowModal("Recording kept on disk", "Could not save library details. The original video and any camera recording have been kept for recovery.", "warning");
                             else

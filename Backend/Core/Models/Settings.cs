@@ -1458,6 +1458,37 @@ namespace Segra.Backend.Core.Models
         }
 
         // Saved replays keep their copies, only added bookmarks reach them
+        // Snapshot times are local to the current file, recording bookmarks
+        // live on the complete session clock. Stop or split must win atomically.
+        internal bool EditSnapshotBookmark(Content snapshot, int id, Bookmark? value)
+        {
+            Bookmark? added = null;
+            lock (_filesLock)
+                lock (_bookmarksLock)
+                {
+                    var (path, start) = CurrentFile;
+                    if (path == null || !VideoAccess.Same(path, snapshot.FilePath) || EndTime != null || _linkedBookmarksClosed ||
+                        (snapshot.RecordingStartedAt is DateTime clock && clock.ToUniversalTime() != StartTime.ToUniversalTime() + start)) return false;
+                    var existing = Bookmarks.FirstOrDefault(b => b.Id == id);
+                    if (value == null)
+                    {
+                        if (existing == null || existing.Time < start || existing.Time - start > snapshot.Duration) return false;
+                        Bookmarks.Remove(existing);
+                    }
+                    else
+                    {
+                        if (value.Time < TimeSpan.Zero || value.Time > snapshot.Duration) return false;
+                        if (existing != null) return existing.Time == start + value.Time && existing.Type == value.Type;
+                        added = value.AtTime(start + value.Time, preserveId: true);
+                        Bookmarks.Add(added);
+                    }
+                    snapshot.ApplyBookmark(id, value);
+                }
+            AppState.Instance.NotifyRecordingUpdated();
+            if (added != null) BookmarkAdded?.Invoke(added);
+            return true;
+        }
+
         public void UpdateBookmarks(Action<List<Bookmark>> update)
         {
             lock (_bookmarksLock)
@@ -1576,6 +1607,16 @@ namespace Segra.Backend.Core.Models
         public string Game { get; set; } = string.Empty;
         public List<Bookmark> Bookmarks { get; set; } = new List<Bookmark>();
         public List<GameMatch>? Matches { get; set; }
+
+        internal void ApplyBookmark(int id, Bookmark? value)
+        {
+            lock (_bookmarksLock)
+            {
+                Bookmarks ??= [];
+                Bookmarks.RemoveAll(b => b.Id == id);
+                if (value != null) Bookmarks.Add(value);
+            }
+        }
 
         public Bookmark[] GetBookmarks()
         {

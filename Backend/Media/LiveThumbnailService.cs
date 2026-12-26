@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 
 namespace Segra.Backend.Media
 {
-    // Captures one frame of the session being recorded for the live session card
+    // Captures a first thumbnail and refreshes it at low frequency on a visible card.
     internal static class LiveThumbnailService
     {
         private const int Width = 960;
@@ -19,6 +19,10 @@ namespace Segra.Backend.Media
         private static readonly object _lock = new();
         private static string? _filePath;
         private static byte[]? _jpeg;
+#if WINDOWS
+        private static long _lastCheck;
+        private static int _refreshing;
+#endif
 
         public static void OnRecordingStarted(Recording recording)
         {
@@ -29,6 +33,9 @@ namespace Segra.Backend.Media
             {
                 _filePath = filePath;
                 _jpeg = null;
+#if WINDOWS
+                _lastCheck = Environment.TickCount64;
+#endif
             }
             _ = Task.Run(() => CaptureLoop(recording, filePath));
         }
@@ -37,6 +44,34 @@ namespace Segra.Backend.Media
         {
             lock (_lock)
                 return _filePath != null && LiveMp4.SamePath(_filePath, filePath) ? _jpeg : null;
+        }
+
+        public static void Refresh(string path)
+        {
+#if WINDOWS
+            var recording = AppState.Instance.Recording;
+            if (recording?.FilePath is not string filePath || !LiveMp4.SamePath(filePath, path)) return;
+            lock (_lock)
+            {
+                if (Environment.TickCount64 - _lastCheck < 12000 || Interlocked.Exchange(ref _refreshing, 1) != 0) return;
+                _lastCheck = Environment.TickCount64;
+            }
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (!ReferenceEquals(AppState.Instance.Recording, recording)) return;
+                    byte[]? jpeg = await TryCapture(filePath);
+                    lock (_lock)
+                    {
+                        if (!ReferenceEquals(AppState.Instance.Recording, recording) || _filePath != filePath) return;
+                        _jpeg = jpeg;
+                    }
+                    await MessageService.SendFrontendMessage("LiveThumbnailReady", new { filePath, available = jpeg != null });
+                }
+                finally { Interlocked.Exchange(ref _refreshing, 0); }
+            });
+#endif
         }
 
         private static async Task CaptureLoop(Recording recording, string filePath)
@@ -56,6 +91,9 @@ namespace Segra.Backend.Media
                     await MessageService.SendFrontendMessage("LiveThumbnailReady", new { filePath });
                     return;
                 }
+                if (attempt == 20)
+                    await MessageService.SendFrontendMessage("LiveThumbnailReady", new { filePath, available = false });
+                lock (_lock) { if (_jpeg != null) return; }
                 await Task.Delay(attempt < 20 ? 500 : 5000);
             }
         }

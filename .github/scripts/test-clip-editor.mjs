@@ -1,6 +1,7 @@
 // Run after building Frontend. Requires Playwright and ffmpeg on PATH.
 // PW_ENTRY can point to a local playwright/index.mjs; BROWSER_PATH selects a Chromium executable.
 import assert from "node:assert/strict";
+import { checkLiveEditor } from "./check-live-editor.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -82,6 +83,7 @@ try {
       JSON.stringify({
         airplaneMode: true,
         confirmBeforeDeleting: true,
+        showLiveSessionCard: true,
         showBookmarksInFullscreen: true,
         highlightPaddingBefore: 4,
         highlightPaddingAfter: 2,
@@ -1353,6 +1355,7 @@ try {
     ),
     [["X:/0.png", "X:/1.png"]],
   );
+  await checkLiveEditor(page, session);
   assert.deepEqual(errors, []);
   console.log(
     "Clip editor, bookmarks, playback, screenshot navigation and batch selection passed.",

@@ -83,8 +83,10 @@ export function GeneralMessagesProvider({ children }: { children: ReactNode }) {
       }
 
       if (isRecoveryPromptMessage(message)) {
-        if (modalOpenRef.current && !recoveryOpen.current)
-          pendingRecovery.current = message.content;
+        // An open recovery modal consumes this snapshot itself on reconnect.
+        if (recoveryOpen.current) return;
+        if (!message.content.files.length) pendingRecovery.current = null;
+        else if (modalOpenRef.current) pendingRecovery.current = message.content;
         else openRecoveryPromptModal(message.content);
       }
     };

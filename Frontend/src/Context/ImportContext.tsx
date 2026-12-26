@@ -44,6 +44,12 @@ export function ImportProvider({ children }: { children: ReactNode }) {
         if (status === 'done' || status === 'error') {
           setTimeout(() => {
             setImports((prev) => {
+              if (
+                prev[id]?.currentFileIndex !== currentFileIndex ||
+                prev[id]?.status !== status ||
+                prev[id]?.fileName !== fileName
+              )
+                return prev;
               const newImports = { ...prev };
               delete newImports[id];
               return newImports;

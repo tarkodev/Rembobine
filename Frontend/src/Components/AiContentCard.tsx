@@ -1,4 +1,5 @@
 import { getContentFileUrl } from '../Utils/FileUtils';
+import { timeStringToSeconds } from '../Utils/NumberUtils';
 import React, { useEffect, useState, useRef, useMemo, memo } from 'react';
 import { AiProgress } from '../Models/types';
 
@@ -13,17 +14,6 @@ const VideoBackground = memo(({ videoUrl, bookmarks }: VideoBackgroundProps) => 
   const videoRef = useRef<HTMLVideoElement>(null);
   const endTimeRef = useRef<number>(0);
 
-  // Convert time string (HH:MM:SS) to seconds
-  const timeToSeconds = (timeStr: string): number => {
-    const parts = timeStr.split(':').map(Number);
-    if (parts.length === 3) {
-      return parts[0] * 3600 + parts[1] * 60 + parts[2];
-    } else if (parts.length === 2) {
-      return parts[0] * 60 + parts[1];
-    }
-    return parts[0];
-  };
-
   // Handle video playback of bookmarks
   useEffect(() => {
     if (!videoRef.current || bookmarks.length === 0) {
@@ -35,8 +25,8 @@ const VideoBackground = memo(({ videoUrl, bookmarks }: VideoBackgroundProps) => 
     }
 
     const video = videoRef.current;
-    const currentKill = bookmarks[currentKillIndex];
-    const killTime = timeToSeconds(currentKill.time);
+    const currentKill = bookmarks[currentKillIndex % bookmarks.length];
+    const killTime = timeStringToSeconds(currentKill.time);
     const startTime = Math.max(0, killTime - 5); // 5 seconds before
     const endTime = killTime + 5; // 5 seconds after
 
@@ -45,7 +35,7 @@ const VideoBackground = memo(({ videoUrl, bookmarks }: VideoBackgroundProps) => 
     // Seek to the start time
     video.currentTime = startTime;
     video.play().catch((err) => console.error('Video play error:', err));
-  }, [currentKillIndex]);
+  }, [currentKillIndex, bookmarks, videoUrl]);
 
   // Separate effect for timeupdate listener to avoid re-creating it
   useEffect(() => {
