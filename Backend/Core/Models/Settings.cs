@@ -1357,6 +1357,9 @@ namespace Segra.Backend.Core.Models
         [JsonPropertyName("captureUnavailable")]
         public bool CaptureUnavailable { get; set; }
 
+        [JsonPropertyName("captureBlack")]
+        public bool CaptureBlack { get; set; }
+
         [JsonPropertyName("replayUnavailable")]
         public bool ReplayUnavailable { get; set; }
 

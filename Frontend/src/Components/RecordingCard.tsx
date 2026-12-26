@@ -472,12 +472,19 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
           </p>
         )}
 
-        {!preRecording && (recording?.captureUnavailable || recording?.replayUnavailable) && (
-          <div className="relative z-10 mt-1 text-xs text-warning" role="status">
-            {recording.captureUnavailable && <p>Game video lost. Waiting for the game window.</p>}
-            {recording.replayUnavailable && <p>Session active. Replay unavailable.</p>}
-          </div>
-        )}
+        {!preRecording &&
+          (recording?.captureUnavailable ||
+            recording?.captureBlack ||
+            recording?.replayUnavailable) && (
+            <div className="relative z-10 mt-1 text-xs text-warning" role="status">
+              {recording.captureUnavailable ? (
+                <p>Game video lost. Waiting for the game window.</p>
+              ) : (
+                recording.captureBlack && <p>Black video detected. Check the live preview.</p>
+              )}
+              {recording.replayUnavailable && <p>Session active. Replay unavailable.</p>}
+            </div>
+          )}
 
         {!preRecording && replayStatus && (
           <p role="status" className="relative z-10 mt-1 text-xs text-gray-300">

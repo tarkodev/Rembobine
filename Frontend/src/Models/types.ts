@@ -208,6 +208,7 @@ export interface Recording {
   filePath?: string;
   outputAudio?: 'desktop' | 'fallback' | 'game' | 'waiting' | 'none';
   captureUnavailable?: boolean;
+  captureBlack?: boolean;
   replayUnavailable?: boolean;
   isUsingGameHook: boolean;
   isUsingWindowCapture: boolean;

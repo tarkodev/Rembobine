@@ -2287,6 +2287,9 @@ namespace Segra.Backend.Recorder
             });
             TryStartAccessory("preview", () => RecordingPreviewService.OnRecordingStarted((uint)eff.FrameRate));
             TryStartAccessory("thumbnail", () => LiveThumbnailService.OnRecordingStarted(active));
+#if WINDOWS
+            TryStartAccessory("black frame check", () => StartBlackChecks(active));
+#endif
             TryStartAccessory("tray", () => PlatformServices.Tray.SetRecording(true));
 
             Log.Information("Recording started: " + videoOutputPath);
@@ -2980,6 +2983,9 @@ namespace Segra.Backend.Recorder
         // Caller holds _recorderLock.
         private static void DisposeRecording()
         {
+#if WINDOWS
+            StopBlackChecks();
+#endif
             DisposeOutput();
             DisposeSources();
             DisposeEncoders();

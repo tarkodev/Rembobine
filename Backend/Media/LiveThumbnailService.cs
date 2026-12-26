@@ -127,12 +127,13 @@ namespace Segra.Backend.Media
 
         private static async Task CaptureLoop(Recording recording, string filePath)
         {
-            // Give loading screens ten seconds. After that, a dark screen must
-            // not keep scheduling full-resolution GPU readbacks in the tray.
-            for (int attempt = 0; attempt <= 20; attempt++)
+            // Back off expensive thumbnail reads on loading screens. The
+            // recorder's small health sample is independent of this JPEG.
+            int[] delays = [0, 500, 1000, 2000, 3000, 3500];
+            for (int attempt = 0; attempt < delays.Length; attempt++)
             {
-                if (await Capture(recording, filePath, reportFailure: attempt == 20)) return;
-                if (attempt < 20) await Task.Delay(500);
+                if (delays[attempt] > 0) await Task.Delay(delays[attempt]);
+                if (await Capture(recording, filePath, reportFailure: attempt == delays.Length - 1)) return;
             }
         }
 

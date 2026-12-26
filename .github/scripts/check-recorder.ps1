@@ -52,6 +52,32 @@ if ($IsWindows) {
     } finally { $preview::OnRecordingStopped() }
     Write-Output 'Preview toggle, stale visibility guards and subscription-free hidden state passed.'
 }
+$signal = [Activator]::CreateInstance((Get-BackendType 'Recorder.BlackFrameMonitor'))
+foreach ($ms in 0,5000,10000) {
+    if ($signal.Observe($true,$ms)) {throw 'Loading screen triggered an alert'}
+}
+if ($signal.Observe($null,15000) -or $signal.Observe($true,20000) -or $signal.Observe($true,40000)) {
+    throw 'Missing or sparse samples counted as continuous black'
+}
+foreach ($ms in 45000,50000) {
+    if ($signal.Observe($true,$ms)) {throw 'Early black warning'}
+}
+if (!$signal.Observe($true,55000) -or !$signal.Active -or $signal.Observe($true,60000)) {
+    throw 'Sustained black was missed or retried twice'
+}
+[void]$signal.Observe($false,65000)
+if (!$signal.Active) {throw 'A single flash cleared the warning'}
+[void]$signal.Observe($false,70000)
+if ($signal.Active) {throw 'Black warning did not clear'}
+foreach ($ms in 75000,80000,85000,90000) {
+    if ($signal.Observe($true,$ms)) {throw 'Rapidly repeating black triggered a second retry'}
+}
+[void]$signal.Observe($false,95000)
+[void]$signal.Observe($false,100000)
+foreach ($ms in 180000,185000,190000) { [void]$signal.Observe($true,$ms) }
+if (!$signal.Observe($true,195000)) {throw 'A later blackout was ignored'}
+'Short loading screens, missing samples, sustained black, cooldown and recovery passed.'
+
 $history = [Activator]::CreateInstance((Get-BackendType 'Media.LiveThumbnailService+History'))
 $frame = [byte[]]@(1,2,3)
 foreach ($now in 0,15000,30000,45000) { $history.Observe($frame,[NullString]::Value,$now) }

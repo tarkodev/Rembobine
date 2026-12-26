@@ -81,6 +81,11 @@ export async function checkLiveEditor(page, session) {
   await receive("RecordingPreviewState", {enabled:false});
   await visibility(false, shown);
   console.log("The live preview stops when hidden, ignores stale images and resumes on return.");
+  await receive("State", { recording: {...recording, captureBlack:true}, content:[session] });
+  const blackWarning = page.getByText("Black video detected. Check the live preview.");
+  await blackWarning.waitFor();
+  await receive("State", { recording, content:[session] });
+  await blackWarning.waitFor({state:"hidden"});
   await receive("State", { recording: {...recording, captureUnavailable:true, replayUnavailable:true, outputAudio:"fallback"}, content: [session] });
   await page.getByText("Session active. Replay unavailable.").waitFor();
   await page.getByText(/Game video lost/).waitFor();
