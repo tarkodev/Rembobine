@@ -31,6 +31,7 @@ export interface Content {
   igdbId?: number;
   gameExePath?: string;
   isImported: boolean;
+  protectFromCleanup?: boolean;
   compressed: boolean;
   audioTrackNames?: string[];
   audioTrackTypes?: AudioTrackType[];

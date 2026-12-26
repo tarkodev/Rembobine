@@ -119,7 +119,9 @@ internal sealed class LibraryFolderSync : IDisposable
     {
         string normalized = PathUtils.Normalize(path);
         return PathComparer.Equals(normalized, AppState.Instance.Recording?.FilePath)
+            || AppState.Instance.Recording?.GetFiles().Any(f => PathComparer.Equals(PathUtils.Normalize(f.Path), normalized)) == true
             || PathComparer.Equals(normalized, OBSService.FinishingSession?.FilePath)
+            || OBSService.FinishingSession?.GetFiles().Any(f => PathComparer.Equals(PathUtils.Normalize(f.Path), normalized)) == true
             || MatchSplitService.IsPendingDeletion(normalized);
     }
 

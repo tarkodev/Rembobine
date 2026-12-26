@@ -371,7 +371,7 @@ namespace Segra.Backend.Recorder
                 string? bufferId = await ContentService.CreateMetadataFile(savedPath, Content.ContentType.Buffer, request.Game, igdbId: request.IgdbId, audioTrackNames: request.AudioTrackNames, audioTrackTypes: request.AudioTrackTypes, gameExePath: request.ExePath, webcam: webcam, replayEndedAt: requestedAt);
                 bookmark?.Complete(bufferId);
                 if (bufferId == null)
-                    ContentService.DeleteWebcamFile(webcam?.FilePath);
+                    await ShowModal("Replay kept on disk", "Could not save the replay details. The original video and any camera recording have been kept.", "warning");
                 await ContentService.CreateThumbnail(savedPath, Content.ContentType.Buffer, bufferId);
                 await ContentService.CreateWaveformFile(savedPath, Content.ContentType.Buffer, bufferId);
 
@@ -2520,12 +2520,13 @@ namespace Segra.Backend.Recorder
                     {
                         if (!ReferenceEquals(discard, AppState.Instance.Recording) || discard.EndTime != null ||
                             string.IsNullOrEmpty(discard.FilePath)) return;
-                        if (!TryBeginDiscard(discard.FilePath))
+                        string currentPath = discard.CurrentFile.Path ?? discard.FilePath;
+                        if (!TryBeginDiscard(currentPath))
                         {
                             _ = ShowModal("Recording in use", "Finish exporting your clip and close this recording in the player before discarding it.", "warning");
                             return;
                         }
-                        reservedPath = discard.FilePath;
+                        reservedPath = currentPath;
                         if (discard.Pid is int pid) GameDetectionService.PauseAutoRecording(pid, remember: true);
                         CancelPendingStart();
                     }
@@ -2616,8 +2617,11 @@ namespace Segra.Backend.Recorder
         private static async Task DeleteDiscardedSession(Recording session)
         {
             await session.FinishLinkedBookmarksAsync();
-            File.Delete(session.FilePath!);
-            ContentService.DeleteWebcamFile(session.Webcam?.FilePath);
+            string path = session.CurrentFile.Path ?? throw new IOException("Missing recording path.");
+            if (!VideoFile.IsManaged(path, Content.ContentType.Session) || !await VideoAccess.DrainCaches(path)
+                || VideoFile.Inspect(path) is not { } stamp || !VideoFile.RemoveUnindexed(path, stamp))
+                throw new IOException("Unable to remove the stopped recording.");
+            if (session.GetFiles().Count == 1) ContentService.DeleteWebcamFile(session.Webcam?.FilePath);
         }
 
         // Runs outside the recorder lock so a new recording can start meanwhile
@@ -2673,7 +2677,7 @@ namespace Segra.Backend.Recorder
                         {
                             string? sessionContentId = await ContentService.CreateMetadataFile(filePath, Content.ContentType.Session, session.Game, bookmarks, igdbId: igdbId, audioTrackNames: session.AudioTrackNames, audioTrackTypes: session.AudioTrackTypes, gameExePath: session.ExePath, webcam: webcam, matches: session.GetMatches(), recordingStartedAt: session.StartTime);
                             if (sessionContentId == null)
-                                ContentService.DeleteWebcamFile(webcam?.FilePath);
+                                await ShowModal("Recording kept on disk", "Could not save library details. The original video and any camera recording have been kept for recovery.", "warning");
                             else
                                 savedSessions.Add(new(sessionContentId, bookmarks));
                             await ContentService.CreateThumbnail(filePath, Content.ContentType.Session, sessionContentId);
@@ -4148,7 +4152,7 @@ namespace Segra.Backend.Recorder
 
         // Free-space threshold at which we stop recording: enough to cover one check interval of
         // writing (with margin) plus a finalization buffer, never below the absolute floor.
-        private static long GetRecordingFreeSpaceThresholdBytes()
+        internal static long GetRecordingFreeSpaceThresholdBytes()
         {
             long intervalSeconds = DiskSpaceCheckIntervalMs / 1000;
             long perIntervalWithMargin = (long)(EstimateRecordingBytesPerSecond() * intervalSeconds * 1.5);

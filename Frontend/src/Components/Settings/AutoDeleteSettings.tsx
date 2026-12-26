@@ -22,7 +22,7 @@ const findExpired = (content: Content[], rule: Rule) => {
   if (!rule.enabled) return [];
   const cutoff = Date.now() - rule.days * DAY_MS;
   return content.filter((c) => {
-    if (c.isImported) return false;
+    if (c.isImported || c.protectFromCleanup) return false;
     if (!rule.includeClips && c.type !== 'Session' && c.type !== 'Buffer') return false;
     const created = Date.parse(c.exportedAt ?? c.createdAt);
     return !isNaN(created) && created < cutoff;

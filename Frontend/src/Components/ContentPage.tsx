@@ -65,6 +65,9 @@ export default function ContentPage({
   const importSnapshotRef = useRef<Set<string> | null>(null);
 
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
+  const [deleting, setDeleting] = useState(false);
+  const [failedDeletes, setFailedDeletes] = useState<string[]>([]);
+  const deleteBatch = useRef<Set<string> | null>(null);
   const [highlightedContentId, setHighlightedContentId] = useState<string | null>(null);
   const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -165,7 +168,7 @@ export default function ContentPage({
   );
 
   const handleDeleteSelected = useCallback(() => {
-    if (selectedItems.size === 0) return;
+    if (selectedItems.size === 0 || deleteBatch.current) return;
 
     const ids = Array.from(selectedItems);
 
@@ -174,8 +177,9 @@ export default function ContentPage({
       title: `Delete ${count} ${count === 1 ? 'item' : 'items'}?`,
       description: `Are you sure you want to permanently delete the selected ${count === 1 ? 'item' : `${count} items`}?\n\nThis action cannot be undone.`,
       onConfirm: () => {
+        deleteBatch.current = new Set(ids);
+        setDeleting(true);
         sendMessageToBackend('DeleteMultipleContent', { Ids: ids });
-        setSelectedItems(new Set());
       },
     });
   }, [selectedItems, confirmDelete]);
@@ -197,12 +201,31 @@ export default function ContentPage({
 
   useEffect(() => {
     const handleMergeCheck = (event: CustomEvent<{ method: string; content: any }>) => {
+      if (event.detail.method === 'DeleteMultipleContentResult' && deleteBatch.current) {
+        const { deleted, failed } = event.detail.content as { deleted: string[]; failed: string[] };
+        if (![...deleted, ...failed].some((id) => deleteBatch.current?.has(id))) return;
+        deleteBatch.current = null;
+        setDeleting(false);
+        setFailedDeletes(failed);
+        setSelectedItems((current) => new Set([...current].filter((id) => !deleted.includes(id))));
+        return;
+      }
       if (event.detail.method !== 'MergeCheck') return;
       const { ids, fast } = event.detail.content as { ids: string[]; fast: boolean };
       setMergeChecks((prev) => ({ ...prev, [[...ids].sort().join(',')]: fast }));
     };
+    // A reconnect sends a fresh library. Don't leave Delete disabled if the reply was lost.
+    const reconnected = (event: Event) => {
+      if ((event as CustomEvent).detail.method !== 'AppVersion') return;
+      deleteBatch.current = null;
+      setDeleting(false);
+    };
+    window.addEventListener('websocket-message', reconnected);
     window.addEventListener('websocket-message', handleMergeCheck as EventListener);
-    return () => window.removeEventListener('websocket-message', handleMergeCheck as EventListener);
+    return () => {
+      window.removeEventListener('websocket-message', reconnected);
+      window.removeEventListener('websocket-message', handleMergeCheck as EventListener);
+    };
   }, []);
 
   // Re-encoding hours of video takes far too long, so sessions only merge when they can be copied
@@ -432,6 +455,10 @@ export default function ContentPage({
 
       <GallerySelectionBar
         count={selectedItems.size}
+        deleting={deleting}
+        retry={
+          selectedItems.size > 0 && [...selectedItems].every((id) => failedDeletes.includes(id))
+        }
         dragging={marqueeRect !== null}
         onDelete={handleDeleteSelected}
         onCancel={() => setSelectedItems(new Set())}

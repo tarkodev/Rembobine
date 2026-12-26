@@ -48,6 +48,8 @@ namespace Segra.Backend.App
             "pong",
             "RecordingPreviewState",
             "RecordingPreviewFrame",
+            "DeleteMultipleContentResult",
+            "DeleteContentFailed",
             "WaveformCreated",
             "WaveformProgress",
             "MigrationStatus"
@@ -154,9 +156,11 @@ namespace Segra.Backend.App
                         case "CreateClip":
                             root.TryGetProperty("Parameters", out JsonElement clipParameterElement);
                             var live = LiveContent;
-                            bool usesLive = live != null && clipParameterElement.TryGetProperty("Segments", out var parts) &&
-                                parts.EnumerateArray().Any(part => part.GetProperty("contentId").GetString() == live.Id);
-                            if (!QueueSourceRead(usesLive ? live!.FilePath : null, () => HandleCreateClip(clipParameterElement)))
+                            var sourceIds = clipParameterElement.GetProperty("Segments").EnumerateArray()
+                                .Select(part => part.GetProperty("contentId").GetString()).ToHashSet();
+                            var sources = AppState.Instance.Content.Where(c => sourceIds.Contains(c.Id)).Select(c => c.FilePath).ToList();
+                            if (live != null && sourceIds.Contains(live.Id)) sources.Add(live.FilePath);
+                            if (!QueueSourceReads(sources, () => HandleCreateClip(clipParameterElement)))
                                 await ShowModal("Source unavailable", "Recording is being discarded.", "error");
                             break;
                         case "OpenRecordingSnapshot":
@@ -164,7 +168,10 @@ namespace Segra.Backend.App
                             string snapshotPath = snapshotParams.GetProperty("filePath").GetString()!;
                             int snapshotRequestId = snapshotParams.GetProperty("requestId").GetInt32();
                             double bookmarkTime = snapshotParams.TryGetProperty("bookmarkTime", out var time) ? time.GetDouble() : 0;
-                            if (!QueueSourceRead(snapshotPath, () => HandleOpenRecordingSnapshot(snapshotPath, snapshotRequestId, bookmarkTime)))
+                            var snapshotRecording = AppState.Instance.Recording?.FilePath == snapshotPath
+                                ? AppState.Instance.Recording : OBSService.FinishingSession;
+                            var snapshotSource = snapshotRecording?.FilePath == snapshotPath ? snapshotRecording?.CurrentFile.Path : null;
+                            if (!QueueSourceReads([snapshotPath, snapshotSource ?? snapshotPath], () => HandleOpenRecordingSnapshot(snapshotPath, snapshotRequestId, bookmarkTime)))
                                 await SendFrontendMessage("RecordingSnapshotFailed", new { requestId = snapshotRequestId, message = "Recording is being discarded." });
                             break;
                         case "VideoViewState":
@@ -172,12 +179,15 @@ namespace Segra.Backend.App
                                 videoViewElement.TryGetProperty("FilePath", out JsonElement videoViewPathElement) &&
                                 videoViewElement.TryGetProperty("Open", out JsonElement videoViewOpenElement))
                             {
-                                HandleVideoViewState(videoViewPathElement.GetString(), videoViewOpenElement.GetBoolean());
+                                if (!ApplyViewSnapshot(videoViewElement))
+                                    HandleVideoViewState(videoViewPathElement.GetString(), videoViewOpenElement.GetBoolean());
                             }
                             break;
                         case "MergeContent":
                             root.TryGetProperty("Parameters", out JsonElement mergeParameterElement);
-                            _ = Task.Run(() => HandleMergeContent(mergeParameterElement));
+                            if (!QueueSourceReads(FindContents(ReadIds(mergeParameterElement)).Select(c => c.FilePath),
+                                () => HandleMergeContent(mergeParameterElement)))
+                                await ShowModal("Source unavailable", "A selected video is being changed.", "error");
                             break;
                         case "CheckMerge":
                             root.TryGetProperty("Parameters", out JsonElement checkMergeParameterElement);
@@ -278,7 +288,10 @@ namespace Segra.Backend.App
                             break;
                         case "UploadContent":
                             root.TryGetProperty("Parameters", out JsonElement uploadContentParameterElement);
-                            _ = Task.Run(() => UploadService.HandleUploadContent(uploadContentParameterElement));
+                            string? uploadId = uploadContentParameterElement.GetProperty("Id").GetString();
+                            if (!QueueSourceRead(AppState.Instance.Content.FirstOrDefault(c => c.Id == uploadId)?.FilePath,
+                                () => UploadService.HandleUploadContent(uploadContentParameterElement)))
+                                await ShowModal("Source unavailable", "Video is being changed.", "error");
                             break;
                         case "CancelUpload":
                             if (root.TryGetProperty("Parameters", out var cancelUploadParams) &&
@@ -330,7 +343,8 @@ namespace Segra.Backend.App
                             {
                                 string compressedSourcePath = copyCompressedFilePath.GetString()!;
                                 int maxSizeMb = copyCompressedMaxSizeMb.GetInt32();
-                                _ = Task.Run(() => CompressionService.CopyCompressedToClipboard(compressedSourcePath, maxSizeMb));
+                                if (!QueueSourceRead(compressedSourcePath, () => CompressionService.CopyCompressedToClipboard(compressedSourcePath, maxSizeMb)))
+                                    await ShowModal("Source unavailable", "Video is being changed.", "error");
                             }
                             else
                             {
@@ -402,6 +416,43 @@ namespace Segra.Backend.App
                         case "RefreshWebcams":
                             _ = Task.Run(AppState.Instance.UpdateWebcams);
                             break;
+                        case "PreviewQuota":
+                            var preview = root.GetProperty("Parameters");
+                            var request = preview.GetProperty("requestId").GetString();
+                            try
+                            {
+                                var plan = StorageService.PreviewQuota(preview.GetProperty("limitGb").GetInt32(),
+                                    preview.GetProperty("excludeReplayBufferFromStorageLimit").GetBoolean(),
+                                    preview.GetProperty("excludeClipsFromStorageLimit").GetBoolean());
+                                await SendFrontendMessage("QuotaPreview", new { requestId = request, plan });
+                            }
+                            catch (Exception ex)
+                            {
+                                Log.Warning(ex, "Unable to preview storage cleanup");
+                                await SendFrontendMessage("QuotaPreview", new { requestId = request, error = true });
+                            }
+                            break;
+                        case "SetCleanupProtection":
+                            var change = root.GetProperty("Parameters");
+                            var protectId = change.GetProperty("Id").GetString();
+                            var item = AppState.Instance.Content.FirstOrDefault(c => c.Id == protectId);
+                            if (item != null)
+                            {
+                                using var input = VideoAccess.TryRead(item.FilePath);
+                                var saved = input == null ? null : await ContentService.UpdateMetadataFile(FolderNames.GetMetadataFilePath(item.Type, item.Id), c =>
+                                {
+                                    if (!VideoAccess.Same(c.FilePath, item.FilePath) || c.Id != item.Id) throw new IOException("Video has changed.");
+                                    c.ProtectFromCleanup = change.GetProperty("Protect").GetBoolean();
+                                });
+                                if (saved != null)
+                                {
+                                    item.ProtectFromCleanup = saved.ProtectFromCleanup;
+                                    AppState.Instance.NotifyContentUpdated();
+                                    await SendStateToFrontend("Changed automatic cleanup protection");
+                                }
+                                else await ShowModal("Could not change protection", "The video is being changed. Refresh the library and try again.", "warning");
+                            }
+                            break;
                         case "RefreshStorageStats":
                             StorageService.UpdateRecordingDriveSpaceInState();
                             break;
@@ -410,10 +461,7 @@ namespace Segra.Backend.App
                             break;
                         case "NewConnection":
                             Log.Information("NewConnection command received.");
-                            // A reloaded frontend has no open views
-                            lock (_viewCounts)
-                                _viewCounts.Clear();
-                            MatchSplitService.DeletePendingOriginal();
+                            if (root.TryGetProperty("Parameters", out var reconnect)) ApplyViewSnapshot(reconnect);
 
                             // Sent over Photino's channel when the socket opens, so it can arrive before the socket is registered
                             await WaitForConnectionAsync(ConnectGraceMs);
@@ -587,7 +635,7 @@ namespace Segra.Backend.App
                     if (!await ContentService.DeleteContent(content.FilePath, content.Type, content.Id))
                     {
                         await SendFrontendMessage("DeleteContentFailed", new { id });
-                        await ShowModal("Could not delete video", "Check that the file is writable and close any other app using it, then try again.", "error");
+                        await ShowModal("Could not delete video", $"“{content.FileName}” may have changed, be locked or still be used by an export. Check the original file and try again.", "error");
                     }
                 }
                 else
@@ -612,32 +660,26 @@ namespace Segra.Backend.App
                 return;
             }
 
-            // Use bulk update to prevent multiple frontend updates
-            Settings.Instance._isBulkUpdating = true;
-            try
+            var deleted = new List<string>();
+            var failed = new List<string>();
+            var names = new List<string>();
+            var library = AppState.Instance.Content.ToLookup(c => c.Id);
+            foreach (string id in idsElement.EnumerateArray().Select(e => e.GetString()).OfType<string>().Distinct())
             {
-                foreach (var idElement in idsElement.EnumerateArray())
+                var content = library[id].FirstOrDefault();
+                if (content != null && await ContentService.RemoveVideo(content.FilePath, content.Type, id, content.LibraryFileIdentity))
                 {
-                    string id = idElement.GetString()!;
-                    Content? content = AppState.Instance.Content.FirstOrDefault(c => c.Id == id);
-
-                    if (content != null && !string.IsNullOrEmpty(content.FilePath))
-                    {
-                        await ContentService.DeleteContent(content.FilePath, content.Type, content.Id, reloadState: false);
-                        Log.Information($"Deleted content: {content.FileName}");
-                    }
-                    else
-                    {
-                        Log.Warning($"Content not found in state for deletion: {id}");
-                    }
+                    deleted.Add(id);
+                    continue;
                 }
+                failed.Add(id);
+                if (content != null && names.Count < 4) names.Add(content.FileName);
             }
-            finally
-            {
-                Settings.Instance._isBulkUpdating = false;
-                // Reload content and send single update to frontend
-                await SettingsService.LoadContentFromFolderIntoState(true);
-            }
+            await SettingsService.LoadContentFromFolderIntoState(true);
+            await SendFrontendMessage("DeleteMultipleContentResult", new { deleted, failed });
+            if (failed.Count > 0)
+                await ShowModal("Some videos were kept",
+                    $"Deleted {deleted.Count} of {failed.Count + deleted.Count}. {failed.Count} could not be deleted.\n\n{string.Join("\n", names)}\n\nCheck for a running export, a changed file or a lock in another app. Retry the remaining selection.", "warning");
         }
 
         public static async Task StartWebsocket()
@@ -1056,78 +1098,75 @@ namespace Segra.Backend.App
         // The session being recorded as last opened, so clips can be made from it
         public static Content? LiveContent { get; private set; }
 
-        // Open views per file. Messages are handled concurrently, so a count stays right in any order.
-        private static readonly Dictionary<string, int> _viewCounts = new(StringComparer.OrdinalIgnoreCase);
-        // A snapshot sent to the player that hasn't reported its view yet
+        private static readonly HashSet<string> _views = new(VideoAccess.Paths);
+        private static long _viewRevision;
         private static string? _openingFilePath;
-        private static readonly Dictionary<string, int> _liveReaders = new(StringComparer.OrdinalIgnoreCase);
-        private static readonly HashSet<string> _discarding = new(StringComparer.OrdinalIgnoreCase);
 
-        // Reserve the source before queuing work, including the gap before the player reports its view.
-        private static bool QueueSourceRead(string? path, Func<Task> read)
+        private static bool QueueSourceRead(string? path, Func<Task> read) =>
+            QueueSourceReads(string.IsNullOrEmpty(path) ? [] : [path], read);
+
+        private static bool QueueSourceReads(IEnumerable<string> paths, Func<Task> read)
         {
-            if (string.IsNullOrEmpty(path))
-            {
-                _ = Task.Run(read);
-                return true;
-            }
-            string key = PathUtils.Normalize(path);
-            lock (_viewCounts)
-            {
-                if (_discarding.Contains(key)) return false;
-                _liveReaders[key] = _liveReaders.GetValueOrDefault(key) + 1;
-            }
+            var reservation = VideoAccess.TryRead(paths);
+            if (reservation == null) return false;
             _ = Task.Run(async () =>
             {
-                try { await read(); }
-                finally
+                using (reservation)
                 {
-                    lock (_viewCounts)
-                        if (--_liveReaders[key] == 0) _liveReaders.Remove(key);
+                    try { await read(); }
+                    catch (Exception ex) { Log.Error(ex, "Unable to complete a reserved video operation"); }
                 }
             });
             return true;
         }
 
-        internal static bool TryBeginDiscard(string path)
-        {
-            lock (_viewCounts)
-                return !IsViewing(path) && !_liveReaders.ContainsKey(path) && _discarding.Add(path);
-        }
-
-        internal static void EndDiscard(string path)
-        {
-            lock (_viewCounts) _discarding.Remove(path);
-        }
+        internal static bool TryBeginDiscard(string path) => VideoAccess.TryBeginChange(path);
+        internal static void EndDiscard(string path) => VideoAccess.EndChange(path);
 
         public static bool IsViewing(string filePath)
         {
-            string key = PathUtils.Normalize(filePath);
-            lock (_viewCounts)
-                return _viewCounts.GetValueOrDefault(key) > 0 || (_openingFilePath != null && string.Equals(_openingFilePath, key, StringComparison.OrdinalIgnoreCase));
+            string key = VideoAccess.Key(filePath);
+            lock (VideoAccess.Gate)
+                return _views.Contains(key) || VideoAccess.Paths.Equals(_openingFilePath, key);
         }
 
+        private static bool ApplyViewSnapshot(JsonElement message)
+        {
+            if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("Views", out var views)
+                || !message.TryGetProperty("ViewRevision", out var revision)) return false;
+            var files = views.EnumerateArray().Select(v => VideoAccess.Key(v.GetString()!)).ToHashSet(VideoAccess.Paths);
+            bool closed;
+            lock (VideoAccess.Gate)
+            {
+                if (revision.GetInt64() <= _viewRevision) return true;
+                _viewRevision = revision.GetInt64();
+                closed = !_views.IsSubsetOf(files);
+                _views.Clear();
+                _views.UnionWith(files);
+                if (_openingFilePath != null && files.Contains(_openingFilePath)) _openingFilePath = null;
+            }
+            if (closed) OnViewClosed();
+            return true;
+        }
+
+        // Compatibility with a player opened before a frontend reload.
         private static void HandleVideoViewState(string? filePath, bool open)
         {
-            if (string.IsNullOrEmpty(filePath))
-                return;
-            string key = PathUtils.Normalize(filePath);
-            lock (_viewCounts)
+            if (string.IsNullOrEmpty(filePath)) return;
+            string key = VideoAccess.Key(filePath);
+            lock (VideoAccess.Gate)
             {
-                if (string.Equals(_openingFilePath, key, StringComparison.OrdinalIgnoreCase))
-                    _openingFilePath = null;
-                int count = _viewCounts.GetValueOrDefault(key) + (open ? 1 : -1);
-                if (count == 0)
-                    _viewCounts.Remove(key);
-                else
-                    _viewCounts[key] = count;
+                if (VideoAccess.Paths.Equals(_openingFilePath, key)) _openingFilePath = null;
+                if (open) _views.Add(key);
+                else _views.Remove(key);
             }
-            if (!open)
-            {
-                // Waits out a remount of the same view before deleting
-                _ = Task.Delay(2000).ContinueWith(_ => MatchSplitService.DeletePendingOriginal());
-                BackgroundWork.ScheduleMemoryRelease();
-            }
+            if (!open) OnViewClosed();
+        }
+
+        private static void OnViewClosed()
+        {
+            _ = Task.Delay(2000).ContinueWith(_ => MatchSplitService.DeletePendingOriginal());
+            BackgroundWork.ScheduleMemoryRelease();
         }
 
         // Builds a normal MP4 index for the in-progress Hybrid MP4 session, served without copying the file.
@@ -1208,10 +1247,10 @@ namespace Segra.Backend.App
                     AudioTrackNames = recording.AudioTrackNames,
                     AudioTrackTypes = recording.AudioTrackTypes,
                 };
-                lock (_viewCounts)
+                lock (VideoAccess.Gate)
                 {
                     LiveContent = content;
-                    _openingFilePath = PathUtils.Normalize(source);
+                    _openingFilePath = VideoAccess.Key(source);
                 }
                 await SendFrontendMessage("RecordingSnapshotReady", new { requestId, session = content });
                 _ = ReleaseUnopenedSnapshot(content);
@@ -1232,7 +1271,7 @@ namespace Segra.Backend.App
         private static async Task ReleaseUnopenedSnapshot(Content snapshot)
         {
             await Task.Delay(TimeSpan.FromSeconds(10));
-            lock (_viewCounts)
+            lock (VideoAccess.Gate)
             {
                 if (_openingFilePath == null || !ReferenceEquals(LiveContent, snapshot))
                     return;
@@ -1328,7 +1367,8 @@ namespace Segra.Backend.App
             List<Content> contents = FindContents(ids);
             if (contents.Count != ids.Count)
             {
-                Log.Warning($"{ids.Count - contents.Count} of the videos to merge were not found in state");
+                await ShowModal("Merge failed", "A selected video is no longer available. Review the selection and try again.", "error");
+                return;
             }
 
             if (contents.Count > 0 && contents.All(c => c.Type == Content.ContentType.Session))

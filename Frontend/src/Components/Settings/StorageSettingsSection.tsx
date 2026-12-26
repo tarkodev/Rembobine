@@ -5,6 +5,7 @@ import { Settings as SettingsType } from '../../Models/types';
 import { sendMessageToBackend } from '../../Utils/MessageUtils';
 import { clampInt } from '../../Utils/NumberUtils';
 import { useModal } from '../../Context/ModalContext';
+import QuotaPreviewModal from './QuotaPreviewModal';
 import ConfirmationModal from '../ConfirmationModal';
 import Button from '../Button';
 import MigrationFlow from '../MigrationFlow';
@@ -143,11 +144,13 @@ export default function StorageSettingsSection({
     }
 
     openModal(
-      <ConfirmationModal
-        title="Storage Limit Warning"
-        description={`The storage limit (${limitGb} GB) is lower than the storage counted toward it (${countedGb.toFixed(2)} GB).\n\nOlder recordings may be automatically deleted to free up space.\n\nDo you want to apply this limit?`}
-        confirmText="Apply Limit"
-        cancelText="Cancel"
+      <QuotaPreviewModal
+        limitGb={limitGb}
+        exclusions={{
+          excludeReplayBufferFromStorageLimit: settings.excludeReplayBufferFromStorageLimit,
+          excludeClipsFromStorageLimit: settings.excludeClipsFromStorageLimit,
+          ...exclusions,
+        }}
         onConfirm={() => {
           onConfirm();
           closeModal();
@@ -295,10 +298,11 @@ export default function StorageSettingsSection({
           </div>
           <div className="mt-1 px-1 text-xs opacity-70 leading-snug">
             {settings.unlimitedStorage
-              ? 'Nothing is deleted to free up space. Recording stops when the drive is almost full.'
+              ? 'Recording stops when the drive is almost full. The age rule below is independent.'
               : settings.excludeReplayBufferFromStorageLimit
-                ? 'Older sessions are deleted to stay under the limit.'
-                : 'Older sessions and replay buffers are deleted to stay under the limit.'}
+                ? 'Only older sessions can be deleted for space, including during recording.'
+                : 'Older sessions and replays can be deleted for space, including during recording.'}{' '}
+            Imports and protected videos are kept. Right-click a gallery card to protect it.
           </div>
         </div>
 

@@ -25,6 +25,8 @@ export function GallerySelectionCheckbox({
 interface GallerySelectionBarProps {
   count: number;
   dragging: boolean;
+  deleting?: boolean;
+  retry?: boolean;
   onDelete: () => void;
   onCancel: () => void;
   children?: ReactNode;
@@ -33,6 +35,8 @@ interface GallerySelectionBarProps {
 export function GallerySelectionBar({
   count,
   dragging,
+  deleting,
+  retry,
   onDelete,
   onCancel,
   children,
@@ -50,8 +54,8 @@ export function GallerySelectionBar({
         >
           <span className="text-sm text-gray-300">{count} Selected</span>
           {children}
-          <Button variant="danger" size="sm" className="h-8" onClick={onDelete}>
-            <Trash2 size={16} /> Delete
+          <Button variant="danger" size="sm" className="h-8" disabled={deleting} onClick={onDelete}>
+            <Trash2 size={16} /> {deleting ? 'Deleting…' : retry ? 'Retry delete' : 'Delete'}
           </Button>
           <Button variant="primary" size="sm" className="h-8" onClick={onCancel}>
             Cancel

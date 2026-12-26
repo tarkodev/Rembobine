@@ -106,7 +106,8 @@ export default function PreferencesSection({ settings, updateSettings }: Prefere
     {
       key: 'confirmBeforeDeleting',
       label: 'Confirm Before Deleting',
-      description: 'Asks before videos, recovered recordings or game paths are deleted.',
+      description:
+        'Ask before deleting from the gallery (including selected items and keyboard shortcuts), recovery or game paths. The player always asks for a second click.',
     },
     {
       key: 'pauseAtSegmentEnd',

@@ -457,7 +457,14 @@ namespace Segra.Backend.Media
         /// <summary>
         /// Runs ffmpeg and returns stdout as byte array (useful for piping images)
         /// </summary>
-        public static async Task<byte[]> RunAndCaptureOutput(IEnumerable<string> arguments)
+        private static CancellationTokenRegistration StopWhenCancelled(Process child, CancellationToken token) =>
+            token.Register(() =>
+            {
+                try { if (!child.HasExited) child.Kill(); }
+                catch (Exception ex) { Log.Debug(ex, "FFmpeg was already exiting"); }
+            });
+
+        public static async Task<byte[]> RunAndCaptureOutput(IEnumerable<string> arguments, CancellationToken token = default)
         {
             if (!FFmpegExists())
             {
@@ -480,7 +487,9 @@ namespace Segra.Backend.Media
 
             using (var ffmpegProcess = new Process { StartInfo = processInfo })
             {
+                token.ThrowIfCancellationRequested();
                 ffmpegProcess.Start();
+                using var stop = StopWhenCancelled(ffmpegProcess, token);
 
                 // Read streams concurrently to prevent deadlocks from full buffers, using BaseStream for raw binary
                 using var ms = new MemoryStream();
@@ -489,6 +498,7 @@ namespace Segra.Backend.Media
 
                 await Task.WhenAll(stdoutTask, stderrTask);
                 await ffmpegProcess.WaitForExitAsync();
+                token.ThrowIfCancellationRequested();
 
                 string ffmpegStdErr = stderrTask.Result;
 
@@ -505,7 +515,7 @@ namespace Segra.Backend.Media
         /// <summary>
         /// Runs ffmpeg to get metadata and returns stderr output
         /// </summary>
-        public static async Task<string> GetMetadata(string inputFilePath, int timeoutSeconds = 2)
+        public static async Task<string> GetMetadata(string inputFilePath, int timeoutSeconds = 2, CancellationToken token = default)
         {
             if (!FFmpegExists())
             {
@@ -527,18 +537,23 @@ namespace Segra.Backend.Media
             };
 
             using var process = new Process { StartInfo = processStartInfo };
+            token.ThrowIfCancellationRequested();
             process.Start();
+            using var stop = StopWhenCancelled(process, token);
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
             try
             {
                 string output = await process.StandardError.ReadToEndAsync(cts.Token);
                 await process.WaitForExitAsync(cts.Token);
+                token.ThrowIfCancellationRequested();
                 return output;
             }
             catch (OperationCanceledException)
             {
-                try { process.Kill(); } catch { }
+                try { if (!process.HasExited) process.Kill(); } catch { }
+                await process.WaitForExitAsync();
+                token.ThrowIfCancellationRequested();
                 throw new TimeoutException($"FFmpeg metadata read timed out for: {inputFilePath}");
             }
         }
@@ -587,7 +602,7 @@ namespace Segra.Backend.Media
         /// Detects whether a video is HDR by inspecting its transfer characteristics.
         /// Returns false on any error so callers degrade gracefully to the SDR path.
         /// </summary>
-        public static async Task<bool> IsHdrVideo(string filePath)
+        public static async Task<bool> IsHdrVideo(string filePath, CancellationToken token = default)
         {
             string cacheKey = filePath;
             try { cacheKey = $"{filePath}|{File.GetLastWriteTimeUtc(filePath).Ticks}"; }
@@ -600,11 +615,12 @@ namespace Segra.Backend.Media
             {
                 // Reading the MP4 index is much faster than starting ffmpeg
                 bool isHdr = (await Mp4BoxReader.ReadVideoInfoAsync(filePath))?.IsHdr
-                             ?? ExtractIsHdr(await GetMetadata(filePath));
+                             ?? ExtractIsHdr(await GetMetadata(filePath, token: token));
+                if (_hdrCache.Count >= 512) _hdrCache.Clear();
                 _hdrCache[cacheKey] = isHdr;
                 return isHdr;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Log.Warning("Could not determine HDR status for {File}: {Message}", filePath, ex.Message);
                 return false;
@@ -757,17 +773,18 @@ namespace Segra.Backend.Media
         /// <summary>
         /// Gets video duration from a file
         /// </summary>
-        public static async Task<TimeSpan> GetVideoDuration(string videoFilePath, int maxRetries = 3, int delayMs = 2000)
+        public static async Task<TimeSpan> GetVideoDuration(string videoFilePath, int maxRetries = 3, int delayMs = 2000, CancellationToken token = default)
         {
             for (int attempt = 1; attempt <= maxRetries; attempt++)
             {
+                token.ThrowIfCancellationRequested();
                 // Reading the MP4 index is much faster than starting ffmpeg
                 if (await Mp4BoxReader.ReadVideoInfoAsync(videoFilePath) is { Duration.Ticks: > 0 } info)
                     return info.Duration;
 
                 try
                 {
-                    string metadata = await GetMetadata(videoFilePath);
+                    string metadata = await GetMetadata(videoFilePath, token: token);
                     var duration = ExtractDuration(metadata);
                     if (duration != TimeSpan.Zero)
                     {
@@ -776,14 +793,14 @@ namespace Segra.Backend.Media
 
                     Log.Warning($"Could not extract duration from {videoFilePath} (attempt {attempt}/{maxRetries}). FFmpeg output: {metadata.Substring(0, Math.Min(500, metadata.Length))}");
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     Log.Warning($"Error getting video duration for {videoFilePath} (attempt {attempt}/{maxRetries}): {ex.Message}");
                 }
 
                 if (attempt < maxRetries)
                 {
-                    await Task.Delay(delayMs);
+                    await Task.Delay(delayMs, token);
                 }
             }
 
@@ -857,16 +874,16 @@ namespace Segra.Backend.Media
         /// <summary>
         /// Generates a thumbnail from a video at the midpoint, falling back to other positions when the frame is black
         /// </summary>
-        public static async Task CreateThumbnailFile(string inputFilePath, string outputFilePath, int width = 960, int quality = 6)
+        public static async Task CreateThumbnailFile(string inputFilePath, string outputFilePath, int width = 960, int quality = 6, CancellationToken token = default)
         {
-            TimeSpan duration = await GetVideoDuration(inputFilePath);
+            TimeSpan duration = await GetVideoDuration(inputFilePath, token: token);
 
             if (duration == TimeSpan.Zero)
             {
                 throw new Exception("Video duration is not available.");
             }
 
-            bool isHdr = await IsHdrVideo(inputFilePath);
+            bool isHdr = await IsHdrVideo(inputFilePath, token);
 
             foreach (double position in _thumbnailPositions)
             {
@@ -887,7 +904,7 @@ namespace Segra.Backend.Media
                     "-f", "rawvideo",
                     "pipe:1"
                 };
-                byte[] gray = await RunAndCaptureOutput(arguments);
+                byte[] gray = await RunAndCaptureOutput(arguments, token);
 
                 double meanLuma = gray.Length > 0 ? gray.Average(b => (double)b) : 255;
                 if (meanLuma >= _blackFrameLumaThreshold)
@@ -902,7 +919,7 @@ namespace Segra.Backend.Media
         /// When audioStreamCount is above 1, mixes that many streams together via amix so
         /// the waveform represents every audio device. Otherwise only the first audio stream is decoded.
         /// </summary>
-        public static async Task StreamPcmAudio(string inputFilePath, Func<Stream, Task> consumePcm, int sampleRate = 11025, int audioStreamCount = 1)
+        public static async Task StreamPcmAudio(string inputFilePath, Func<Stream, Task> consumePcm, int sampleRate = 11025, int audioStreamCount = 1, CancellationToken token = default)
         {
             if (!FFmpegExists())
             {
@@ -955,13 +972,16 @@ namespace Segra.Backend.Media
                 if (!string.IsNullOrEmpty(e.Data)) errors.Add(e.Data);
             };
 
+            token.ThrowIfCancellationRequested();
             process.Start();
+            using var stop = StopWhenCancelled(process, token);
             process.BeginErrorReadLine();
 
             try
             {
                 await consumePcm(process.StandardOutput.BaseStream);
                 await process.WaitForExitAsync();
+                token.ThrowIfCancellationRequested();
 
                 if (process.ExitCode != 0)
                 {
@@ -971,6 +991,8 @@ namespace Segra.Backend.Media
             catch
             {
                 try { if (!process.HasExited) process.Kill(); } catch { }
+                await process.WaitForExitAsync();
+                token.ThrowIfCancellationRequested();
                 throw;
             }
         }

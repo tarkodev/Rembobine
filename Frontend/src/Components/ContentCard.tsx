@@ -15,6 +15,8 @@ import UploadModal from './UploadModal';
 import {
   Upload,
   FolderOpen,
+  ShieldCheck,
+  ShieldOff,
   PenLine,
   Trash2,
   Ellipsis,
@@ -429,9 +431,10 @@ export default function ContentCard({
     (document.activeElement as HTMLElement | null)?.blur();
     window.dispatchEvent(new Event('segra:close-content-context-menus'));
 
-    const menuWidth = 208;
+    const menuWidth = 232;
     const actionCount =
       3 +
+      (content && !content.isImported ? 1 : 0) +
       (enableAccountAndSharing && (type === 'Clip' || type === 'Highlight') ? 1 : 0) +
       (type === 'Clip' || type === 'Highlight' || type === 'Buffer' ? 1 : 0) +
       (type === 'Session' && enableAi ? 1 : 0) +
@@ -482,6 +485,25 @@ export default function ContentCard({
       {content && type === 'Session' && enableAi && (
         <li>
           <VideoProcessingAction video={content} onSelect={closeMenu} />
+        </li>
+      )}
+      {content && !content.isImported && (
+        <li>
+          <Button
+            variant="menu"
+            onClick={() => {
+              closeMenu();
+              sendMessageToBackend('SetCleanupProtection', {
+                Id: content.id,
+                Protect: !content.protectFromCleanup,
+              });
+            }}
+          >
+            {content.protectFromCleanup ? <ShieldOff size={20} /> : <ShieldCheck size={20} />}
+            <span>
+              {content.protectFromCleanup ? 'Allow auto-delete' : 'Protect from auto-delete'}
+            </span>
+          </Button>
         </li>
       )}
       <li>

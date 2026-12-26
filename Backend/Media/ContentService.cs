@@ -519,6 +519,9 @@ namespace Segra.Backend.Media
 
         public static async Task CreateThumbnail(string filePath, Content.ContentType type, string? id)
         {
+            using var job = VideoAccess.TryStartCache(filePath);
+            if (job == null || !File.Exists(filePath)) return;
+            string? temp = null;
             try
             {
                 if (string.IsNullOrEmpty(id))
@@ -541,13 +544,25 @@ namespace Segra.Backend.Media
                     return;
                 }
 
-                await FFmpegService.CreateThumbnailFile(filePath, thumbnailFilePath);
+                temp = $"{thumbnailFilePath}.{Guid.NewGuid():N}.tmp.jpeg";
+                await FFmpegService.CreateThumbnailFile(filePath, temp, token: job.Token);
+                job.Token.ThrowIfCancellationRequested();
+                File.Move(temp, thumbnailFilePath, true);
                 Log.Information($"Thumbnail successfully created at: {thumbnailFilePath}");
             }
+            catch (OperationCanceledException) when (job.Token.IsCancellationRequested) { }
             catch (Exception ex)
             {
                 Log.Error($"Error creating thumbnail: {ex.Message}");
             }
+            finally { RemoveTemp(temp); }
+        }
+
+        private static void RemoveTemp(string? temp)
+        {
+            if (temp == null) return;
+            try { File.Delete(temp); }
+            catch (Exception ex) { Log.Warning(ex, "Unable to clean up cache file {Path}", temp); }
         }
 
         private static readonly ConcurrentDictionary<(Content.ContentType, string), int> WaveformProgress = new();
@@ -560,6 +575,10 @@ namespace Segra.Backend.Media
 
         public static async Task CreateWaveformFile(string videoFilePath, Content.ContentType type, string? id)
         {
+            using var job = VideoAccess.TryStartCache(videoFilePath);
+            if (job == null) return;
+            var token = job.Token;
+            string? waveformJsonPathTemp = null;
             bool started = false;
             try
             {
@@ -596,7 +615,7 @@ namespace Segra.Backend.Media
                     _ = SendProgress(percent);
                 }
                 await SendProgress(0);
-                string waveformJsonPathTemp = PathUtils.Combine(waveformFolderPath, $"{id}.peaks.temp.json");
+                waveformJsonPathTemp = PathUtils.Combine(waveformFolderPath, $"{id}.{Guid.NewGuid():N}.peaks.tmp");
                 string waveformJsonPath = FolderNames.GetWaveformFilePath(type, id);
 
                 // Decode audio to raw mono 16-bit PCM at a modest sample rate for efficiency.
@@ -608,11 +627,11 @@ namespace Segra.Backend.Media
 
                 var audioTrackNames = await Mp4BoxReader.ReadAudioTrackNamesAsync(videoFilePath);
                 int audioStreamCount = audioTrackNames is not { Count: > 0 } || audioTrackNames[0] == "Full Mix" ? 1 : audioTrackNames.Count;
-                var duration = await FFmpegService.GetVideoDuration(videoFilePath, maxRetries: 1);
+                var duration = await FFmpegService.GetVideoDuration(videoFilePath, maxRetries: 1, token: token);
 
                 // Stream PCM directly from FFmpeg and compute min/max pairs as 8-bit integers
                 // similar to audiowaveform output, without writing a temporary PCM file to disk.
-                var data = new List<int>();
+                var data = new List<sbyte>();
                 long samplesRead = 0;
                 short min16 = short.MaxValue;
                 short max16 = short.MinValue;
@@ -626,8 +645,8 @@ namespace Segra.Backend.Media
                     // Clamp to [-128,127]
                     min8 = Math.Max(-128, Math.Min(127, min8));
                     max8 = Math.Max(-128, Math.Min(127, max8));
-                    data.Add(min8);
-                    data.Add(max8);
+                    data.Add((sbyte)min8);
+                    data.Add((sbyte)max8);
                     min16 = short.MaxValue;
                     max16 = short.MinValue;
                     blockCount = 0;
@@ -649,7 +668,7 @@ namespace Segra.Backend.Media
                         byte carry = 0;
                         int read;
 
-                        while ((read = await pcmStream.ReadAsync(buffer)) > 0)
+                        while ((read = await pcmStream.ReadAsync(buffer, token)) > 0)
                         {
                             int offset = 0;
                             if (hasCarry)
@@ -678,27 +697,9 @@ namespace Segra.Backend.Media
                     {
                         ArrayPool<byte>.Shared.Return(buffer);
                     }
-                }, sampleRate, audioStreamCount);
+                }, sampleRate, audioStreamCount, token);
 
                 Report(99);
-                if (samplesRead == 0)
-                {
-                    Log.Warning("No audio samples found when generating waveform peaks.");
-                    var emptyJson = new
-                    {
-                        version = 2,
-                        channels = 1,
-                        sample_rate = sampleRate,
-                        samples_per_pixel = 1,
-                        bits = 8,
-                        length = 0,
-                        data = Array.Empty<int>()
-                    };
-                    await File.WriteAllTextAsync(waveformJsonPathTemp, JsonSerializer.Serialize(emptyJson));
-                    File.Move(waveformJsonPathTemp, waveformJsonPath, true);
-                    return;
-                }
-
                 if (blockCount > 0) FlushBlock();
 
                 var wrapper = new
@@ -711,18 +712,21 @@ namespace Segra.Backend.Media
                     length = data.Count,
                     data
                 };
-                var json = JsonSerializer.Serialize(wrapper);
-                await File.WriteAllTextAsync(waveformJsonPathTemp, json);
+                await using (var output = new FileStream(waveformJsonPathTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
+                    await JsonSerializer.SerializeAsync(output, wrapper, cancellationToken: token);
+                token.ThrowIfCancellationRequested();
                 File.Move(waveformJsonPathTemp, waveformJsonPath, true);
                 Log.Information($"Waveform JSON successfully created at: {waveformJsonPath}");
                 await MessageService.SendFrontendMessage("WaveformCreated", new { id, type = type.ToString() });
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception ex)
             {
                 Log.Error($"Error creating waveform JSON: {ex.Message}");
             }
             finally
             {
+                RemoveTemp(waveformJsonPathTemp);
                 if (started)
                 {
                     WaveformProgress.TryRemove((type, id!), out _);
@@ -746,144 +750,94 @@ namespace Segra.Backend.Media
 
         public static async Task<bool> DeleteContent(string filePath, Content.ContentType type, string? id, bool sendToFrontend = true, bool reloadState = true, bool replacingOriginal = false)
         {
-            bool videoRemoved = false;
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(filePath)) return false;
+            var expected = AppState.Instance.Content.FirstOrDefault(c => c.Id == id && c.Type == type);
             try
             {
-                if (string.IsNullOrWhiteSpace(filePath))
-                {
-                    Log.Warning("DeleteClip called with an invalid file path.");
-                    return false;
-                }
-
-                string normalizedFilePath = PathUtils.Normalize(Path.GetFullPath(filePath));
-
-                string? videoDirectory = Path.GetDirectoryName(normalizedFilePath);
-                if (File.Exists(normalizedFilePath))
-                {
-                    int maxRetries = 3;
-                    for (int i = 0; i < maxRetries; i++)
-                    {
-                        try
-                        {
-                            File.Delete(normalizedFilePath);
-                            Log.Information($"Video file deleted: {normalizedFilePath}");
-                            break;
-                        }
-                        catch (IOException)
-                        {
-                            if (i == maxRetries - 1) throw;
-                            Log.Warning($"File is locked, retrying deletion in 500ms... (Attempt {i + 1}/{maxRetries})");
-                            await Task.Delay(500);
-                        }
-                    }
-
-                    if (!string.IsNullOrEmpty(videoDirectory) && Directory.Exists(videoDirectory))
-                    {
-                        try
-                        {
-                            // Only delete if the folder is empty and is a game subfolder (not the root video type folder)
-                            string contentRoot = Settings.Instance.ContentFolder;
-                            string normalizedVideoDirectory = PathUtils.Normalize(videoDirectory);
-                            string[] rootFolders = { FolderNames.Sessions, FolderNames.Buffers, FolderNames.Clips, FolderNames.Highlights };
-                            bool isGameSubfolder = rootFolders.Any(rf =>
-                                normalizedVideoDirectory.StartsWith(PathUtils.Combine(contentRoot, rf), StringComparison.OrdinalIgnoreCase) &&
-                                !normalizedVideoDirectory.Equals(PathUtils.Combine(contentRoot, rf), StringComparison.OrdinalIgnoreCase));
-
-                            if (isGameSubfolder && !Directory.EnumerateFileSystemEntries(videoDirectory).Any())
-                            {
-                                Directory.Delete(videoDirectory);
-                                Log.Information($"Deleted empty game folder: {videoDirectory}");
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Warning($"Failed to clean up empty game folder: {ex.Message}");
-                        }
-                    }
-                }
-                else
-                {
-                    Log.Warning($"Video file not found (already deleted?): {normalizedFilePath}");
-                }
-
-                videoRemoved = true;
-                if (string.IsNullOrEmpty(id))
-                {
-                    Log.Warning($"No content id for {normalizedFilePath}, leaving metadata, thumbnail and waveform in place");
-                    return videoRemoved;
-                }
-
-                if (!replacingOriginal)
-                {
-                    if (type == Content.ContentType.Buffer)
-                        RemoveBookmarksForDeletedMedia(BookmarkType.ReplaySaved, id);
-                    else if (type is Content.ContentType.Clip or Content.ContentType.Highlight)
-                        RemoveBookmarksForDeletedMedia(BookmarkType.ClipSaved, id);
-                }
-
-                string metadataFilePath = FolderNames.GetMetadataFilePath(type, id);
-                if (File.Exists(metadataFilePath))
-                {
-                    try
-                    {
-                        if (!replacingOriginal)
-                            DeleteWebcamFile(JsonSerializer.Deserialize<Content>(File.ReadAllText(metadataFilePath))?.Webcam?.FilePath);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warning($"Failed to read the webcam layer of {metadataFilePath}: {ex.Message}");
-                    }
-
-                    File.Delete(metadataFilePath);
-                    Log.Information($"Metadata file deleted: {metadataFilePath}");
-                }
-                else
-                {
-                    Log.Warning($"Metadata file not found: {metadataFilePath}");
-                }
-
-                string thumbnailFilePath = FolderNames.GetThumbnailFilePath(type, id);
-                if (File.Exists(thumbnailFilePath))
-                {
-                    File.Delete(thumbnailFilePath);
-                    Log.Information($"Thumbnail file deleted: {thumbnailFilePath}");
-                }
-                else
-                {
-                    Log.Warning($"Thumbnail file not found: {thumbnailFilePath}");
-                }
-
-                string waveformFilePath = FolderNames.GetWaveformFilePath(type, id);
-                if (File.Exists(waveformFilePath))
-                {
-                    File.Delete(waveformFilePath);
-                    Log.Information($"Waveform file deleted: {waveformFilePath}");
-                }
-                else
-                {
-                    Log.Warning($"Waveform file not found: {waveformFilePath}");
-                }
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                Log.Error($"Access denied while deleting files: {ex.Message}");
-            }
-            catch (IOException ex)
-            {
-                Log.Error($"I/O error while deleting files: {ex.Message}");
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"Unexpected error while deleting clip: {ex.Message}");
+                if (expected != null && !VideoAccess.Same(expected.FilePath, filePath)) return false;
+                return await RemoveVideo(filePath, type, id, expected?.LibraryFileIdentity, replacingOriginal: replacingOriginal);
             }
             finally
             {
-                if (reloadState)
-                {
-                    await SettingsService.LoadContentFromFolderIntoState(sendToFrontend);
-                }
+                if (reloadState) await SettingsService.LoadContentFromFolderIntoState(sendToFrontend);
             }
-            return videoRemoved;
+        }
+
+        // Automatic cleanup and export completion use the same path and identity checks as the gallery.
+        internal static async Task<bool> RemoveVideo(string filePath, Content.ContentType type, string id, string? expectedIdentity,
+            Func<bool>? stillEligible = null, VideoAccess.ReadLease? owner = null, bool metadataLockHeld = false, bool replacingOriginal = false)
+        {
+            if (string.IsNullOrWhiteSpace(id) || id != Path.GetFileName(id) || !VideoFile.IsManaged(filePath, type)
+                || !VideoAccess.TryBeginChange(filePath, allowPlayer: stillEligible == null, owner: owner)) return false;
+            bool removed = false;
+            try
+            {
+                if (!await VideoAccess.DrainCaches(filePath)) return false;
+                if (!metadataLockHeld) await MetadataWriteLock.WaitAsync();
+                try
+                {
+                    string sidecar = FolderNames.GetMetadataFilePath(type, id);
+                    if (!File.Exists(sidecar)) return false;
+                    var current = JsonSerializer.Deserialize<Content>(await File.ReadAllTextAsync(sidecar));
+                    if (current == null || current.Id != id || current.Type != type || !VideoAccess.Same(current.FilePath, filePath)
+                        || (stillEligible != null && (current.IsImported || current.ProtectFromCleanup))
+                        || string.IsNullOrEmpty(current.LibraryFileIdentity)
+                        || (expectedIdentity != null && current.LibraryFileIdentity != expectedIdentity))
+                    {
+                        Log.Warning("Video {Id} has changed or cannot be identified. Keeping it", id);
+                        return false;
+                    }
+
+                    // Give a closing player time to release the file. Check both the policy and
+                    // the identity on every attempt. Never delete an untracked replacement.
+                    for (int attempt = 0; ; attempt++)
+                    {
+                        if (LibraryFolderSync.IsRecordingPath(filePath) || !VideoFile.IsManaged(filePath, type)
+                            || (stillEligible != null && (!stillEligible() || MessageService.IsViewing(filePath)))) return false;
+                        try
+                        {
+                            removed = VideoFile.Remove(filePath, current.LibraryFileIdentity);
+                            break;
+                        }
+                        catch (IOException) when (attempt < 2 && stillEligible == null)
+                        {
+                            await Task.Delay(250);
+                        }
+                    }
+                    if (!removed)
+                    {
+                        Log.Warning("The file at {Path} no longer matches video {Id}. Keeping it", filePath, id);
+                        return false;
+                    }
+                    NotifyCatalogChanged();
+                    if (!replacingOriginal)
+                    {
+                        if (type == Content.ContentType.Buffer) RemoveBookmarksForDeletedMedia(BookmarkType.ReplaySaved, id);
+                        else if (type is Content.ContentType.Clip or Content.ContentType.Highlight) RemoveBookmarksForDeletedMedia(BookmarkType.ClipSaved, id);
+                        if (current.Webcam?.FilePath is { Length: > 0 } camera && VideoFile.IsInFolder(camera, FolderNames.Webcam)
+                            && !AppState.Instance.Content.Any(c => c.Id != id && c.Webcam?.FilePath is { Length: > 0 } other && VideoAccess.Same(other, camera)))
+                            DeleteWebcamFile(camera);
+                    }
+                    File.Delete(sidecar);
+                    RemoveTemp(FolderNames.GetThumbnailFilePath(type, id));
+                    RemoveTemp(FolderNames.GetWaveformFilePath(type, id));
+                    Log.Information("Deleted verified video {Id} at {Path}", id, filePath);
+                }
+                finally
+                {
+                    if (!metadataLockHeld) MetadataWriteLock.Release();
+                }
+                string? directory = Path.GetDirectoryName(filePath);
+                if (directory != null && !VideoAccess.Same(directory, FolderNames.GetVideoFolderPath(Settings.Instance.ContentFolder, type))
+                    && !VideoAccess.Same(directory, Path.Combine(Settings.Instance.ContentFolder, FolderNames.GetLegacyVideoFolderName(type)))
+                    && !Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Removal of video {Id} failed. Video already removed: {Removed}", id, removed);
+            }
+            finally { VideoAccess.EndChange(filePath); }
+            return removed;
         }
 
         public static void DeleteWebcamFile(string? path)
@@ -1113,104 +1067,93 @@ namespace Segra.Backend.Media
 
         public static async Task HandleRenameContent(JsonElement message)
         {
+            if (!message.TryGetProperty("Id", out var key) || key.GetString() is not string id ||
+                !message.TryGetProperty("Title", out var title) || title.GetString() is not string newTitle) return;
+            Content? item = AppState.Instance.Content.FirstOrDefault(c => c.Id == id);
+            if (item == null || !VideoAccess.TryBeginChange(item.FilePath, allowPlayer: true))
+            {
+                await MessageService.ShowModal("Could not rename video", "The video is missing or still being used by an export.", "warning");
+                return;
+            }
+
+            string path = item.FilePath;
+            bool renamed = false;
+            using var work = BackgroundWork.Begin();
             try
             {
-                Log.Information($"Handling RenameContent with message: {message}");
-
-                if (message.TryGetProperty("Id", out JsonElement idElement) &&
-                    message.TryGetProperty("Title", out JsonElement titleElement))
+                if (!await VideoAccess.DrainCaches(path)) throw new IOException("The video is still in use.");
+                await MetadataWriteLock.WaitAsync();
+                try
                 {
-                    string id = idElement.GetString()!;
-                    string newTitle = titleElement.GetString()!;
+                    string metadata = FolderNames.GetMetadataFilePath(item.Type, id);
+                    var current = JsonSerializer.Deserialize<Content>(await File.ReadAllTextAsync(metadata));
+                    if (current == null || current.Id != id || current.Type != item.Type || !VideoAccess.Same(current.FilePath, path)
+                        || !VideoFile.IsManaged(path, item.Type) || LibraryFolderSync.IsRecordingPath(path)
+                        || current.LibraryFileIdentity == null || current.LibraryFileIdentity != LibraryVideoIndex.ReadIdentity(path)
+                        || (item.LibraryFileIdentity != null && item.LibraryFileIdentity != current.LibraryFileIdentity))
+                        throw new IOException("The video changed before rename.");
 
-                    Content? contentItem = AppState.Instance.Content.FirstOrDefault(c => c.Id == id);
-                    if (contentItem == null)
-                    {
-                        Log.Error($"Content not found in state for rename: {id}");
-                        return;
-                    }
-
-                    string metadataFilePath = FolderNames.GetMetadataFilePath(contentItem.Type, id);
-
-                    if (!File.Exists(metadataFilePath))
-                    {
-                        Log.Error($"Metadata file not found: {metadataFilePath}");
-                        return;
-                    }
-
-                    string metadataJson = await File.ReadAllTextAsync(metadataFilePath);
-                    var currentContent = JsonSerializer.Deserialize<Content>(metadataJson);
-                    if (currentContent == null)
-                    {
-                        Log.Error($"Failed to deserialize metadata: {metadataFilePath}");
-                        return;
-                    }
-
-                    string newFileName = currentContent.FileName;
-                    string newFilePath = currentContent.FilePath;
-
-                    // Preserve a legacy recording's time before its timestamped filename changes.
-                    var recordingStartedAt = currentContent.GetRecordingStartTime();
-                    string targetFileName = SanitizeFileName(newTitle);
+                    current.RecordingStartedAt ??= current.GetRecordingStartTime();
+                    string stem = SanitizeFileName(newTitle);
                     if (string.IsNullOrWhiteSpace(newTitle))
                     {
-                        var filenameTime = currentContent.CreatedAt;
-                        if (currentContent.Type != Content.ContentType.Clip || currentContent.ExportedAt == null)
-                            filenameTime = filenameTime.AddTicks(-(filenameTime.Ticks % TimeSpan.TicksPerSecond)) - currentContent.Duration;
-                        targetFileName = filenameTime.ToString("yyyy-MM-dd_HH-mm-ss");
+                        var date = current.CreatedAt;
+                        if (current.Type != Content.ContentType.Clip || current.ExportedAt == null)
+                            date = date.AddTicks(-(date.Ticks % TimeSpan.TicksPerSecond)) - current.Duration;
+                        stem = date.ToString("yyyy-MM-dd_HH-mm-ss");
                     }
+                    if (string.IsNullOrWhiteSpace(stem)) throw new IOException("The proposed name is invalid.");
 
-                    if (!string.IsNullOrWhiteSpace(targetFileName))
+                    string directory = Path.GetDirectoryName(path)!;
+                    string extension = Path.GetExtension(path);
+                    string target = PathUtils.Combine(directory, stem + extension);
+                    bool move = !VideoAccess.Same(path, target);
+                    if (move)
                     {
-                        string currentFilePath = currentContent.FilePath;
-                        string dir = PathUtils.Normalize(Path.GetDirectoryName(currentFilePath) ?? string.Empty);
-                        string ext = Path.GetExtension(currentFilePath);
-                        string candidatePath = PathUtils.Combine(dir, $"{targetFileName}{ext}");
-
-                        if (!string.Equals(candidatePath, PathUtils.Normalize(currentFilePath), StringComparison.OrdinalIgnoreCase))
+                        for (int n = 1; Path.Exists(target); n++)
+                            target = PathUtils.Combine(directory, $"{stem} ({n}){extension}");
+                        current.FileName = Path.GetFileNameWithoutExtension(target);
+                        current.FilePath = target;
+                    }
+                    current.Title = newTitle;
+                    string temporary = metadata + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(current, _jsonOptions));
+                        if (move) File.Move(path, target);
+                        try
                         {
-                            if (File.Exists(candidatePath))
-                            {
-                                int counter = 1;
-                                do
-                                {
-                                    candidatePath = PathUtils.Combine(dir, $"{targetFileName} ({counter}){ext}");
-                                    counter++;
-                                } while (File.Exists(candidatePath));
-                            }
-
-                            if (File.Exists(currentFilePath))
-                            {
-                                File.Move(currentFilePath, candidatePath);
-                                newFilePath = candidatePath;
-                                newFileName = Path.GetFileNameWithoutExtension(candidatePath);
-                                Log.Information($"Renamed video file to {candidatePath}");
-                            }
+                            if (move && LibraryVideoIndex.ReadIdentity(target) != current.LibraryFileIdentity)
+                                throw new IOException("The video changed during rename.");
+                            File.Move(temporary, metadata, true);
+                            NotifyCatalogChanged();
+                            renamed = true;
+                        }
+                        catch
+                        {
+                            if (move) File.Move(target, path);
+                            throw;
                         }
                     }
-
-                    if (await UpdateMetadataFile(metadataFilePath, c =>
-                    {
-                        c.Title = newTitle;
-                        c.RecordingStartedAt ??= recordingStartedAt;
-                        c.FileName = newFileName;
-                        c.FilePath = newFilePath;
-                    }) == null)
-                        return;
-
-                    Log.Information($"Updated title for {id} to '{newTitle}'");
-                    await SettingsService.LoadContentFromFolderIntoState(true);
-                    EmbeddedMetadataService.Schedule(id);
-                    await MessageService.SendStateToFrontend("Renamed content");
+                    finally { RemoveTemp(temporary); }
                 }
-                else
-                {
-                    Log.Error("Id or Title property not found in RenameContent message.");
-                }
+                finally { MetadataWriteLock.Release(); }
             }
             catch (Exception ex)
             {
-                Log.Error($"Error handling RenameContent: {ex.Message}");
+                Log.Warning(ex, "Unable to rename video {Id}", id);
+                await MessageService.ShowModal("Could not rename video", $"Check the name and close any app using “{item.FileName}” or its metadata, then try again.", "error");
+            }
+            finally { VideoAccess.EndChange(path); }
+
+            await SettingsService.LoadContentFromFolderIntoState(true);
+            if (renamed) EmbeddedMetadataService.Schedule(id);
+            if (AppState.Instance.Content.FirstOrDefault(c => c.Id == id) is { } updated)
+            {
+                if (!File.Exists(FolderNames.GetThumbnailFilePath(updated.Type, id)))
+                    _ = Task.Run(() => CreateThumbnail(updated.FilePath, updated.Type, id));
+                if (!File.Exists(FolderNames.GetWaveformFilePath(updated.Type, id)))
+                    _ = Task.Run(() => CreateWaveformFile(updated.FilePath, updated.Type, id));
             }
         }
 

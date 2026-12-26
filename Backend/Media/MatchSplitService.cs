@@ -189,7 +189,7 @@ namespace Segra.Backend.Media
                 .ToList();
             List<Bookmark> bookmarks = allBookmarks
                 .Where(b => b.Time >= offset && b.Time < fileEnd)
-                .Select(b => new Bookmark { Type = b.Type, Subtype = b.Subtype, Time = b.Time - offset })
+                .Select(b => b.AtTime(b.Time - offset))
                 .ToList();
             bool hasManualBookmark = bookmarks.Any(b => b.Type == BookmarkType.Manual);
 
@@ -223,7 +223,7 @@ namespace Segra.Backend.Media
                 return null;
 
             await ContentService.CreateThumbnail(file, Content.ContentType.Session, id);
-            var waveformWork = BackgroundWork.Begin();
+            var waveformWork = BackgroundWork.Begin(writesLibrary: false);
             _ = Task.Run(async () =>
             {
                 using (waveformWork)
@@ -396,7 +396,7 @@ namespace Segra.Backend.Media
             part.Origin = trim.Start;
             var partBookmarks = bookmarks
                 .Where(b => part.Contains(b.Time))
-                .Select(b => new Bookmark { Type = b.Type, Subtype = b.Subtype, Time = Max(TimeSpan.Zero, b.Time - part.Origin) })
+                .Select(b => b.AtTime(Max(TimeSpan.Zero, b.Time - part.Origin)))
                 .ToList();
             var saved = await SaveWholeAsync(session, filePath, fileStart, fileStart + part.End, partBookmarks, [part.Match.Shifted(-part.Origin)], igdbId);
             if (saved == null)
@@ -427,45 +427,67 @@ namespace Segra.Backend.Media
             });
         }
 
-        private static readonly object _originalLock = new();
-        private static (string FilePath, string? WebcamPath)? _pendingOriginal;
+        private sealed record Original(string Path, VideoFile.Stamp Stamp, string? Camera, VideoFile.Stamp? CameraStamp,
+            IReadOnlyList<(string Path, VideoFile.Stamp Stamp)> Outputs);
+
+        // Key by source, not by player. On a restart unsatisfied requests safely leave
+        // their originals on disk for recovery instead of replaying a stale delete.
+        private static readonly Dictionary<string, Original> Pending = new(VideoAccess.Paths);
 
         internal static bool IsPendingDeletion(string path)
         {
-            lock (_originalLock)
-                return string.Equals(_pendingOriginal?.FilePath, path,
-                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            lock (Pending) return Pending.ContainsKey(VideoAccess.Key(path));
         }
 
-        // A recording open in the player stays until the player leaves it
-        public static void DeleteOriginal(string filePath, string? webcamPath)
+        public static void DeleteOriginal(string filePath, string? webcamPath) =>
+            RetireOriginal(filePath, webcamPath, VideoFile.Inspect(filePath), []);
+
+        private static void RetireOriginal(string filePath, string? webcamPath, VideoFile.Stamp? stamp,
+            IReadOnlyList<(string Path, VideoFile.Stamp Stamp)> outputs)
         {
-            lock (_originalLock)
+            if (stamp == null || !VideoFile.IsManaged(filePath, Content.ContentType.Session) ||
+                EmbeddedMetadataService.IsUnfinishedFragmented(filePath)) return;
+            var key = VideoAccess.Key(filePath);
+            var camera = string.IsNullOrEmpty(webcamPath) ? null : VideoFile.Inspect(webcamPath);
+            lock (Pending)
             {
-                if (MessageService.IsViewing(filePath))
-                {
-                    Log.Information($"Keeping {filePath} until it is closed in the player");
-                    _pendingOriginal = (filePath, webcamPath);
-                    return;
-                }
+                if (!Pending.TryAdd(key, new Original(key, stamp, webcamPath, camera, outputs))) return;
             }
-            TryDelete(filePath);
-            ContentService.DeleteWebcamFile(webcamPath);
+            DeletePendingOriginal();
         }
 
         public static void DeletePendingOriginal()
         {
-            (string FilePath, string? WebcamPath)? pending;
-            lock (_originalLock)
+            Original[] waiting;
+            lock (Pending) waiting = Pending.Values.ToArray();
+            foreach (var item in waiting)
+                if (VideoAccess.TryBeginChange(item.Path)) _ = CompleteRemoval(item);
+        }
+
+        private static async Task CompleteRemoval(Original item)
+        {
+            try
             {
-                pending = _pendingOriginal;
-                if (pending == null || MessageService.IsViewing(pending.Value.FilePath))
+                lock (Pending)
+                    if (!Pending.TryGetValue(item.Path, out var current) || !ReferenceEquals(current, item)) return;
+                if (!await VideoAccess.DrainCaches(item.Path) || MessageService.IsViewing(item.Path)) return;
+                if (!VideoFile.IsManaged(item.Path, Content.ContentType.Session)
+                    || item.Outputs.Any(file => VideoFile.Inspect(file.Path) != file.Stamp)
+                    || !VideoFile.RemoveUnindexed(item.Path, item.Stamp))
+                {
+                    Log.Warning("The split or its original changed. Keeping {Path}", item.Path);
                     return;
-                _pendingOriginal = null;
+                }
+                if (item.Camera != null && item.CameraStamp != null && VideoFile.IsInFolder(item.Camera, FolderNames.Webcam))
+                    VideoFile.RemoveUnindexed(item.Camera, item.CameraStamp);
             }
-            Log.Information($"Deleting {pending.Value.FilePath} after it was closed in the player");
-            TryDelete(pending.Value.FilePath);
-            ContentService.DeleteWebcamFile(pending.Value.WebcamPath);
+            catch (Exception ex) { Log.Warning(ex, "Unable to remove the recording at {Path}", item.Path); }
+            finally
+            {
+                lock (Pending)
+                    if (Pending.TryGetValue(item.Path, out var current) && ReferenceEquals(current, item)) Pending.Remove(item.Path);
+                VideoAccess.EndChange(item.Path);
+            }
         }
 
         // Cuts the same span from the webcam file. Both cuts end at the same moment, so the difference

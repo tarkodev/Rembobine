@@ -2,6 +2,7 @@ using Serilog;
 using System.Diagnostics;
 using Segra.Backend.App;
 using Segra.Backend.Core;
+using Segra.Backend.Recorder;
 using Segra.Backend.Media;
 using Segra.Backend.Shared;
 using Segra.Backend.Core.Models;
@@ -170,8 +171,15 @@ namespace Segra.Backend.Windows.Storage
 
         public static async Task EnsureStorageBelowLimit()
         {
+            await _autoDeleteLock.WaitAsync();
+            try { await ApplyQuota(); }
+            finally { _autoDeleteLock.Release(); }
+        }
+
+        private static async Task ApplyQuota()
+        {
             var settings = Settings.Instance;
-            if (settings.UnlimitedStorage)
+            if (settings.UnlimitedStorage || settings.StorageLimit < 1)
                 return;
 
             Log.Information("Starting storage limit check");
@@ -232,31 +240,24 @@ namespace Segra.Backend.Windows.Storage
 
             try
             {
-                DateTime cutoff = DateTime.Now.AddDays(-Math.Max(1, settings.AutoDeleteAfterDays));
-                DateTime oneHourAgo = DateTime.Now.AddHours(-1);
+                string root = settings.ContentFolder;
+                int days = settings.AutoDeleteAfterDays;
+                DateTime cutoff = DateTime.Now.AddDays(-Math.Clamp(days, 1, 36500));
                 bool includeClips = settings.AutoDeleteClipsAndHighlights;
-                // Skips files written in the last hour since they are likely still in use, and videos open in the player
-                List<Content> expired = AppState.Instance.Content.ToList()
-                    .Where(c =>
-                    {
-                        DateTime savedAt = c.ExportedAt ?? c.CreatedAt;
-                        return (includeClips || c.Type is Content.ContentType.Session or Content.ContentType.Buffer)
-                            && !c.IsImported && savedAt != default && savedAt < cutoff && File.GetLastWriteTime(c.FilePath) < oneHourAgo
-                            && !MessageService.IsViewing(c.FilePath);
-                    })
-                    .ToList();
+                bool Enabled() => settings.AutoDeleteOldContent && settings.ContentFolder == root
+                    && settings.AutoDeleteAfterDays == days && settings.AutoDeleteClipsAndHighlights == includeClips;
+                static DateTime Saved(Content c) => c.ExportedAt ?? c.CreatedAt;
+                bool expired(Content c) => (includeClips || c.Type is Content.ContentType.Session or Content.ContentType.Buffer)
+                    && Saved(c) != default && Saved(c) < cutoff && Eligible(c);
 
-                if (expired.Count == 0)
-                    return;
-
-                Log.Information($"Auto-deleting {expired.Count} videos older than {settings.AutoDeleteAfterDays} days");
-                foreach (Content content in expired)
+                bool changed = false;
+                foreach (var item in AppState.Instance.Content.ToArray().Where(expired))
                 {
-                    await ContentService.DeleteContent(content.FilePath, content.Type, content.Id, sendToFrontend: false, reloadState: false);
+                    if (!Enabled()) break;
+                    changed |= await ContentService.RemoveVideo(item.FilePath, item.Type, item.Id, item.LibraryFileIdentity,
+                        () => Enabled() && expired(item));
                 }
-
-                await SettingsService.LoadContentFromFolderIntoState(true);
-                UpdateFolderSizeInState();
+                if (changed) await RefreshAfterCleanup();
             }
             catch (Exception ex)
             {
@@ -288,7 +289,7 @@ namespace Segra.Backend.Windows.Storage
             long otherBytes = 0;
 
             var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 };
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
             foreach (string file in Directory.EnumerateFiles(contentFolder, "*", options))
             {
                 try
@@ -324,113 +325,129 @@ namespace Segra.Backend.Windows.Storage
         /// </summary>
         public static async Task<bool> TryFreeSpaceForRecording(long thresholdBytes, long targetFreeBytes, string? activeFilePath)
         {
-            if (Settings.Instance.UnlimitedStorage)
-                return false;
-
-            string contentFolder = Settings.Instance.ContentFolder;
-            long? freeBytes = GetContentDriveFreeBytes();
-            if (freeBytes == null || string.IsNullOrEmpty(contentFolder) || !Directory.Exists(contentFolder))
-                return false;
-
-            var candidates = GetDeletionCandidates(contentFolder, excludeFilePath: activeFilePath);
-            long deletableBytes = candidates.Sum(f => f.Length);
-            if (freeBytes.Value + deletableBytes < thresholdBytes)
+            var settings = Settings.Instance;
+            if (settings.UnlimitedStorage) return false;
+            await _autoDeleteLock.WaitAsync();
+            try
             {
-                Log.Information("Not enough old recordings to free space for the current recording");
-                return false;
+                string root = settings.ContentFolder;
+                bool includeReplays = !settings.ExcludeReplayBufferFromStorageLimit;
+                bool Enabled() => !settings.UnlimitedStorage && settings.ContentFolder == root
+                    && !settings.ExcludeReplayBufferFromStorageLimit == includeReplays;
+                long? available = GetContentDriveFreeBytes();
+                if (available == null || !Directory.Exists(root) || !Enabled()) return false;
+                if (available >= thresholdBytes) return true;
+                targetFreeBytes = Math.Max(thresholdBytes, targetFreeBytes);
+                var candidates = GetDeletionCandidates(root, activeFilePath, includeReplays);
+                if (candidates.Sum(f => f.Length) < thresholdBytes - available.Value) return false;
+                await DeleteOldestContent(candidates, targetFreeBytes - available.Value,
+                    () => Enabled() && GetContentDriveFreeBytes() < targetFreeBytes);
+                return GetContentDriveFreeBytes() >= thresholdBytes;
             }
-
-            Log.Information($"Drive low on space ({freeBytes.Value / (1024 * 1024)} MB free), deleting old recordings to keep recording");
-            long freed = await DeleteOldestContent(candidates, targetFreeBytes - freeBytes.Value);
-            return freed > 0 && GetContentDriveFreeBytes() >= thresholdBytes;
+            finally { _autoDeleteLock.Release(); }
         }
 
-        // Do not delete files newer than 1 hour since they are likely still in use
+        // Re-evaluate the same conditions just before a delete, after any waits for
+        // earlier operations. The writer reservation itself accounts for other readers.
+        private static bool Eligible(Content item)
+        {
+            if (item.IsImported || item.ProtectFromCleanup || item.Duration <= TimeSpan.Zero
+                || string.IsNullOrEmpty(item.Id) || string.IsNullOrEmpty(item.LibraryFileIdentity)
+                || !VideoFile.IsManaged(item.FilePath, item.Type) || LibraryFolderSync.IsRecordingPath(item.FilePath)
+                || MessageService.IsViewing(item.FilePath) || File.GetLastWriteTimeUtc(item.FilePath) >= DateTime.UtcNow.AddHours(-1)
+                || item.ExportedAt?.ToUniversalTime() >= DateTime.UtcNow.AddHours(-1)) return false;
+            return !EmbeddedMetadataService.IsUnfinishedFragmented(item.FilePath);
+        }
+
+        // Only catalogued, finalized recordings are eligible. Never enumerate arbitrary
+        // files for removal, not even when an ongoing recording is low on space.
         private static List<FileInfo> GetDeletionCandidates(string contentFolder, string? excludeFilePath = null, bool includeReplayBuffers = true)
         {
-            DateTime oneHourAgo = DateTime.Now.AddHours(-1);
-            string? excluded = excludeFilePath == null ? null : PathUtils.Normalize(excludeFilePath);
-            List<FileInfo> deletionCandidates = new List<FileInfo>();
-            string[] folders = includeReplayBuffers ? [FolderNames.Sessions, FolderNames.Buffers] : [FolderNames.Sessions];
-
-            foreach (string folderName in folders)
+            if (!VideoAccess.Same(contentFolder, Settings.Instance.ContentFolder)) return [];
+            var result = new List<FileInfo>();
+            foreach (var item in AppState.Instance.Content.ToArray())
             {
-                string folder = Path.Combine(contentFolder, folderName);
-                if (!Directory.Exists(folder))
-                    continue;
-
-                // Search recursively to find files in game subfolders
-                deletionCandidates.AddRange(Directory.GetFiles(folder, "*", SearchOption.AllDirectories)
-                    .Select(f => new FileInfo(f))
-                    .Where(f => f.LastWriteTime < oneHourAgo
-                        && (excluded == null || !string.Equals(PathUtils.Normalize(f.FullName), excluded, StringComparison.OrdinalIgnoreCase))));
+                if (item.Type != Content.ContentType.Session && !(includeReplayBuffers && item.Type == Content.ContentType.Buffer)) continue;
+                try
+                {
+                    if (string.IsNullOrEmpty(item.FilePath) || (!string.IsNullOrEmpty(excludeFilePath) && VideoAccess.Same(item.FilePath, excludeFilePath))
+                        || VideoAccess.IsBusy(item.FilePath) || !Eligible(item)) continue;
+                    var info = new FileInfo(item.FilePath);
+                    if (info.Exists && info.Length > 0) result.Add(info);
+                }
+                catch (Exception ex) { Log.Warning(ex, "Skipped inaccessible recording {Id}", item.Id); }
             }
+            return result.OrderBy(f => f.CreationTimeUtc).ThenBy(f => f.FullName, VideoAccess.Paths).ToList();
+        }
 
-            return deletionCandidates.OrderBy(f => f.CreationTime).ToList();
+        private static Dictionary<string, Content> CleanupIndex() =>
+            AppState.Instance.Content.Where(c => !string.IsNullOrWhiteSpace(c.FilePath))
+                .GroupBy(c => VideoAccess.Key(c.FilePath), VideoAccess.Paths)
+                .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single(), VideoAccess.Paths);
+
+        private static async Task RefreshAfterCleanup()
+        {
+            UpdateFolderSizeInState(false);
+            await SettingsService.LoadContentFromFolderIntoState(true);
         }
 
         private static async Task<long> DeleteOldestContent(List<FileInfo> deletionCandidates, long spaceToFreeBytes, Func<bool>? canContinue = null)
         {
-            Log.Information($"Total files eligible for deletion: {deletionCandidates.Count}, ordered by creation time");
-
-            long freedSpaceBytes = 0;
-            int deletedCount = 0;
-
-            foreach (FileInfo file in deletionCandidates)
+            long freed = 0;
+            int deleted = 0;
+            var index = CleanupIndex();
+            foreach (var file in deletionCandidates)
             {
-                if (freedSpaceBytes >= spaceToFreeBytes || canContinue?.Invoke() == false)
-                    break;
-
-                string fileFullName = PathUtils.Normalize(file.FullName);
-                long fileSize = file.Length;
-                double fileSizeMB = (double)fileSize / (1024 * 1024);
-
+                if (freed >= spaceToFreeBytes || canContinue?.Invoke() == false) break;
+                if (!index.TryGetValue(VideoAccess.Key(file.FullName), out var item)) continue;
+                bool Allowed() => canContinue?.Invoke() != false && Eligible(item) &&
+                    (item.Type == Content.ContentType.Session || (item.Type == Content.ContentType.Buffer && !Settings.Instance.ExcludeReplayBufferFromStorageLimit));
                 try
                 {
-                    // Determine content type based on path (handles game subfolders)
-                    Content.ContentType? detectedType = FolderNames.GetContentTypeFromPath(fileFullName);
-                    if (detectedType == null)
-                    {
-                        Log.Warning($"Could not determine content type for file: {fileFullName}");
-                        continue;
-                    }
-                    Content.ContentType contentType = detectedType.Value;
-
-                    var content = AppState.Instance.Content.FirstOrDefault(c =>
-                        c.Type == contentType &&
-                        string.Equals(PathUtils.Normalize(c.FilePath), fileFullName, StringComparison.OrdinalIgnoreCase));
-                    string? contentId = content?.Id;
-
-                    // Deleting the video also deletes its webcam file
-                    string? webcamPath = content?.Webcam?.FilePath;
-                    if (!string.IsNullOrEmpty(webcamPath) && File.Exists(webcamPath))
-                        fileSize += new FileInfo(webcamPath).Length;
-
-                    Log.Information($"Deleting {contentType} file: {fileFullName} ({fileSizeMB:F2} MB)");
-                    await ContentService.DeleteContent(fileFullName, contentType, contentId);
-
-                    freedSpaceBytes += fileSize;
-                    deletedCount++;
-
-                    double freedSpaceGB = (double)freedSpaceBytes / BYTES_PER_GB;
-                    Log.Information($"Successfully deleted file, freed space so far: {freedSpaceGB:F2} GB");
+                    file.Refresh();
+                    if (!file.Exists || !Allowed()) continue;
+                    long size = file.Length;
+                    string? camera = item.Webcam?.FilePath;
+                    long cameraBytes = File.Exists(camera) ? new FileInfo(camera).Length : 0;
+                    if (!await ContentService.RemoveVideo(item.FilePath, item.Type, item.Id, item.LibraryFileIdentity, Allowed)) continue;
+                    deleted++;
+                    if (!File.Exists(file.FullName)) freed += size;
+                    if (!File.Exists(camera)) freed += cameraBytes;
                 }
-                catch (Exception ex)
-                {
-                    Log.Error($"Error deleting file {fileFullName}: {ex.Message}");
-                }
+                catch (Exception ex) { Log.Warning(ex, "Could not remove recording {Id}", item.Id); }
             }
+            if (deleted > 0) await RefreshAfterCleanup();
+            Log.Information("Quota cleanup removed {Count} files, {Freed} bytes of {Requested} requested", deleted, freed, spaceToFreeBytes);
+            return freed;
+        }
 
-            double totalFreedGB = (double)freedSpaceBytes / BYTES_PER_GB;
-            Log.Information($"Storage cleanup completed: {deletedCount} files deleted, {totalFreedGB:F2} GB freed");
-
-            if (freedSpaceBytes < spaceToFreeBytes)
+        internal static object PreviewQuota(int limitGb, bool excludeReplays, bool excludeClips)
+        {
+            string root = Settings.Instance.ContentFolder;
+            long usage = ReadContentFolderUsage(root).CountedBytes(excludeReplays, excludeClips);
+            long required = Math.Max(0, usage - (long)Math.Max(1, limitGb) * BYTES_PER_GB);
+            long freed = 0;
+            var affected = new List<object>();
+            var index = CleanupIndex();
+            foreach (var file in GetDeletionCandidates(root, includeReplayBuffers: !excludeReplays))
             {
-                double stillNeededGB = (double)(spaceToFreeBytes - freedSpaceBytes) / BYTES_PER_GB;
-                Log.Information($"Warning: Could not free enough space. Still needed: {stillNeededGB:F2} GB");
+                if (freed >= required) break;
+                if (!index.TryGetValue(VideoAccess.Key(file.FullName), out var c) || LibraryVideoIndex.ReadIdentity(c.FilePath) != c.LibraryFileIdentity) continue;
+                long size = file.Length;
+                if (c.Webcam?.FilePath is string camera && VideoFile.IsInFolder(camera, FolderNames.Webcam)) size += new FileInfo(camera).Length;
+                freed += size;
+                affected.Add(new
+                {
+                    c.Id,
+                    name = string.IsNullOrWhiteSpace(c.Title) ? c.FileName : c.Title,
+                    c.Game,
+                    c.CreatedAt,
+                    size,
+                    total = freed,
+                    bookmarks = c.GetBookmarks().Length
+                });
             }
-
-            return freedSpaceBytes;
+            return new { required, freed, affected, reserve = OBSService.GetRecordingFreeSpaceThresholdBytes() };
         }
     }
 }

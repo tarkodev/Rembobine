@@ -31,6 +31,12 @@ namespace Segra.Backend.Media
                     return;
                 }
 
+                using var input = VideoAccess.TryRead(content.FilePath);
+                if (input == null)
+                {
+                    progressCallback?.Invoke(-1, "The video is being changed");
+                    return;
+                }
                 List<Bookmark> highlightBookmarks = content.GetBookmarks()
                     .Where(b => b.Type.IncludeInHighlight())
                     .OrderBy(b => b.Time)

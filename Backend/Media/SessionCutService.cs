@@ -111,6 +111,12 @@ internal static class SessionCutService
             await MessageService.ShowModal("Lossless Cut", "Select a passage within a finished Full Session.", "error");
             return;
         }
+        using var input = VideoAccess.TryRead(source.FilePath);
+        if (input == null)
+        {
+            await MessageService.ShowModal("Lossless Cut", "This session is being changed.", "error");
+            return;
+        }
         using var job = new Job(request, source);
         if (!Active.TryAdd(source.Id, job)) return;
         var names = ClipExportNames.Register(job.Id);
@@ -249,7 +255,7 @@ internal static class SessionCutService
                         source.Id != request.SourceId || await File.ReadAllTextAsync(sidecar) != originalMetadata ||
                         LibraryFolderSync.IsRecordingPath(source.FilePath))
                         throw new IOException("The original changed during export and was kept.");
-                    if (!await ContentService.DeleteContent(source.FilePath, source.Type, source.Id, reloadState: false))
+                    if (!await ContentService.RemoveVideo(source.FilePath, source.Type, source.Id, source.LibraryFileIdentity, owner: input, metadataLockHeld: true))
                         throw new IOException("The cuts were exported, but the original could not be deleted.");
                 }
                 finally { ContentService.MetadataWriteLock.Release(); }
