@@ -63,6 +63,7 @@ namespace Segra.Backend.App
             "WaveformCreated",
             "WaveformFailed",
             "FileCopyResult",
+            "ClipboardCompressionProgress",
             "WaveformProgress",
             "RecoveryPrompt",
             "RecoveryResult",
@@ -356,21 +357,13 @@ namespace Segra.Backend.App
                             await ClipboardService.CopyAsync(root.GetProperty("Parameters"));
                             break;
                         case "CopyCompressedFileToClipboard":
-                            root.TryGetProperty("Parameters", out JsonElement copyCompressedParams);
-                            if (copyCompressedParams.TryGetProperty("FilePath", out JsonElement copyCompressedFilePath) &&
-                                copyCompressedParams.TryGetProperty("MaxSizeMb", out JsonElement copyCompressedMaxSizeMb))
-                            {
-                                string compressedSourcePath = copyCompressedFilePath.GetString()!;
-                                int maxSizeMb = copyCompressedMaxSizeMb.GetInt32();
-                                string? compressedId = copyCompressedParams.TryGetProperty("ContentId", out var videoId) ? videoId.GetString() : null;
-                                if (!QueueSourceRead(compressedSourcePath, () =>
-                                    CompressionService.CopyCompressedToClipboard(compressedSourcePath, maxSizeMb, compressedId)))
-                                    await CompressionService.ReportCopyFailure(compressedSourcePath, "Video is being changed.");
-                            }
-                            else
-                            {
-                                Log.Warning("FilePath or MaxSizeMb parameter not found in CopyCompressedFileToClipboard message");
-                            }
+                            await ClipboardVideo.QueueAsync(root.GetProperty("Parameters"));
+                            break;
+                        case "GetCompressedCopy":
+                            await ClipboardVideo.SendActiveAsync(root.GetProperty("Parameters").GetProperty("ContentId").GetString());
+                            break;
+                        case "CancelCompressedCopy":
+                            ClipboardService.CopyRequest.Cancel(root.GetProperty("Parameters").GetProperty("RequestId").GetString());
                             break;
                         case "OpenInBrowser":
                             root.TryGetProperty("Parameters", out JsonElement openInBrowserParameterElement);

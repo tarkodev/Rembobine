@@ -16,16 +16,68 @@ internal static class ClipboardService
         await EmbeddedMetadataService.PrepareShareAsync(video);
     }
 
-    internal static async Task PutAsync(params string[] paths)
+    // Serialize writes to the native clipboard. Only the most recent request
+    // may start writing, even if a previous video was still being encoded.
+    internal sealed class CopyRequest : IDisposable
     {
-        if (!await PlatformServices.Dialogs.CopyFilesToClipboard(paths))
-            throw new IOException("The clipboard was unavailable. Try copying again.");
+        private static readonly SemaphoreSlim Writer = new(1, 1);
+        private static CopyRequest? _latest;
+        private readonly CancellationTokenSource _source = new();
+        internal CancellationToken Token => _source.Token;
+        internal string? Id { get; }
+
+        internal CopyRequest(string? id = null)
+        {
+            Id = id;
+            var older = Interlocked.Exchange(ref _latest, this);
+            older?.Stop();
+        }
+
+        internal static void Cancel(string? id)
+        {
+            if (!string.IsNullOrEmpty(id) && Volatile.Read(ref _latest) is { } current && current.Id == id)
+                current.Stop();
+        }
+
+        private void Stop()
+        {
+            try { _source.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        internal async Task PutAsync(params string[] paths)
+        {
+            await Writer.WaitAsync(Token);
+            try
+            {
+                Token.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref _latest) != this) throw new OperationCanceledException();
+                if (!await PlatformServices.Dialogs.CopyFilesToClipboard(paths))
+                    throw new IOException("The clipboard was unavailable. Try copying again.");
+            }
+            finally { Writer.Release(); }
+        }
+
+        public void Dispose()
+        {
+            Interlocked.CompareExchange(ref _latest, null, this);
+            _source.Dispose();
+        }
+    }
+
+    internal static async Task CopySavedScreenshotAsync(string path)
+    {
+        using var request = new CopyRequest();
+        try { await request.PutAsync(path); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.Warning(ex, "Could not copy saved screenshot to clipboard"); }
     }
 
     internal static async Task CopyAsync(JsonElement request)
     {
         bool copied = false;
         string? requestId = request.TryGetProperty("RequestId", out var nonce) ? nonce.GetString() : null;
+        using var ticket = new CopyRequest(requestId);
         try
         {
             string[] paths = request.TryGetProperty("FilePaths", out var files)
@@ -48,9 +100,10 @@ internal static class ClipboardService
                         throw new IOException("A screenshot has changed. Check the selection and retry.");
                 }
             }
-            await PutAsync(paths);
+            await ticket.PutAsync(paths);
             copied = true;
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             Log.Warning(ex, "Could not copy the selected files");

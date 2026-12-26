@@ -290,8 +290,10 @@ namespace Segra.Backend.Media
             string arguments,
             double? totalDuration,
             Action<double> progressCallback,
-            Action<Process>? onProcessStarted = null)
+            Action<Process>? onProcessStarted = null,
+            CancellationToken token = default)
         {
+            token.ThrowIfCancellationRequested();
             if (!FFmpegExists())
             {
                 throw new FileNotFoundException($"FFmpeg executable not found at: {FFmpegExecutable}");
@@ -338,6 +340,7 @@ namespace Segra.Backend.Media
                     process.Start();
                     Log.Information($"[Process {processId}] FFmpeg process started (PID: {process.Id})");
 
+                    using var stop = StopWhenCancelled(process, token);
                     // Notify caller that process has started (for tracking)
                     onProcessStarted?.Invoke(process);
 
@@ -346,6 +349,7 @@ namespace Segra.Backend.Media
                     process.BeginErrorReadLine();
 
                     await process.WaitForExitAsync();
+                    token.ThrowIfCancellationRequested();
 
                     Log.Information($"[Process {processId}] FFmpeg process completed with exit code: {process.ExitCode}");
 
@@ -354,6 +358,7 @@ namespace Segra.Backend.Media
                         throw new FFmpegException(process.ExitCode, errors.Detail);
                     }
                 }
+                catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
                 {
                     Log.Error($"[Process {processId}] Error in FFmpeg process: {ex.Message}");

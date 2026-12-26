@@ -235,8 +235,7 @@ namespace Segra.Backend.Media
                 Log.Information("Screenshot saved: {FileName}", file.Name);
                 if (Settings.Instance.CopyScreenshotsToClipboard)
                 {
-                    try { _ = PlatformServices.Dialogs.CopyFilesToClipboard(file.FullName); }
-                    catch (Exception ex) { Log.Warning(ex, "Could not copy saved screenshot to clipboard"); }
+                    _ = ClipboardService.CopySavedScreenshotAsync(file.FullName);
                 }
             }, nativeCapture: true);
             _ = Task.Run(() => OBSService.PlaySound("screenshot"));

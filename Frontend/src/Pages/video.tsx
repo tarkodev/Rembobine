@@ -71,11 +71,9 @@ import { hasCustomAudioMix, toggleTrackInMix } from '../Utils/AudioMixUtils';
 import { useAudioTracks } from '../Hooks/useAudioTracks';
 import { useNativeElementAudio } from '../Hooks/useNativeElementAudio';
 import { useSpacePlayback } from '../Hooks/useSpacePlayback';
-import { motion } from 'framer-motion';
 import Button from '../Components/Button';
 import LosslessCutButton from '../Components/LosslessCutButton';
-import CopyFileButton from '../Components/CopyFileButton';
-import DropdownChevron from '../Components/DropdownChevron';
+import CopyVideoButtons from '../Components/CopyVideoButtons';
 import SourceMediaActions from '../Components/SourceMediaActions';
 import MediaViewerActions from '../Components/MediaViewerActions';
 import InlineRenameInput from '../Components/InlineRenameInput';
@@ -1831,33 +1829,6 @@ export default function VideoComponent({ video }: { video: Content }) {
     );
   };
 
-  const [compressedFileCopied, setCompressedFileCopied] = useState(false);
-  const [compressCopyProgress, setCompressCopyProgress] = useState<number | null>(null);
-
-  const [copyMenuOpen, setCopyMenuOpen] = useState(false);
-  const copyMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!copyMenuOpen) return;
-    const onDocMouseDown = (e: MouseEvent) => {
-      if (!copyMenuRef.current?.contains(e.target as Node)) setCopyMenuOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (consumeEscape(e)) {
-        setCopyMenuOpen(false);
-        const focused = document.activeElement;
-        if (focused instanceof HTMLElement && copyMenuRef.current?.contains(focused))
-          focused.blur();
-      }
-    };
-    document.addEventListener('mousedown', onDocMouseDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onDocMouseDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [copyMenuOpen]);
-
   const [segmentOptionsOpen, setSegmentOptionsOpen] = useState(false);
   const segmentOptionsRef = useRef<HTMLDivElement>(null);
 
@@ -1882,143 +1853,6 @@ export default function VideoComponent({ video }: { video: Content }) {
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [segmentOptionsOpen]);
-
-  // Last backend progress update plus its estimated speed (% per ms), used to
-  // extrapolate between the sparse ffmpeg updates
-  const compressRateRef = useRef<{ progress: number; time: number; rate: number } | null>(null);
-
-  const handleCopyCompressed = (maxSizeMb: number) => {
-    setCopyMenuOpen(false);
-    // The dropdown also stays visible via :focus-within, so drop focus too
-    (document.activeElement as HTMLElement | null)?.blur();
-    if (compressCopyProgress !== null) return;
-    // time 0 is fine: extrapolation contributes nothing while rate is 0
-    compressRateRef.current = { progress: 0, time: 0, rate: 0 };
-    setCompressCopyProgress(0);
-    sendMessageToBackend('CopyCompressedFileToClipboard', {
-      FilePath: video.filePath,
-      ContentId: video.id,
-      MaxSizeMb: maxSizeMb,
-    });
-  };
-
-  useEffect(() => {
-    const handler = (event: CustomEvent<{ method: string; content: any }>) => {
-      const { method, content } = event.detail;
-      if (method !== 'ClipboardCompressionProgress' || content?.filePath !== video.filePath) return;
-      if (content.status === 'compressing') {
-        const progress = content.progress ?? 0;
-        const now = performance.now();
-        const prev = compressRateRef.current;
-        const rate =
-          prev && prev.time > 0 && progress > prev.progress && now > prev.time
-            ? (progress - prev.progress) / (now - prev.time)
-            : (prev?.rate ?? 0);
-        compressRateRef.current = { progress, time: now, rate };
-        setCompressCopyProgress(progress);
-      } else {
-        compressRateRef.current = null;
-        setCompressCopyProgress(null);
-        if (content.status === 'done') {
-          setCompressedFileCopied(true);
-          setTimeout(() => setCompressedFileCopied(false), 1500);
-        }
-      }
-    };
-    window.addEventListener('websocket-message', handler as EventListener);
-    return () => window.removeEventListener('websocket-message', handler as EventListener);
-  }, [video.filePath]);
-
-  // Ease the shown percent toward the extrapolated progress: catches up fast
-  // when far behind, keeps crawling between updates, never passes 99 early
-  const [displayedCopyProgress, setDisplayedCopyProgress] = useState(0);
-  useEffect(() => {
-    if (compressCopyProgress === null) {
-      setDisplayedCopyProgress(0);
-      return;
-    }
-    let rafId = 0;
-    let last = performance.now();
-    const tick = (now: number) => {
-      const dt = now - last;
-      last = now;
-      const known = compressRateRef.current;
-      const target = known
-        ? Math.min(99, known.progress + known.rate * (now - known.time))
-        : compressCopyProgress;
-      setDisplayedCopyProgress((shown) => {
-        const gap = target - shown;
-        if (gap <= 0) return shown;
-        return Math.min(target, shown + Math.max(gap * (dt / 300), dt / 200));
-      });
-      rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [compressCopyProgress]);
-
-  const copySizeOptions = [...(settings.copyCompressSizesMb ?? [])]
-    .sort((a, b) => a - b)
-    .filter((mb) => mb > 0 && mb * 1024 < video.fileSizeKb);
-
-  const copyButtons = (
-    <div className="join relative z-30">
-      <CopyFileButton
-        filePath={video.filePath}
-        contentId={video.id}
-        className="join-item"
-        copied={compressedFileCopied}
-      />
-      {copySizeOptions.length > 0 && (
-        <div
-          ref={copyMenuRef}
-          className={`dropdown dropdown-bottom dropdown-end ${copyMenuOpen ? 'dropdown-open' : ''}`}
-        >
-          <Button
-            variant="primary"
-            size="sm"
-            className={`h-10 hover:text-accent join-item px-2 ${compressCopyProgress !== null ? 'pointer-events-none' : ''}`}
-            aria-label="Copy as compressed file"
-            aria-expanded={copyMenuOpen}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              if (compressCopyProgress !== null) return;
-              setCopyMenuOpen((open) => !open);
-            }}
-          >
-            <motion.span
-              className="inline-flex items-center justify-center overflow-hidden"
-              animate={{ width: compressCopyProgress !== null ? 30 : 16 }}
-              transition={{ type: 'spring', stiffness: 300, damping: 25 }}
-            >
-              {compressCopyProgress !== null ? (
-                <span className="text-xs tabular-nums whitespace-nowrap">
-                  {String(Math.floor(displayedCopyProgress)).padStart(2, '0')}%
-                </span>
-              ) : (
-                <DropdownChevron open={copyMenuOpen} />
-              )}
-            </motion.span>
-          </Button>
-          <ul
-            tabIndex={0}
-            className="dropdown-content menu bg-base-300 border border-base-400 rounded-lg z-[100] w-28 p-1 mt-1 shadow"
-          >
-            {copySizeOptions.map((mb) => (
-              <li key={mb}>
-                <button
-                  className="text-gray-300 text-sm hover:text-primary"
-                  onClick={() => handleCopyCompressed(mb)}
-                >
-                  {mb} MB
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  );
 
   // Hidden types are stored so new bookmark types show by default
   const [selectedBookmarkTypes, setSelectedBookmarkTypes] = useState<Set<BookmarkType>>(() => {
@@ -2401,7 +2235,7 @@ export default function VideoComponent({ video }: { video: Content }) {
               <MediaViewerActions
                 media={video}
                 onRename={() => setRenaming(true)}
-                copyButton={copyButtons}
+                copyButton={<CopyVideoButtons key={video.id + video.filePath} video={video} />}
               >
                 {video.type !== 'Session' && (
                   <SourceMediaActions

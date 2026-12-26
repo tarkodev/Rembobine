@@ -171,6 +171,7 @@ try {
     & (Join-Path $PSScriptRoot 'check-chapter-retry.ps1')
     & (Join-Path $PSScriptRoot 'check-live-cache.ps1')
     & (Join-Path $PSScriptRoot 'check-output-integrity.ps1')
+    & (Join-Path $PSScriptRoot 'check-clipboard-video.ps1')
     & (Join-Path $PSScriptRoot 'check-recorder.ps1')
     & (Join-Path $PSScriptRoot 'check-screenshot-links.ps1')
     & (Join-Path $PSScriptRoot 'check-cut-review.ps1')

@@ -10,6 +10,7 @@ interface CopyFileButtonProps {
   selectionId?: string | null;
   className?: string;
   copied?: boolean;
+  onCopyStart?: () => void;
 }
 
 let nextCopy = 0;
@@ -20,6 +21,7 @@ export default function CopyFileButton({
   selectionId,
   className = '',
   copied = false,
+  onCopyStart,
 }: CopyFileButtonProps) {
   const [fileCopied, setFileCopied] = useState(false);
   const [copying, setCopying] = useState(false);
@@ -51,7 +53,8 @@ export default function CopyFileButton({
 
   const copy = () => {
     if (pending.current) return;
-    pending.current = String(++nextCopy);
+    onCopyStart?.();
+    pending.current = `file-${performance.timeOrigin}-${++nextCopy}`;
     setFileCopied(false);
     setCopying(true);
     window.clearTimeout(resetTimer.current);
