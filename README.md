@@ -154,9 +154,12 @@ Local builds show the fork revision, Segra base and live OBS version in
    the profile and recordings in place. The command never updates standalone Segra
    or installs a privileged hotkey broker.
 
-Use Git 2.43+, Git LFS and PowerShell 7.6. Verification also needs the .NET 10 SDK,
+Use Git 2.43+, Git LFS and PowerShell 7.6. Verification also needs the .NET 10 SDK
+(10.0.405 or newer recommended),
 Node.js 24 with npm, FFmpeg on PATH, and Edge or another Chromium executable
-(`BROWSER_PATH`). Only test upstream changes you have reviewed. To cancel a pending
+(`BROWSER_PATH`). To leave other projects on an older SDK, you can extract the official
+Windows x64 .NET SDK 10.0.405 into `artifacts/dotnet-10.0.405` in your main checkout.
+Only test upstream changes you have reviewed. To cancel a pending
 merge, use `git merge --abort` inside the integration worktree.
 
 ## Upstream Segra

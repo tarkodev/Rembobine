@@ -10,6 +10,20 @@ try {
     foreach ($tool in 'git','dotnet','npm','node','ffmpeg') {
         if (!(Get-Command $tool -ErrorAction Ignore)) { throw "$tool is missing from PATH." }
     }
+    # Optional SDK kept outside source control, shared by integration worktrees.
+    # A newer SDK installed by the user always takes precedence.
+    $common = git rev-parse --path-format=absolute --git-common-dir
+    $portable = Join-Path (Split-Path $common) 'artifacts/dotnet-10.0.405'
+    $dotnet = Join-Path $portable 'dotnet.exe'
+    if ((Test-Path -LiteralPath $dotnet) -and [version]((dotnet --version).Split('-')[0]) -lt [version]'10.0.405') {
+        $signature = Get-AuthenticodeSignature -LiteralPath $dotnet
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation,') {
+            throw 'The optional .NET SDK launcher signature is invalid.'
+        }
+        $env:DOTNET_ROOT = $portable
+        $env:PATH = "$portable;$env:PATH"
+    }
+    Write-Host "Using .NET SDK $(dotnet --version)"
     if (!$env:BROWSER_PATH) {
         $env:BROWSER_PATH = @(
             [Environment]::GetFolderPath('ProgramFilesX86')
@@ -18,6 +32,17 @@ try {
             Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     }
     $head = git rev-parse --verify HEAD
+    [xml]$pin = Get-Content -LiteralPath 'SegraVersion.props' -Raw
+    $upstream = $pin.Project.PropertyGroup.UpstreamSegraCommit
+    if ($upstream -notmatch '^[a-f0-9]{40}$') { throw 'Invalid upstream pin.' }
+    $merge = git rev-parse --path-format=absolute --git-path MERGE_HEAD
+    if ((git rev-parse --is-shallow-repository) -eq 'false') {
+        if (Test-Path -LiteralPath $merge) {
+            git merge-base --is-ancestor $upstream MERGE_HEAD
+        } else {
+            git merge-base --is-ancestor $upstream $head
+        }
+    }
     $revision = $head.Substring(0, 10)
     if (git status --porcelain --untracked-files=normal) { $revision += '-preview' }
     $output = Join-Path $root ('artifacts/verify/' + [guid]::NewGuid().ToString('N'))
