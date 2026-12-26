@@ -33,9 +33,9 @@ function New-Source($type, $name, [datetime]$created, $extra) {
     return $id
 }
 
-function Invoke-Export($segments, $mode = 'combined', [int]$expected = 0) {
+function Invoke-Export($segments, $mode = 'combined', [int]$expected = 0, [bool]$precise = $false) {
     $previous = @($state.Content.Id)
-    $document = [Text.Json.JsonDocument]::Parse((@{ Segments = @($segments); OutputMode = $mode } | ConvertTo-Json -Depth 4))
+    $document = [Text.Json.JsonDocument]::Parse((@{ Segments = @($segments); OutputMode = $mode; ForcePrecise = $precise } | ConvertTo-Json -Depth 4))
     try {
         [void]$createClip.Invoke($null, @($document.RootElement)).WaitAsync([timespan]::FromSeconds(90)).GetAwaiter().GetResult()
     } finally { $document.Dispose() }
@@ -190,7 +190,9 @@ try {
             # At this microsecond the WebView presents frame 64 (PTS 1.066667).
             @{ id = 8; contentId = $sessionId; startTime = 1.066666; endTime = 2.266666; firstFrameTime = 1.066667; lastFrameTime = 2.25 }
         )
-        $montage = Invoke-Export $cuts
+        $settings.ClipStreamCopy = $true
+        $montage = Invoke-Export $cuts -precise $true
+        if (!$settings.ClipStreamCopy) { throw 'A one-off precise clip changed the Quick Cut setting' }
         & $ffmpeg -v error -y -i $montage.FilePath -an -vf 'scale=8:1:flags=area,format=gray' -enc_time_base:v demux -fps_mode passthrough -f rawvideo $raw
         if ($LASTEXITCODE -ne 0) { throw 'Could not decode the exported frame numbers' }
         $pixels = [IO.File]::ReadAllBytes($raw)

@@ -57,5 +57,35 @@ export async function checkLibraryUi(page, session) {
   await button("Add bookmark").waitFor();
   await page.setViewportSize({width:1366,height:768});
   await button("Segment options").waitFor();
-  console.log("Concurrent highlights, import timers, reconnect and narrow player controls passed.");
+  await button("Lossless Cut options").click();
+  await button("Create precise clip").click();
+  await page.waitForFunction(()=>window.testMessages.some(m=>m.Method==="CreateClip" && m.Parameters.ForcePrecise));
+  await button("Lossless Cut options").click();
+  await button("Cut & Delete…").click();
+  const review = {
+    reviewId:"first", name:"Long session", expiresUtc:new Date(Date.now()+600000).toISOString(),
+    sourceDuration: 120000, ranges: [
+      {fileName:"First",filePath:session.filePath,firstFrame:1,origin:.998,offset:0,length:2.868,start:1.66,end:3.8},
+      {fileName:"Second",filePath:session.filePath,firstFrame:97207,origin:97206.989,offset:2.868,length:2.277,start:97207.18,end:97209.23},
+    ],
+  };
+  const decisions = () => page.evaluate(() => window.testMessages.filter(m=>m.Method==="SessionCutDecision").map(m=>m.Parameters));
+  assert.equal(await page.evaluate(()=>window.testMessages.findLast(m=>m.Method==="LosslessCut").Parameters.deleteOriginal),true);
+  assert.deepEqual(await decisions(),[]);
+  await page.setViewportSize({width:640,height:480});
+  await receive("SessionCutReview",review);
+  await receive("SessionCutReview",review);
+  await page.getByText("660 ms before the selection").waitFor();
+  await button("Next cut").click();
+  await page.getByText(/27:00:07\.180/).waitFor();
+  await page.getByText("180 ms before the selection").waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(()=>window.testMessages.some(m=>m.Method==="SessionCutDecision"));
+  assert.deepEqual(await decisions(),[{reviewId:"first",deleteOriginal:false}]);
+  await page.setViewportSize({width:1366,height:768});
+  await receive("SessionCutReview",{...review,reviewId:"next"});
+  await button("Delete original").click();
+  await page.getByRole("dialog").waitFor({state:"hidden"});
+  assert.deepEqual(await decisions(),[{reviewId:"first",deleteOriginal:false},{reviewId:"next",deleteOriginal:true}]);
+  console.log("Concurrent highlights, import timers, narrow controls, precise clips and cut reviews passed.");
 }

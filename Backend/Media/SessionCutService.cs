@@ -8,11 +8,11 @@ using Serilog;
 
 namespace Segra.Backend.Media;
 
-internal static class SessionCutService
+internal static partial class SessionCutService
 {
     internal sealed record Range(long Id, double Start, double End);
     internal sealed record Request(string SourceId, List<Range> Ranges, bool Separate, bool DeleteOriginal = false);
-    private sealed record Piece(Range Selection, double Origin, double Length, double Offset);
+    private sealed record Piece(Range Selection, double Origin, double Length, double Offset, double FirstFrame);
     private sealed class Output(string path)
     {
         public string Path { get; set; } = path;
@@ -104,7 +104,8 @@ internal static class SessionCutService
         return job != null;
     }
 
-    internal static Task SendActive() => Task.WhenAll(Active.Values.Select(job => job.Send()));
+    internal static Task SendActive() => Task.WhenAll(Active.Values.Select(job => job.Send())
+        .Concat(Reviews.Values.Where(review => review.ExpiresUtc > DateTime.UtcNow).Select(review => review.Send())));
 
     internal static async Task Export(Request request)
     {
@@ -143,9 +144,10 @@ internal static class SessionCutService
             var originalFile = new FileInfo(source.FilePath);
             long originalSize = originalFile.Length;
             DateTime originalWrite = originalFile.LastWriteTimeUtc;
-            var originalCamera = request.DeleteOriginal && source.Webcam != null ? new FileInfo(source.Webcam.FilePath) : null;
-            long? cameraSize = originalCamera?.Length;
-            DateTime? cameraWrite = originalCamera?.LastWriteTimeUtc;
+            var cameraStamp = request.DeleteOriginal && source.Webcam != null ? VideoFile.Inspect(source.Webcam.FilePath) : null;
+            if (source.Id != request.SourceId || source.Type != Content.ContentType.Session ||
+                (request.DeleteOriginal && (originalStamp == null || (source.Webcam != null && cameraStamp == null))))
+                throw new IOException("The source changed or a recording is missing.");
             double duration = source.Duration.TotalSeconds;
             if (request.Ranges.Any(r =>
                 !double.IsFinite(r.Start) || !double.IsFinite(r.End) || r.Start < 0 || r.End <= r.Start ||
@@ -173,12 +175,21 @@ internal static class SessionCutService
                 if (!await HighlightService.ExtractAndConcatenateSegments(source.FilePath, staged, spans,
                     progressCallback: (fraction, _) => Report(fraction * videoWeight), cancellationToken: token,
                     audioTrackNames: source.AudioTrackNames, workingDirectory: scratch, throwOnError: true,
-                    onExtractedRange: (origin, length, offset) => output.Pieces.Add(new(group[output.Pieces.Count], origin, length, offset))))
+                    onExtractedRange: (origin, length, offset, firstFrame) => output.Pieces.Add(new(group[output.Pieces.Count], origin, length, offset, firstFrame))))
                     throw new IOException("Could not copy the selected video.");
                 double actual = (await FFmpegService.GetVideoDuration(staged)).TotalSeconds;
                 double expected = output.Pieces.Sum(p => p.Length);
+                // Do not concatenate repeated preroll that was deliberately left
+                // outside two disjoint selections. Separate files remain available.
+                for (int n = 1; n < output.Pieces.Count; n++)
+                {
+                    var before = output.Pieces[n - 1];
+                    var after = output.Pieces[n];
+                    if (before.Selection.End <= after.Selection.Start && after.FirstFrame < before.Selection.End - 0.001)
+                        throw new InvalidDataException("These selections share a keyframe. Use Create precise clip to avoid repeating footage, or export separate files.");
+                }
                 if (actual <= 0 || output.Pieces.Count != group.Count || Math.Abs(actual - expected) > 0.1 ||
-                    output.Pieces.Any(p => p.Origin + p.Length < Math.Min(duration, p.Selection.End) - 0.1))
+                    output.Pieces.Any(p => !double.IsFinite(p.FirstFrame) || p.FirstFrame > p.Selection.Start + 0.1 || p.Origin + p.Length < Math.Min(duration, p.Selection.End) - 0.1))
                     throw new InvalidDataException("The exported video does not cover the expected passages.");
                 var webcam = source.Webcam == null ? null : await CutWebcam(source.Webcam, output, scratch,
                     fraction => Report(videoWeight + (1 - videoWeight) * fraction), token);
@@ -241,10 +252,14 @@ internal static class SessionCutService
             foreach (var o in outputs)
                 await ContentService.CreateThumbnail(o.Path, source.Type, o.Id);
             await job.Send(98);
+            await SettingsService.LoadContentFromFolderIntoState(sendToFrontend: false);
+            await names.Publish(saved);
             if (request.DeleteOriginal)
             {
                 foreach (var output in outputs)
                 {
+                    await EmbeddedMetadataService.FlushAsync(output.Id!);
+                    output.Path = AppState.Instance.Content.FirstOrDefault(c => c.Id == output.Id)?.FilePath ?? output.Path;
                     await PendingVideo.ReadPublished(output.Path, source.Type, output.Id);
                     var expected = TimeSpan.FromSeconds(output.Pieces.Sum(p => p.Length));
                     output.Verified = VideoFile.Inspect(output.Path) ?? throw new IOException("A cut is unavailable. The original was kept.");
@@ -255,45 +270,18 @@ internal static class SessionCutService
                         await PendingVideo.Validate(camera);
                     }
                 }
-
-                await ContentService.MetadataWriteLock.WaitAsync();
-                try
-                {
-                    foreach (var o in outputs) await PendingVideo.ReadPublished(o.Path, source.Type, o.Id);
-                    if (outputs.Any(o => o.Verified != VideoFile.Inspect(o.Path) ||
-                        (o.WebcamPath != null && o.VerifiedCamera != VideoFile.Inspect(o.WebcamPath))))
-                        throw new IOException("An exported file is missing. The original was kept.");
-                    originalFile.Refresh();
-                    originalCamera?.Refresh();
-                    if (originalStamp == null || originalStamp != VideoFile.Inspect(source.FilePath) ||
-                        !originalFile.Exists || originalFile.Length != originalSize || originalFile.LastWriteTimeUtc != originalWrite ||
-                        (originalCamera != null && (!originalCamera.Exists || originalCamera.Length != cameraSize || originalCamera.LastWriteTimeUtc != cameraWrite)) ||
-                        source.Id != request.SourceId || await File.ReadAllTextAsync(sidecar) != originalMetadata ||
-                        LibraryFolderSync.IsRecordingPath(source.FilePath))
-                        throw new IOException("The original changed during export and was kept.");
-                    if (!await ContentService.RemoveVideo(source.FilePath, source.Type, source.Id, source.LibraryFileIdentity, owner: input, metadataLockHeld: true))
-                        throw new IOException("The cuts were exported, but the original could not be deleted.");
-                }
-                finally { ContentService.MetadataWriteLock.Release(); }
-
-                var ranges = outputs.SelectMany(o => o.Pieces.Select(p => new
-                {
-                    p.Selection.Id,
-                    contentId = o.Id,
-                    filePath = PathUtils.Normalize(o.Path),
-                    fileName = Path.GetFileNameWithoutExtension(o.Path),
-                    p.Origin,
-                    p.Length,
-                    p.Offset,
-                    p.Selection.Start,
-                    p.Selection.End
-                }));
-                await MessageService.SendFrontendMessage("SessionCutOriginalDeleted", new { request.SourceId, ranges });
+                if (VideoFile.Inspect(source.FilePath) != originalStamp || await File.ReadAllTextAsync(sidecar) != originalMetadata)
+                    throw new IOException("The original changed during export and was kept.");
             }
-            await SettingsService.LoadContentFromFolderIntoState(sendToFrontend: false);
-            await names.Publish(saved);
             await MessageService.SendStateToFrontend("Session cut");
             await job.Send(100);
+            if (request.DeleteOriginal)
+            {
+                // The review may be answered immediately. Release the export's
+                // reservation before allowing the UI to request deletion.
+                input.Dispose();
+                await RequestReview(new Review(source, originalMetadata, originalStamp!, cameraStamp, outputs));
+            }
         }
         catch (Exception ex)
         {
@@ -375,7 +363,7 @@ internal static class SessionCutService
         var offsets = new List<double>();
         string staged = Path.Combine(scratch, "webcam.mp4");
         if (!await HighlightService.ExtractAndConcatenateSegments(camera.FilePath, staged, spans, (fraction, _) => report(fraction), workingDirectory: scratch, cancellationToken: token,
-            throwOnError: true, onExtractedRange: (origin, _, offset) =>
+            throwOnError: true, onExtractedRange: (origin, _, offset, _) =>
             {
                 var p = pieces[offsets.Count];
                 offsets.Add(p.Offset + camera.Offset + origin - p.Origin - offset);

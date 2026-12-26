@@ -96,7 +96,7 @@ namespace Segra.Backend.Media
                     mergedSegments,
                     (progress, message) => progressCallback?.Invoke(10 + (int)(progress * 80), message),
                     content.AudioTrackNames,
-                    (origin, duration, offset) =>
+                    (origin, duration, offset, _) =>
                     {
                         double start = Math.Max(0, origin);
                         double end = origin + duration;
@@ -165,7 +165,7 @@ namespace Segra.Backend.Media
             List<TimeSegment> segments,
             Action<double, string>? progressCallback = null,
             List<string>? audioTrackNames = null,
-            Action<double, double, double>? onExtractedRange = null,
+            Action<double, double, double, double>? onExtractedRange = null,
             string? workingDirectory = null,
             bool throwOnError = false,
             CancellationToken cancellationToken = default)
@@ -257,7 +257,7 @@ namespace Segra.Backend.Media
                         double outputPts = await FirstVideoPacketTime(tempFile, 0);
                         double length = (await FFmpegService.GetVideoDuration(tempFile)).TotalSeconds;
                         if (length <= 0) throw new InvalidDataException("Could not read highlight segment duration");
-                        onExtractedRange(sourcePts - outputPts, length, outputOffset);
+                        onExtractedRange(sourcePts - outputPts, length, outputOffset, sourcePts);
                         concatLines.Add(FormattableString.Invariant($"duration {length:F7}"));
                         outputOffset += length;
                     }

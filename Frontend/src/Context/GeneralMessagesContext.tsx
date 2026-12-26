@@ -11,6 +11,7 @@ import { useModal } from './ModalContext';
 import GenericModal from '../Components/GenericModal';
 import ConfirmationModal from '../Components/ConfirmationModal';
 import RecoveryModal from '../Components/RecoveryModal';
+import CutReviewModal, { type CutReview } from '../Components/CutReviewModal';
 import DiscordPresencePromptModal from '../Components/DiscordPresencePromptModal';
 import WumpusOverlay from '../Components/Settings/WumpusOverlay';
 import { useSettings, useSettingsUpdater } from './SettingsContext';
@@ -25,6 +26,7 @@ export function GeneralMessagesProvider({ children }: { children: ReactNode }) {
   const pendingModals = useRef<ModalMessage[]>([]);
   const pendingRecovery = useRef<RecoveryPromptMessage | null>(null);
   const recoveryOpen = useRef(false);
+  const reviews = useRef(new Set<string>());
   const modalOpenRef = useRef(false);
   const settings = useSettings();
   const updateSettings = useSettingsUpdater();
@@ -69,6 +71,31 @@ export function GeneralMessagesProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const handleWebSocketMessage = (event: CustomEvent<any>) => {
       const message = event.detail;
+
+      if (message.method === 'SessionCutReview') {
+        const review = message.content as CutReview;
+        if (!review.ranges.length || reviews.current.has(review.reviewId)) return;
+        reviews.current.add(review.reviewId);
+        let answered = false;
+        const respond = (deleteOriginal: boolean) => {
+          if (answered) return;
+          answered = true;
+          reviews.current.delete(review.reviewId);
+          sendMessageToBackend('SessionCutDecision', { reviewId: review.reviewId, deleteOriginal });
+        };
+        openModal(
+          <CutReviewModal
+            key={review.reviewId}
+            review={review}
+            onDecision={(remove) => {
+              respond(remove);
+              closeModal();
+            }}
+          />,
+          { size: '2xl', onDismiss: () => respond(false) },
+        );
+        return;
+      }
 
       if (isShowModalMessage(message)) {
         if (modalOpenRef.current) {

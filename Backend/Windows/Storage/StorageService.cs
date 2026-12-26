@@ -354,7 +354,7 @@ namespace Segra.Backend.Windows.Storage
             if (item.IsImported || item.ProtectFromCleanup || item.Duration <= TimeSpan.Zero
                 || string.IsNullOrEmpty(item.Id) || string.IsNullOrEmpty(item.LibraryFileIdentity)
                 || !VideoFile.IsManaged(item.FilePath, item.Type) || LibraryFolderSync.IsRecordingPath(item.FilePath)
-                || MessageService.IsViewing(item.FilePath) || File.GetLastWriteTimeUtc(item.FilePath) >= DateTime.UtcNow.AddHours(-1)
+                || SessionCutService.WaitingForReview(item.Id) || MessageService.IsViewing(item.FilePath) || File.GetLastWriteTimeUtc(item.FilePath) >= DateTime.UtcNow.AddHours(-1)
                 || item.ExportedAt?.ToUniversalTime() >= DateTime.UtcNow.AddHours(-1)) return false;
             return !EmbeddedMetadataService.IsUnfinishedFragmented(item.FilePath) && !InterruptedRecording.IsPending(item.FilePath);
         }

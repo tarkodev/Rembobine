@@ -7,14 +7,14 @@ interface Props {
   busy: boolean;
   hasSegments: boolean;
   onCut: (deleteOriginal: boolean) => void;
+  onPrecise: () => void;
 }
 
-export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
+export default function LosslessCutButton({ busy, hasSegments, onCut, onPrecise }: Props) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [confirming, setConfirming] = useState(false);
 
   const closeMenu = () => {
     menu.current?.hidePopover();
@@ -60,7 +60,6 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
         className="fixed inset-auto m-0 w-max max-w-[calc(100vw-1rem)] rounded-lg border border-base-400 bg-base-300 p-1 shadow-lg"
         onBeforeToggle={(event) => {
           setMenuOpen(event.newState === 'open');
-          setConfirming(false);
           if (event.newState !== 'open' || !trigger.current) return;
           const rect = trigger.current.getBoundingClientRect();
           event.currentTarget.style.bottom = `${window.innerHeight - rect.top + 4}px`;
@@ -92,40 +91,36 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
         }}
       >
         <div className="max-w-64 px-2 py-1 text-xs text-base-content/80" role="note">
-          Lossless cuts can include extra frames before and after each selection. For precise cuts,
-          use Create Clip with Quick Cut off.
-          {confirming && (
-            <strong className="mt-1 block text-error">
-              The original will be permanently deleted after verification.
-            </strong>
-          )}
+          A lossless copy can include extra frames on either side. Review the saved cuts before
+          deleting the original.
         </div>
         <Button
           type="button"
-          variant={confirming ? 'danger' : 'ghost'}
+          variant="ghost"
           size="sm"
-          className="justify-start gap-2 px-2 hover:text-error"
-          title="Export the selected segments and delete the original session"
+          className="w-full justify-start gap-2 px-2"
+          title="Encode these segments precisely once, even with Quick Cut on. Keep the original."
+          disabled={busy || !hasSegments}
+          onClick={() => {
+            closeMenu();
+            onPrecise();
+          }}
+        >
+          <Scissors size={16} /> Create precise clip
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="w-full justify-start gap-2 px-2 hover:text-error"
+          title="Save lossless copies, then review before deleting the original."
           disabled={busy || !hasSegments}
           onClick={(event) => {
-            if (!confirming) {
-              setConfirming(true);
-              return;
-            }
             closeMenu();
             if (event.detail <= 1) onCut(true);
           }}
         >
-          <span aria-hidden="true" className="inline-flex items-center gap-1">
-            <Scissors size={16} />
-            <Trash2 size={16} />
-          </span>
-          <span className="grid justify-items-start whitespace-nowrap">
-            <span className={`col-start-1 row-start-1 ${confirming ? 'invisible' : ''}`}>
-              Cut &amp; Delete
-            </span>
-            {confirming && <span className="col-start-1 row-start-1">Confirm</span>}
-          </span>
+          <Trash2 size={16} /> Cut &amp; Delete…
         </Button>
       </div>
     </>

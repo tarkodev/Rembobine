@@ -29,7 +29,7 @@ namespace Segra.Backend.Media
 
         // copyMatchingVideo is for segments that cover whole videos: when all of them share identical
         // encoder headers, their video is joined as is instead of being re-encoded
-        public static async Task CreateClips(List<Segment> segments, bool createSeparateClips = false, bool copyMatchingVideo = false)
+        public static async Task CreateClips(List<Segment> segments, bool createSeparateClips = false, bool copyMatchingVideo = false, bool forcePrecise = false)
         {
             using var work = BackgroundWork.Begin();
             using var bookmarks = new ClipBookmarks();
@@ -128,7 +128,7 @@ namespace Segra.Backend.Media
                 List<string> sourceVideos = inputFilePaths.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 bool joinsVideos = !createSeparateClips && sourceVideos.Count > 1;
                 List<WebcamLayer?> webcams = segments.Select(GetVisibleWebcam).ToList();
-                bool streamCopyRequested = Settings.Instance.ClipStreamCopy;
+                bool streamCopyRequested = !forcePrecise && Settings.Instance.ClipStreamCopy;
                 bool copyVideo = joinsVideos
                     ? (copyMatchingVideo || streamCopyRequested) && webcams.All(w => w == null) && await HaveSameStreamFormats(sourceVideos, includeAudio: false)
                     : streamCopyRequested && !createSeparateClips && webcams.All(w => w == null);

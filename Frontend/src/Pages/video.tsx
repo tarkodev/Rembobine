@@ -1525,7 +1525,7 @@ export default function VideoComponent({ video }: { video: Content }) {
   };
 
   // Create a clip from current segments
-  const handleCreateClip = async () => {
+  const handleCreateClip = async (precise = false) => {
     if (preparingClip) return;
     if (segments.length === 0) {
       setShowNoSegmentsIndicator(true);
@@ -1534,11 +1534,17 @@ export default function VideoComponent({ video }: { video: Content }) {
     }
 
     // A cut reopened from its source saves on its own, including when other videos have drafts.
-    const exporting = adjustedCut ? [adjustedCut] : segments;
+    const exporting = adjustedCut
+      ? [adjustedCut]
+      : precise
+        ? segments.filter((s) => s.contentId === video.id)
+        : segments;
+    if (!exporting.length) return;
     setPreparingClip(true);
     try {
       const frames = await readSegmentFrames(exporting);
       const params = {
+        ...(precise ? { ForcePrecise: true } : {}),
         OutputMode: exporting.length === 1 ? 'combined' : clipOutputMode,
         Segments: exporting.map((s) => ({
           id: s.id,
@@ -3227,7 +3233,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                     variant="primary"
                     size="sm"
                     className="h-10 hover:text-accent"
-                    onClick={handleCreateClip}
+                    onClick={() => void handleCreateClip()}
                     disabled={preparingClip}
                   >
                     <Clapperboard className="w-5 h-5" />
@@ -3256,7 +3262,8 @@ export default function VideoComponent({ video }: { video: Content }) {
                   {video.type === 'Session' && !video.id.startsWith('live-') && (
                     <LosslessCutButton
                       key={video.id}
-                      busy={cuttingThisSession}
+                      busy={cuttingThisSession || preparingClip}
+                      onPrecise={() => void handleCreateClip(true)}
                       hasSegments={segments.some((s) => s.contentId === video.id)}
                       onCut={handleLosslessCut}
                     />

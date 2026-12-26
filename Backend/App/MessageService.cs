@@ -53,6 +53,7 @@ namespace Segra.Backend.App
             "ActiveImports",
             "AiProgress",
             "ActiveHighlights",
+            "SessionCutReview",
             "DeleteMultipleContentResult",
             "DeleteContentFailed",
             "BookmarkEditResult",
@@ -157,6 +158,12 @@ namespace Segra.Backend.App
                                 int id = clipId.GetInt32();
                                 if (!SessionCutService.TryCancel(id)) ClipService.CancelClip(id);
                             }
+                            break;
+                        case "SessionCutDecision":
+                            var review = root.GetProperty("Parameters");
+                            var removeOriginal = review.GetProperty("deleteOriginal").ValueKind == JsonValueKind.True;
+                            if (review.GetProperty("reviewId").TryGetGuid(out var reviewId))
+                                _ = Task.Run(() => SessionCutService.AnswerReview(reviewId, removeOriginal));
                             break;
                         case "LosslessCut":
                             var cut = root.GetProperty("Parameters").Deserialize<SessionCutService.Request>(jsonOptions);
@@ -1375,7 +1382,8 @@ namespace Segra.Backend.App
                 bool separate = message.TryGetProperty("OutputMode", out JsonElement outputModeElement)
                     ? string.Equals(outputModeElement.GetString(), "separate", StringComparison.OrdinalIgnoreCase)
                     : segments.Count > 1;
-                await ClipService.CreateClips(segments, createSeparateClips: separate);
+                bool precise = message.TryGetProperty("ForcePrecise", out var exact) && exact.ValueKind == JsonValueKind.True;
+                await ClipService.CreateClips(segments, createSeparateClips: separate, forcePrecise: precise);
             }
             else
             {

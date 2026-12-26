@@ -165,6 +165,7 @@ try {
     & (Join-Path $PSScriptRoot 'check-output-integrity.ps1')
     & (Join-Path $PSScriptRoot 'check-recorder.ps1')
     & (Join-Path $PSScriptRoot 'check-screenshot-links.ps1')
+    & (Join-Path $PSScriptRoot 'check-cut-review.ps1')
 } finally {
     [Environment]::CurrentDirectory = $cwd
     $resolved = (Resolve-Path -LiteralPath $fixture).Path
