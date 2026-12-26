@@ -31,6 +31,7 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
   const lastFetchedGameRef = useRef<string | null>(null);
   const [showShockwave, setShowShockwave] = useState(false);
   const [hasPreviewFrame, setHasPreviewFrame] = useState(false);
+  const [replayStatus, setReplayStatus] = useState('');
 
   const gameName = preRecording ? preRecording.game : recording?.game;
   const gameListEntry = state.gameList.find((g) => g.name === gameName);
@@ -50,9 +51,11 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
     : recording?.isUsingWindowCapture
       ? 'window'
       : 'display';
-  const isDisplayCapture = !!recording && captureMode === 'display';
-  const captureTooltip =
-    captureMode === 'game'
+  const isDisplayCapture =
+    !!recording && !recording.captureUnavailable && captureMode === 'display';
+  const captureTooltip = recording?.captureUnavailable
+    ? 'Waiting for the game window to return'
+    : captureMode === 'game'
       ? 'Game capture (using game hook)'
       : captureMode === 'window'
         ? 'Window capture (game hook unavailable)'
@@ -117,8 +120,34 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
 
   // Listen for bookmarks and preview frames.
   useEffect(() => {
+    let clearStatus: number | undefined;
+    const showReplayStatus = (text: string, duration = 8000) => {
+      window.clearTimeout(clearStatus);
+      setReplayStatus(text);
+      clearStatus = window.setTimeout(() => setReplayStatus(''), duration);
+    };
+    setReplayStatus('');
     const handleMessage = (event: CustomEvent) => {
       const method = event.detail?.method;
+      const data = event.detail?.content;
+      if (method === 'ReplayBufferSaveStarted') {
+        showReplayStatus(
+          data?.queued ? 'Replay queued. Its end may shift.' : 'Saving replay…',
+          30000,
+        );
+      } else if (
+        method === 'ReplayBufferSaved' &&
+        data?.game === recording?.game &&
+        Number.isFinite(data?.duration) &&
+        new Date(data?.recordingStart).getTime() === new Date(recording?.startTime ?? 0).getTime()
+      ) {
+        const late = data.delay >= 0.5 ? ` · ended ${data.delay.toFixed(1)} s late` : '';
+        const short =
+          data.duration + 2 < data.requestedLength ? ` of ${data.requestedLength} s` : '';
+        showReplayStatus(`Replay saved · ${data.duration.toFixed(1)} s${short}${late}`);
+      } else if (method === 'ReplayBufferSaveFailed') {
+        showReplayStatus('Check the last replay save.');
+      }
       if (method === 'BookmarkCreated' || method === 'ReplayBufferSaveStarted') {
         setShowShockwave(true);
         setTimeout(() => setShowShockwave(false), 600);
@@ -135,8 +164,9 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
     window.addEventListener('websocket-message', handleMessage as EventListener);
     return () => {
       window.removeEventListener('websocket-message', handleMessage as EventListener);
+      window.clearTimeout(clearStatus);
     };
-  }, []);
+  }, [recording?.startTime, recording?.game]);
 
   // Hide stale frames on enable, but keep the last frame visible through the exit animation.
   useEffect(() => {
@@ -393,6 +423,19 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
             <p className="truncate ml-2">{preRecording ? preRecording.game : recording?.game}</p>
           </div>
         </div>
+
+        {!preRecording && (recording?.captureUnavailable || recording?.replayUnavailable) && (
+          <div className="relative z-10 mt-1 text-xs text-warning" role="status">
+            {recording.captureUnavailable && <p>Game video lost. Waiting for the game window.</p>}
+            {recording.replayUnavailable && <p>Session active. Replay unavailable.</p>}
+          </div>
+        )}
+
+        {!preRecording && replayStatus && (
+          <p role="status" className="relative z-10 mt-1 text-xs text-gray-300">
+            {replayStatus}
+          </p>
+        )}
 
         {/* Live recording preview */}
         <AnimatePresence initial={false}>

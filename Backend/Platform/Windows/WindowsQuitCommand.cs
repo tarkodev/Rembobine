@@ -35,10 +35,10 @@ namespace Segra.Backend.Platform.Windows
                 pipe.WriteByte(Quit);
                 pipe.Close();
 
-                if (target.WaitForExit(60_000))
-                    return 0;
+                if (target.WaitForExit(Recorder.OBSService.CommandTimeout))
+                    return target.ExitCode == 0 ? 0 : 1;
 
-                Console.Error.WriteLine("Rembobine is still running after 60 seconds.");
+                Console.Error.WriteLine("Timed out waiting for Rembobine to finish recording.");
                 return 1;
             }
             catch (Exception ex)

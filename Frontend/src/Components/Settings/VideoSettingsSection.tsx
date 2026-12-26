@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import DropdownSelect from '../DropdownSelect';
 import BitrateInput from './BitrateInput';
@@ -6,7 +6,7 @@ import EncoderVendorIcon, { getEncoderVendor } from '../EncoderVendorIcon';
 import MonitorBrandIcon from '../MonitorBrandIcon';
 import { Settings as SettingsType, VideoQualityPreset, GpuVendor } from '../../Models/types';
 import { sendMessageToBackend } from '../../Utils/MessageUtils';
-import { clampInt } from '../../Utils/NumberUtils';
+import { clampInt, timeStringToSeconds } from '../../Utils/NumberUtils';
 import { useAppState } from '../../Context/AppStateContext';
 import HevcExtensionWarning, { isHevcEncoder } from '../HevcExtensionWarning';
 import {
@@ -38,6 +38,39 @@ export default function VideoSettingsSection({
   const [localReplayBufferMaxSize, setLocalReplayBufferMaxSize] = useState<string>(
     String(settings.replayBufferMaxSize),
   );
+  // Include all actual tracks. File averages are informative even for quality-based
+  // encoders, where raising resolution or movement can change the rate substantially.
+  const sample = useMemo(() => {
+    const rates = appState.content
+      .filter(
+        (c) =>
+          (c.type === 'Session' || c.type === 'Buffer') &&
+          !c.compressed &&
+          !c.isImported &&
+          c.fileSizeKb > 0 &&
+          c.duration,
+      )
+      .map((c) => ({ seconds: timeStringToSeconds(c.duration), size: c.fileSizeKb / 1024 }))
+      .filter(({ seconds }) => Number.isFinite(seconds) && seconds >= 5)
+      .map(({ size, seconds }) => size / seconds)
+      .sort((a, b) => a - b);
+    return {
+      count: rates.length,
+      median: rates[Math.floor(rates.length / 2)] ?? 0,
+      highest: rates[rates.length - 1] ?? 0,
+    };
+  }, [appState.content]);
+  const configuredRate =
+    settings.rateControl === 'CBR'
+      ? settings.bitrate
+      : settings.rateControl === 'VBR'
+        ? settings.maxBitrate
+        : 0;
+  const seconds = clampInt(localReplayBufferDuration, 1, 600, settings.replayBufferDuration);
+  const capacity = clampInt(localReplayBufferMaxSize, 100, 5000, settings.replayBufferMaxSize);
+  const targetSize = Math.ceil((configuredRate * 1_000_000 * seconds) / (8 * 1024 ** 2));
+  const largest = Math.ceil(sample.highest * seconds);
+  const mayBeShort = Math.max(largest, targetSize) > capacity;
   const [localCrfValue, setLocalCrfValue] = useState<string>(String(settings.crfValue));
   const [localCqLevel, setLocalCqLevel] = useState<string>(String(settings.cqLevel));
 
@@ -263,9 +296,34 @@ export default function VideoSettingsSection({
                     className="input input-bordered bg-base-200 disabled:bg-base-200 disabled:input-bordered disabled:opacity-80 w-full pr-12 outline-none focus:border-base-400"
                   />
                   <span className="absolute inset-y-0 right-3 flex items-center text-sm opacity-60 pointer-events-none">
-                    MB
+                    MiB
                   </span>
                 </div>
+              </div>
+
+              <div className="col-span-2 text-xs leading-relaxed text-gray-400" role="status">
+                {sample.count > 0 && (
+                  <p>
+                    At the median rate of {sample.count} original recordings, {seconds} s needs
+                    about {Math.ceil(sample.median * seconds).toLocaleString()} MiB, or{' '}
+                    {largest.toLocaleString()} MiB at the highest file average.
+                  </p>
+                )}
+                {targetSize > 0 && (
+                  <p>
+                    At {configuredRate} Mbps the video alone needs about{' '}
+                    {targetSize.toLocaleString()} MiB.
+                  </p>
+                )}
+                {mayBeShort && (
+                  <p className="text-warning">
+                    The {capacity.toLocaleString()} MiB limit may shorten your replay.
+                  </p>
+                )}
+                <p>
+                  Fast action can use more. This limit covers buffered media. The encoder and app
+                  use additional memory.
+                </p>
               </div>
 
               <label className="col-span-2 flex items-center gap-3 cursor-pointer p-3 bg-base-200 rounded-lg border border-base-400">

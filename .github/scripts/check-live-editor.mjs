@@ -37,6 +37,15 @@ export async function checkLiveEditor(page, session) {
   await receive("State", { recording, content: [session] });
   const rec = page.getByText("REC", { exact: true });
   await rec.waitFor();
+  await receive("State", { recording: {...recording, captureUnavailable:true, replayUnavailable:true}, content: [session] });
+  await page.getByText("Session active. Replay unavailable.").waitFor();
+  await page.getByText(/Game video lost/).waitFor();
+  await receive("State", { recording, content:[session] });
+  await page.getByText(/Game video lost/).waitFor({state:"detached"});
+  await receive("ReplayBufferSaveStarted",{ queued:true });
+  await page.getByText(/Replay queued/).waitFor();
+  await receive("ReplayBufferSaved",{ game:recording.game, recordingStart:recording.startTime, requestedLength:60, duration:49.01, delay:2.8 });
+  await page.getByText("Replay saved · 49.0 s of 60 s · ended 2.8 s late").waitFor();
   await receive("LiveThumbnailReady", { filePath: recording.filePath, available: false });
   await page.getByText(/Preview is black/).waitFor();
   await receive("LiveThumbnailReady", { filePath: recording.filePath, available: true });

@@ -199,6 +199,8 @@ export interface Recording {
   endTime: Date;
   game: string;
   filePath?: string;
+  captureUnavailable?: boolean;
+  replayUnavailable?: boolean;
   isUsingGameHook: boolean;
   isUsingWindowCapture: boolean;
   coverImageId?: string;

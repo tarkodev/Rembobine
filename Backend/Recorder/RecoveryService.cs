@@ -21,7 +21,7 @@ namespace Segra.Backend.Recorder
                 await MigrationService.WaitForMigrationsAsync();
                 foreach (var file in FindOrphanedVideoFiles())
                 {
-                    file.Embedded = await EmbeddedMetadataService.ReadAsync(file.FilePath);
+                    file.Embedded ??= await EmbeddedMetadataService.ReadAsync(file.FilePath);
                     lock (_pendingRecoveries)
                     {
                         if (_pendingRecoveries.Values.Any(p => VideoAccess.Same(p.FilePath, file.FilePath))) continue;
@@ -80,7 +80,7 @@ namespace Segra.Backend.Recorder
                     try
                     {
                         if (!await VideoAccess.DrainCaches(path) || !VideoFile.IsManaged(path, file.Type)
-                            || LibraryFolderSync.IsRecordingPath(path) || !EmbeddedMetadataService.IsUnfinishedFragmented(path)
+                            || LibraryFolderSync.IsRecordingPath(path) || !NeedsRecovery(path)
                             || VideoFile.Inspect(path) != file.Stamp
                             || ReadTrackedFilePaths(FolderNames.GetMetadataFolderPath(file.Type), out _).Contains(path))
                             throw new IOException("The recording has changed.");
@@ -114,6 +114,9 @@ namespace Segra.Backend.Recorder
                 await MessageService.SendFrontendMessage("RecoveryResult", new { recoveryId, success, error });
             }
         }
+
+        private static bool NeedsRecovery(string path) =>
+            EmbeddedMetadataService.IsUnfinishedFragmented(path) || InterruptedRecording.IsPending(path);
 
         private static List<OrphanedFile> FindOrphanedVideoFiles()
         {
@@ -168,7 +171,7 @@ namespace Segra.Backend.Recorder
                     // crashed OBS recordings that need an explicit remux.
                     if (!trackedPaths.Contains(PathUtils.Normalize(videoFile))
                         && !LibraryFolderSync.IsRecordingPath(videoFile)
-                        && EmbeddedMetadataService.IsUnfinishedFragmented(videoFile) && VideoFile.IsManaged(videoFile, type)
+                        && VideoFile.IsManaged(videoFile, type) && NeedsRecovery(videoFile)
                         && VideoFile.Inspect(videoFile) is { } stamp && !recovered.Contains(Fingerprint(stamp)))
                     {
                         // Detect game from parent folder name (e.g., "Full Sessions/PUBG/video.mp4" -> "PUBG")
@@ -189,6 +192,7 @@ namespace Segra.Backend.Recorder
                             Type = type,
                             FileName = Path.GetFileName(videoFile),
                             Stamp = stamp,
+                            Embedded = InterruptedRecording.Read(videoFile, stamp),
                             FolderGame = folderGame
                         });
                     }
@@ -255,7 +259,16 @@ namespace Segra.Backend.Recorder
                 for (int n = 2; Path.Exists(output); n++)
                     output = PathUtils.Combine(folder, $"{displayName} (Recovered {n}).mp4");
                 using var pending = new PendingVideo(output);
-                await RemuxUnfinished(original, pending.TemporaryPath, p => _ = SendProgress(p * 75, "importing"));
+                if (EmbeddedMetadataService.IsUnfinishedFragmented(original))
+                    await RemuxUnfinished(original, pending.TemporaryPath, p => _ = SendProgress(p * 75, "importing"));
+                else
+                {
+                    // A forced stop can still leave a complete, seekable index. Keep
+                    // the original byte-for-byte, and strictly decode the copy below.
+                    await using var input = File.Open(original, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    await using var copy = File.Open(pending.TemporaryPath, FileMode.Truncate, FileAccess.Write, FileShare.None);
+                    await input.CopyToAsync(copy);
+                }
                 await SendProgress(80, "importing");
                 var duration = await PendingVideo.Validate(pending.TemporaryPath, audioTracks: await PendingVideo.AudioTracks(original));
                 if (VideoFile.Inspect(original) != orphanedFile.Stamp) throw new IOException("The source changed during recovery.");
@@ -281,7 +294,7 @@ namespace Segra.Backend.Recorder
                     output,
                     orphanedFile.Type,
                     gameName,
-                    embedded?.Bookmarks,
+                    embedded?.Bookmarks.Where(b => b.Time <= duration).ToList(),
                     embedded?.Title,
                     embedded?.CreatedAt ?? (createdAt != DateTime.MinValue ? createdAt : null),
                     igdbId: sameGame ? embedded!.IgdbId : null,

@@ -141,7 +141,7 @@ namespace Segra.Backend.Recorder
         }
 
         // The webcam is optional, so a failure here never stops the recording
-        private static void StartWebcamOutputs(WebcamLayer? layer)
+        private static void StartWebcamOutputs(WebcamLayer? layer, bool startReplay)
         {
             if (_webcamOutput != null && !_webcamOutput.Start())
             {
@@ -150,7 +150,7 @@ namespace Segra.Backend.Recorder
                     layer.FilePath = string.Empty;
             }
 
-            if (_webcamBufferOutput != null && !_webcamBufferOutput.Start())
+            if (startReplay && _webcamBufferOutput != null && !_webcamBufferOutput.Start())
                 Log.Warning($"Failed to start the webcam replay buffer: {_webcamBufferOutput.LastError ?? "Unknown error"}");
         }
 
@@ -167,17 +167,12 @@ namespace Segra.Backend.Recorder
             catch (Exception ex) { Log.Warning($"Failed to stop the webcam recording: {ex.Message}"); }
         }
 
-        private static void StopWebcamOutputs()
+        private static bool StopWebcamOutputs()
         {
-            try
-            {
-                StopOutput(_webcamOutput, "webcam recording");
-                StopOutput(_webcamBufferOutput, "webcam replay buffer");
-            }
-            catch (Exception ex)
-            {
-                Log.Warning($"Failed to stop the webcam outputs: {ex.Message}");
-            }
+            bool recording = StopOutput(_webcamOutput, "webcam recording");
+            if (!recording && AppState.Instance.Recording?.Webcam is { } layer) layer.Failed = true;
+            bool buffer = StopOutput(_webcamBufferOutput, "webcam replay buffer");
+            return recording && buffer;
         }
 
         private static void ForceStopWebcamOutputs()
@@ -248,7 +243,7 @@ namespace Segra.Backend.Recorder
             // A session webcam that stopped early no longer ends with its video, so the offset can't be found
             if (template == null || (template.Failed && webcamPath == template.FilePath))
             {
-                ContentService.DeleteWebcamFile(webcamPath);
+                Log.Warning("Keeping the unlinked webcam file at {WebcamPath}", webcamPath);
                 return null;
             }
 
@@ -263,7 +258,7 @@ namespace Segra.Backend.Recorder
                 if (webcamDuration == TimeSpan.Zero || videoDuration == TimeSpan.Zero)
                 {
                     Log.Warning($"Could not read the length of {webcamPath} or its video; dropping the webcam layer");
-                    ContentService.DeleteWebcamFile(webcamPath);
+                    Log.Warning("Keeping the unlinked webcam file at {WebcamPath}", webcamPath);
                     return null;
                 }
 
@@ -274,7 +269,7 @@ namespace Segra.Backend.Recorder
             catch (Exception ex)
             {
                 Log.Warning($"Failed to finish the webcam layer: {ex.Message}");
-                ContentService.DeleteWebcamFile(webcamPath);
+                Log.Warning("Keeping the unlinked webcam file at {WebcamPath}", webcamPath);
                 return null;
             }
         }

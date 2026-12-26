@@ -356,7 +356,7 @@ namespace Segra.Backend.Windows.Storage
                 || !VideoFile.IsManaged(item.FilePath, item.Type) || LibraryFolderSync.IsRecordingPath(item.FilePath)
                 || MessageService.IsViewing(item.FilePath) || File.GetLastWriteTimeUtc(item.FilePath) >= DateTime.UtcNow.AddHours(-1)
                 || item.ExportedAt?.ToUniversalTime() >= DateTime.UtcNow.AddHours(-1)) return false;
-            return !EmbeddedMetadataService.IsUnfinishedFragmented(item.FilePath);
+            return !EmbeddedMetadataService.IsUnfinishedFragmented(item.FilePath) && !InterruptedRecording.IsPending(item.FilePath);
         }
 
         // Only catalogued, finalized recordings are eligible. Never enumerate arbitrary

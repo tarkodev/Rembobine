@@ -116,7 +116,7 @@ namespace Segra.Backend.Recorder
         // NVENC, AMF, QSV and VAAPI can't encode H.264 wider than this
         private const uint MaxHardwareH264Width = 4096;
         private const int HookWaitMs = 2000;
-        private static bool _isStillHookedAfterUnhook = false;
+        private static long _captureGeneration;
         private static DateTime _lastDeviceRebuildUtc = DateTime.MinValue;
         private static int _deviceRemovedCheckPending;
 
@@ -143,7 +143,7 @@ namespace Segra.Backend.Recorder
 #endif
 
         private static int _freeingDiskSpace;
-        private static bool _isStoppingOrStopped = false;
+        private static volatile bool _isStoppingOrStopped = false;
         private static ObsBoundsType _captureBoundsType = ObsBoundsType.ScaleInner;
         private static uint _currentBaseWidth;
         private static uint _currentBaseHeight;
@@ -187,6 +187,7 @@ namespace Segra.Backend.Recorder
         private static ReplaySaveRequest? _activeReplaySave;
         private static readonly object _replaySaveLock = new();
         private static readonly SemaphoreSlim _replaySaveSemaphore = new(1, 1);
+        private static int _replayJobs;
 
         // True when a save timed out with its OBS-side mux state unknown. Until the old mux
         // resolves (late 'saved' signal, failure line, or output teardown), arming a new
@@ -196,19 +197,36 @@ namespace Segra.Backend.Recorder
 
         private sealed class ReplaySaveRequest
         {
-            // Recording context captured when the save was requested; a save to slow storage
-            // (e.g. a network share) can outlive the game session that produced it.
-            public required string Game { get; init; }
-            public int? IgdbId { get; init; }
-            public string? ExePath { get; init; }
-            public List<string>? AudioTrackNames { get; init; }
-            public List<string>? AudioTrackTypes { get; init; }
+            public readonly TaskCompletionSource Muxed = new(TaskCreationOptions.RunContinuationsAsynchronously);
             public string? FailureReason;
             public readonly TaskCompletionSource<string?> Signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         // Ensures an unexpected stop is handled once even if multiple outputs stop together (e.g. hybrid mode)
         private static int _unexpectedStopHandled = 0;
+        private static int _hybridReplayFailed;
+        private static int _recordingOutputFailed;
+        private static int _exitFailures;
+        internal static readonly TimeSpan ReplaySaveBackstop = TimeSpan.FromMinutes(15);
+        internal static readonly TimeSpan ExitTimeout = ReplaySaveBackstop + TimeSpan.FromMinutes(3);
+        internal static readonly TimeSpan CommandTimeout = ExitTimeout + TimeSpan.FromMinutes(2);
+
+        private static void NoteExitFailure()
+        {
+            if (_isExiting) Interlocked.Increment(ref _exitFailures);
+        }
+
+        private static void MarkReplayUnavailable()
+        {
+            if (Interlocked.Exchange(ref _hybridReplayFailed, 1) != 0) return;
+            FailActiveReplaySave("Replay buffer stopped. The session is still recording.");
+            if (AppState.Instance.Recording is { } recording)
+            {
+                recording.ReplayUnavailable = true;
+                _ = Task.Run(() => SendStateToFrontend("Replay unavailable"));
+            }
+            _ = Task.Run(() => ShowModal("Session still recording", "The replay buffer is unavailable. Your full session is still being recorded.", "warning"));
+        }
 
         /// <summary>
         /// Gets whether the game capture is currently hooked.
@@ -223,8 +241,9 @@ namespace Segra.Backend.Recorder
 
         // Log processing queue - prevents OBS thread from blocking on log operations
         private static readonly Channel<(int level, string message)> _logChannel =
-            Channel.CreateUnbounded<(int, string)>(new UnboundedChannelOptions
+            Channel.CreateBounded<(int, string)>(new BoundedChannelOptions(2048)
             {
+                FullMode = BoundedChannelFullMode.DropOldest,
                 SingleReader = true,
                 SingleWriter = false
             });
@@ -235,16 +254,23 @@ namespace Segra.Backend.Recorder
             get
             {
                 var mode = ActiveEffectiveSettings?.RecordingMode ?? Settings.Instance.RecordingMode;
-                return IsAlwaysOnBufferActive || (AppState.Instance.Recording != null && (mode == RecordingMode.Buffer || mode == RecordingMode.Hybrid));
+                return !_isExiting && !_isStoppingOrStopped && Volatile.Read(ref _hybridReplayFailed) == 0 &&
+                    (IsAlwaysOnBufferActive || (AppState.Instance.Recording is { EndTime: null, ReplayUnavailable: false } &&
+                     mode is RecordingMode.Buffer or RecordingMode.Hybrid));
             }
         }
 
         // Saves with immediate feedback (sound + the app's shockwave); "ReplayBufferSaved" follows once OBS has written the file.
         public static void SaveReplayWithFeedback()
         {
-            var bookmark = AppState.Instance.Recording?.BeginLinkedBookmark(BookmarkType.ReplaySaved, DateTime.Now);
-            _ = SendFrontendMessage("ReplayBufferSaveStarted", new { });
-            _ = Task.Run(() => SaveReplayBuffer(bookmark));
+            long pressed = Stopwatch.GetTimestamp();
+            DateTime triggeredAt = DateTime.Now;
+            if (!CanSaveReplay || (AppState.Instance.Recording ?? _alwaysOnBuffer) is not { } recording) return;
+            var bookmark = recording.BeginLinkedBookmark(BookmarkType.ReplaySaved, triggeredAt);
+            Interlocked.Increment(ref _replayJobs);
+            var turn = _replaySaveSemaphore.WaitAsync();
+            _ = SendFrontendMessage("ReplayBufferSaveStarted", new { queued = !turn.IsCompleted });
+            _ = SaveReplayBuffer(recording, bookmark, triggeredAt, pressed, turn);
             _ = Task.Run(() => PlatformServices.Sound.Play(Properties.Resources.bookmark, Settings.Instance.SoundEffectsVolume));
         }
 
@@ -289,113 +315,128 @@ namespace Segra.Backend.Recorder
             }
         }
 
-        private static async Task<bool> SaveReplayBuffer(Recording.PendingMediaBookmark? bookmark)
+        // Queue before returning from the hotkey callback. The single muxer slot covers OBS
+        // and its optional reset only. Catalog and cache work must not move the next save.
+        private static async Task SaveReplayBuffer(Recording recording, Recording.PendingMediaBookmark? bookmark,
+            DateTime triggeredAt, long pressed, Task turn)
         {
             using var work = BackgroundWork.Begin();
             using var pendingBookmark = bookmark;
-            // One save at a time: OBS defers a save requested while a previous one is still
-            // muxing, and its 'saved' signal carries no identity, so correlation is only sound
-            // with a single save in flight. Concurrent requests queue here and run in order.
-            await _replaySaveSemaphore.WaitAsync();
+            string? path = null;
+            bool published = false;
             try
             {
-                if (_bufferOutput == null || !_bufferOutput.IsActive)
-                {
-                    Log.Warning("Cannot save replay buffer: buffer is not active");
-                    return false;
-                }
-
-                var recording = AppState.Instance.Recording ?? _alwaysOnBuffer;
-                if (bookmark != null && !ReferenceEquals(bookmark.Recording, recording))
-                    return false;
-
-                string? exePath = recording?.ExePath;
-                var request = new ReplaySaveRequest
-                {
-                    Game = recording?.Game ?? "Unknown",
-                    IgdbId = !string.IsNullOrEmpty(exePath) ? GameUtils.GetIgdbIdFromExePath(exePath) : null,
-                    ExePath = exePath,
-                    AudioTrackNames = recording?.AudioTrackNames,
-                    AudioTrackTypes = recording?.AudioTrackTypes
-                };
-
-                lock (_replaySaveLock)
-                    _activeReplaySave = request;
-
-                // A previously timed-out save left OBS's mux state unknown; arming a request
-                // now would let that old mux's 'saved' signal resolve it with the wrong file.
-                if (!await WaitForPriorSaveResolutionAsync(GetReplaySaveExpectedTimeout()))
-                {
-                    Log.Warning("Cannot save replay buffer: a previous save is still unresolved.");
-                    await MessageService.ShowModal("Replay Save Failed", "A previous replay save is still being written. Try again once it finishes.", "error");
-                    return false;
-                }
-
-                Log.Information("Attempting to save replay buffer...");
-                // The saved replay ends at this moment
-                DateTime requestedAt = DateTime.Now;
+                string? webcamPath;
+                DateTime endedAt;
+                double delay;
+                int requestedLength;
+                await turn.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                var request = new ReplaySaveRequest();
                 try
                 {
-                    _bufferOutput.Save();
+                    if (!await WaitForPriorSaveResolutionAsync(GetReplaySaveExpectedTimeout()))
+                        throw new IOException("An earlier replay is still being written. Try again once it finishes.");
+
+                    Task<string?>? webcamSave;
+                    await _recorderLock.WaitAsync();
+                    try
+                    {
+                        if (_bufferOutput?.IsActive != true || _isStoppingOrStopped ||
+                            Volatile.Read(ref _hybridReplayFailed) != 0 ||
+                            !ReferenceEquals(recording, AppState.Instance.Recording ?? _alwaysOnBuffer))
+                            throw new IOException("The original replay buffer is no longer active.");
+
+                        requestedLength = _activeEffectiveSettings?.ReplayBufferDuration ?? Settings.Instance.ReplayBufferDuration;
+                        lock (_replaySaveLock) _activeReplaySave = request;
+                        delay = Stopwatch.GetElapsedTime(pressed).TotalSeconds;
+                        endedAt = triggeredAt.AddSeconds(delay);
+                        _bufferOutput.Save();
+                        webcamSave = BeginWebcamReplaySave();
+                    }
+                    finally { _recorderLock.Release(); }
+
+                    path = await WaitForReplaySavedAsync(request);
+                    webcamPath = await EndWebcamReplaySave(webcamSave);
+                    request.Muxed.TrySetResult();
+                    if (string.IsNullOrEmpty(path))
+                    {
+                        if (!string.IsNullOrEmpty(webcamPath))
+                            Log.Warning("Keeping the unlinked webcam replay at {Path}", webcamPath);
+                        throw new IOException(request.FailureReason ?? "OBS did not confirm the replay was saved.");
+                    }
+
+                    if (!_isStoppingOrStopped && !_isExiting && Settings.Instance.ClearReplayBufferAfterSave)
+                    {
+                        try { await ResetReplayBuffer(recording); }
+                        catch (Exception ex) { Log.Warning(ex, "Replay saved, but its buffer could not be reset"); }
+                    }
                 }
-                catch (Exception ex)
+                finally
                 {
-                    Log.Warning($"Failed to save replay buffer: {ex.Message}");
-                    return false;
-                }
-                Task<string?>? webcamSave = BeginWebcamReplaySave();
-
-                string? savedPath = await WaitForReplaySavedAsync(request);
-                string? webcamPath = await EndWebcamReplaySave(webcamSave);
-
-                if (string.IsNullOrEmpty(savedPath))
-                {
-                    ContentService.DeleteWebcamFile(webcamPath);
-                    string reason = request.FailureReason ?? "OBS did not confirm the replay was written. See the logs for details.";
-                    Log.Error($"Replay buffer save failed: {reason}");
-                    await MessageService.ShowModal("Replay Save Failed", reason, "error");
-                    return false;
+                    request.Muxed.TrySetResult();
+                    lock (_replaySaveLock)
+                    {
+                        if (_activeReplaySave == request) _activeReplaySave = null;
+                    }
+                    _replaySaveSemaphore.Release();
                 }
 
-                savedPath = PathUtils.Normalize(savedPath);
-                Log.Information($"Replay buffer saved to: {savedPath}");
-
-                // The file is fully written at this point; let the frontend confirm the save.
-                _ = MessageService.SendFrontendMessage("ReplayBufferSaved", new { });
-
-                // Ensure file is fully written to disk/network before thumbnail generation
+                string savedPath = PathUtils.Normalize(path);
                 await EnsureFileReady(savedPath);
-                WebcamLayer? webcam = await FinishWebcamLayer(recording?.Webcam, webcamPath, savedPath);
-
-                // Create metadata for the buffer recording
-                string? bufferId = await ContentService.CreateMetadataFile(savedPath, Content.ContentType.Buffer, request.Game, igdbId: request.IgdbId, audioTrackNames: request.AudioTrackNames, audioTrackTypes: request.AudioTrackTypes, gameExePath: request.ExePath, webcam: webcam, replayEndedAt: requestedAt);
-                bookmark?.Complete(bufferId);
-                if (bufferId == null)
-                    await ShowModal("Replay kept on disk", "Could not save the replay details. The original video and any camera recording have been kept.", "warning");
-                await ContentService.CreateThumbnail(savedPath, Content.ContentType.Buffer, bufferId);
-                await ContentService.CreateWaveformFile(savedPath, Content.ContentType.Buffer, bufferId);
-
-                // Reload content list to include the new buffer file
+                WebcamLayer? webcam = await FinishWebcamLayer(recording.Webcam, webcamPath, savedPath);
+                int? igdbId = !string.IsNullOrEmpty(recording.ExePath) ? GameUtils.GetIgdbIdFromExePath(recording.ExePath) : null;
+                string? bufferId = await ContentService.CreateMetadataFile(savedPath, Content.ContentType.Buffer,
+                    recording.Game, igdbId: igdbId, audioTrackNames: recording.AudioTrackNames,
+                    audioTrackTypes: recording.AudioTrackTypes, gameExePath: recording.ExePath,
+                    webcam: webcam, replayEndedAt: endedAt);
+                var replay = await PendingVideo.ReadPublished(savedPath, Content.ContentType.Buffer, bufferId);
+                published = true;
+                bookmark?.Complete(replay.Id);
+                _ = SendFrontendMessage("ReplayBufferSaved", new
+                {
+                    duration = replay.Duration.TotalSeconds,
+                    delay,
+                    requestedLength,
+                    game = recording.Game,
+                    recordingStart = recording.StartTime
+                });
+                Log.Information("Replay saved to {Path}, {Duration} after a {Delay:F2}s queue", savedPath, replay.Duration, delay);
                 await SettingsService.LoadContentFromFolderIntoState(true);
-
-                if (bufferId != null && recording != null)
-                    await AddReplayBookmarks(recording, bufferId, requestedAt);
-
-                Log.Information("Replay buffer save process completed successfully");
-
-                // Restart replay buffer so subsequent saves only include new footage, unless the
-                // user turned clearing off or a recording stop began while the save was completing.
-                if (!_isStoppingOrStopped && Settings.Instance.ClearReplayBufferAfterSave)
-                    await ResetReplayBuffer();
-
-                return true;
+                await AddReplayBookmarks(recording, replay.Id, endedAt);
+                QueueVideoCaches(savedPath, Content.ContentType.Buffer, replay.Id);
+            }
+            catch (Exception ex)
+            {
+                NoteExitFailure();
+                Log.Warning(ex, "Replay request could not be completed");
+                _ = SendFrontendMessage("ReplayBufferSaveFailed", new { });
+                _ = ShowModal(published ? "Replay saved" : "Replay could not be confirmed",
+                    published ? "The replay was saved but the library could not refresh." :
+                    !string.IsNullOrEmpty(path) ? "The original replay and any camera file have been kept on disk. Check the library after restarting." :
+                    ex is IOException ? ex.Message : "Check the recording log for more information.", "warning");
             }
             finally
             {
-                lock (_replaySaveLock)
-                    _activeReplaySave = null;
-                _replaySaveSemaphore.Release();
+                Interlocked.Decrement(ref _replayJobs);
             }
+        }
+
+        private static void QueueVideoCaches(string path, Content.ContentType type, string id)
+        {
+            var cacheWork = BackgroundWork.Begin(writesLibrary: false);
+            _ = Task.Run(async () =>
+            {
+                using (cacheWork)
+                {
+                    try
+                    {
+                        if (_isExiting) return;
+                        await ContentService.CreateThumbnail(path, type, id);
+                        if (!_isExiting) await ContentService.CreateWaveformFile(path, type, id);
+                    }
+                    catch (Exception ex) { Log.Warning(ex, "Could not cache {Path}", path); }
+                }
+            });
         }
 
         /// <summary>
@@ -439,12 +480,12 @@ namespace Segra.Backend.Recorder
         /// mux process has written the entire file, which is paced by the destination - on a
         /// network share this can take minutes. OBS has no failure signal, so this wait is
         /// resolved by OnReplaySaved (success), a mux failure line in the OBS log
-        /// (ProcessLogQueueAsync), buffer teardown (DisposeOutput), or the backstop below.
+        /// (ReceiveObsLog), buffer teardown (DisposeOutput), or the backstop below.
         /// </summary>
         private static async Task<string?> WaitForReplaySavedAsync(ReplaySaveRequest request)
         {
             TimeSpan expected = GetReplaySaveExpectedTimeout();
-            TimeSpan backstop = TimeSpan.FromMinutes(15);
+            TimeSpan backstop = ReplaySaveBackstop;
 
             Task<string?> signal = request.Signal.Task;
 
@@ -514,7 +555,7 @@ namespace Segra.Backend.Recorder
                         return true;
                 }
 
-                if (Environment.TickCount64 >= deadline)
+                if (_isStoppingOrStopped || _isExiting || Environment.TickCount64 >= deadline)
                     return false;
 
                 await Task.Delay(500);
@@ -546,32 +587,33 @@ namespace Segra.Backend.Recorder
         /// <summary>
         /// Lets an in-flight replay save finish before the buffer is stopped. Disposing the
         /// output blocks on the mux thread anyway (libobs joins it in destroy), so this wait
-        /// is nearly free and turns a would-be orphaned file into a proper clip. The limit
-        /// matches what the save flow itself considers normal for this buffer size.
+        /// includes the camera muxer. Use the same backstop as the OBS request itself.
         /// </summary>
-        private static async Task WaitForInFlightReplaySaveAsync()
+        private static async Task<bool> WaitForInFlightReplaySaveAsync()
         {
-            Task<string?>? pending;
+            Task? pending;
             lock (_replaySaveLock)
-                pending = _activeReplaySave?.Signal.Task;
+                pending = _activeReplaySave?.Muxed.Task;
 
-            if (pending == null || pending.IsCompleted)
-                return;
-
-            TimeSpan limit = GetReplaySaveExpectedTimeout();
-            Log.Information($"Waiting up to {limit.TotalSeconds:F0}s for the in-flight replay save before stopping the replay buffer...");
+            if (pending == null || pending.IsCompleted) return true;
+            Log.Information("Waiting for both replay files before stopping the replay buffer.");
             try
             {
-                await pending.WaitAsync(limit);
+                await pending.WaitAsync(ReplaySaveBackstop);
+                return true;
             }
-            catch (TimeoutException) { }
+            catch (TimeoutException)
+            {
+                Log.Error("Replay output did not confirm both files before the stop deadline");
+                return false;
+            }
         }
 
         /// <summary>
         /// Stops and restarts the replay buffer so that subsequent saves
         /// only contain footage recorded after the last save.
         /// </summary>
-        private static async Task ResetReplayBuffer()
+        private static async Task ResetReplayBuffer(Recording expected)
         {
             // Take the recorder lock so StopRecording cannot dispose the output between our
             // checks and Stop/Start. If a stop already holds it, skip the reset entirely.
@@ -584,7 +626,7 @@ namespace Segra.Backend.Recorder
             try
             {
                 var buffer = _bufferOutput;
-                if (buffer == null || _isStoppingOrStopped)
+                if (buffer == null || _isStoppingOrStopped || !ReferenceEquals(expected, AppState.Instance.Recording ?? _alwaysOnBuffer))
                     return;
 
                 Log.Information("Resetting replay buffer...");
@@ -598,6 +640,8 @@ namespace Segra.Backend.Recorder
                     Log.Error($"Failed to restart replay buffer after reset: {error}");
                     if (_alwaysOnBuffer != null)
                         StopAlwaysOnBufferCore(failed: true);
+                    else if (_output?.IsActive == true)
+                        MarkReplayUnavailable();
                 }
                 else
                 {
@@ -608,6 +652,54 @@ namespace Segra.Backend.Recorder
             {
                 _recorderLock.Release();
             }
+        }
+
+        // OBS has no signal for certain mux errors. Resolve critical signals before the
+        // bounded diagnostic queue, even when log writers are slow. Window lifetime is
+        // determined by the tracked process and source events, never by log text.
+        private static void ReceiveObsLog(int level, string message)
+        {
+#if !WINDOWS
+            // The screen-share dialog was cancelled or the portal failed (screencast-portal.c)
+            if (message.Contains("[pipewire] Failed to") || message.Contains("[pipewire] Error") || message.Contains("[portals] Error"))
+                _portalFailed = true;
+#endif
+
+            // libobs rebuilds a lost D3D11 device when the probe display presents (d3d11-rebuild.cpp).
+            if (message.Contains("Rebuilding all assets"))
+            {
+                _lastDeviceRebuildUtc = DateTime.UtcNow;
+            }
+
+            // A removed device is normally rebuilt within the same frame, so only restart when no rebuild follows.
+            if (message.Contains("Device Removed Reason") && Interlocked.Exchange(ref _deviceRemovedCheckPending, 1) == 0)
+            {
+                DateTime removedAtUtc = DateTime.UtcNow;
+                string removedLine = message.Trim();
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(3000);
+                    Interlocked.Exchange(ref _deviceRemovedCheckPending, 0);
+                    if (_lastDeviceRebuildUtc < removedAtUtc)
+                        RecorderHealthService.MarkRecorderLost(removedLine);
+                });
+            }
+
+            // The replay mux thread has no failure signal; these warn lines from
+            // obs-ffmpeg-mux.c are the only evidence a replay save failed. Fail the
+            // pending save immediately instead of waiting out the timeout. Scoped to
+            // the replay output's log prefix ("[ffmpeg muxer: 'replay_buffer_output']")
+            // so a session/HLS muxer failure can't kill a healthy replay save.
+            if (message.Contains("'replay_buffer_output'") &&
+                (message.Contains("Failed to create process pipe") ||
+                 message.Contains("Could not write headers for file") ||
+                 message.Contains("Could not write packet for file") ||
+                 message.Contains("Failed to create muxer thread") ||
+                 message.Contains("Could not save buffer because")))
+            {
+                OnReplayMuxFailureLine(message.Trim());
+            }
+            _logChannel.Writer.TryWrite((level, message));
         }
 
         /// <summary>
@@ -637,71 +729,6 @@ namespace Segra.Backend.Recorder
                         default:
                             Log.Information("{ObsMessage}", message);
                             break;
-                    }
-
-                    if (message.Contains("capture window no longer exists, terminating capture"))
-                    {
-                        // Some games will show the "capture window no longer exists" message when they are still running, so we wait a second to make sure it's not a false positive
-                        Log.Information("Capture window no longer exists, waiting a second to make sure it's not a false positive.");
-                        await Task.Delay(1000);
-                        Log.Information("Checking if hook is still active: {_isStillHookedAfterUnhook}", _isStillHookedAfterUnhook);
-
-                        // Check if any output is still active
-                        if ((_output != null || _bufferOutput != null) && !_isStillHookedAfterUnhook)
-                        {
-                            Log.Information("Capture stopped. Stopping recording.");
-                            _ = Task.Run(() => StopRecording());
-                        }
-                        _isStillHookedAfterUnhook = false;
-                    }
-
-                    // This means the game is still running after unhooking. We need this to prevent the method above to accidentally stop the recording.
-                    if (message.Contains("existing hook found"))
-                    {
-                        _isStillHookedAfterUnhook = true;
-                    }
-
-#if !WINDOWS
-                    // The screen-share dialog was cancelled or the portal failed (screencast-portal.c)
-                    if (message.Contains("[pipewire] Failed to") || message.Contains("[pipewire] Error") || message.Contains("[portals] Error"))
-                        _portalFailed = true;
-#endif
-
-                    // libobs rebuilds a lost D3D11 device when the probe display presents (d3d11-rebuild.cpp).
-                    if (message.Contains("Rebuilding all assets"))
-                    {
-                        _lastDeviceRebuildUtc = DateTime.UtcNow;
-                        Log.Warning("Graphics device was reset; libobs rebuilt it in place");
-                    }
-
-                    // A removed device is normally rebuilt within the same frame, so only restart when no rebuild follows.
-                    if (message.Contains("Device Removed Reason") && Interlocked.Exchange(ref _deviceRemovedCheckPending, 1) == 0)
-                    {
-                        DateTime removedAtUtc = DateTime.UtcNow;
-                        string removedLine = message.Trim();
-                        _ = Task.Run(async () =>
-                        {
-                            await Task.Delay(3000);
-                            Interlocked.Exchange(ref _deviceRemovedCheckPending, 0);
-                            if (_lastDeviceRebuildUtc < removedAtUtc)
-                                RecorderHealthService.MarkRecorderLost(removedLine);
-                        });
-                    }
-
-                    // The replay mux thread has no failure signal; these warn lines from
-                    // obs-ffmpeg-mux.c are the only evidence a replay save failed. Fail the
-                    // pending save immediately instead of waiting out the timeout. Scoped to
-                    // the replay output's log prefix ("[ffmpeg muxer: 'replay_buffer_output']")
-                    // so a session/HLS muxer failure can't kill a healthy replay save.
-                    if ((_activeReplaySave != null || _previousSaveIndeterminate) &&
-                        message.Contains("'replay_buffer_output'") &&
-                        (message.Contains("Failed to create process pipe") ||
-                         message.Contains("Could not write headers for file") ||
-                         message.Contains("Could not write packet for file") ||
-                         message.Contains("Failed to create muxer thread") ||
-                         message.Contains("Could not save buffer because")))
-                    {
-                        OnReplayMuxFailureLine(message.Trim());
                     }
 
                     // Parse window dimensions from OBS game capture logs
@@ -837,7 +864,7 @@ namespace Segra.Backend.Recorder
                             {
                                 // Queue the message for async processing - this is non-blocking
                                 // Some libobs messages end with '\n', which adds a blank line after the log entry
-                                _logChannel.Writer.TryWrite(((int)level, message.TrimEnd()));
+                                ReceiveObsLog((int)level, message.TrimEnd());
                             }
                             catch
                             {
@@ -896,7 +923,7 @@ namespace Segra.Backend.Recorder
             }
         }
 
-        public static void Shutdown()
+        private static bool Shutdown()
         {
             _isExiting = true;
             CancelPendingStart();
@@ -904,14 +931,14 @@ namespace Segra.Backend.Recorder
             if (!IsInitialized)
             {
                 Log.Information("OBS is not initialized, skipping shutdown");
-                return;
+                return true;
             }
 
             // Let an in-flight start or stop finish before OBS is torn down
             if (!_recorderLock.Wait(TimeSpan.FromSeconds(5)))
             {
-                Log.Warning("Recorder is still busy; skipping OBS shutdown");
-                return;
+                Log.Warning("Recorder is still busy. Skipping OBS shutdown");
+                return false;
             }
 
             try
@@ -936,10 +963,12 @@ namespace Segra.Backend.Recorder
 
                 IsInitialized = false;
                 Log.Information("OBS shutdown completed successfully");
+                return true;
             }
             catch (Exception ex)
             {
                 Log.Error(ex, "Error during OBS shutdown");
+                return false;
             }
             finally
             {
@@ -1035,42 +1064,72 @@ namespace Segra.Backend.Recorder
 #endif
         }
 
-        // Bounded variants for exit paths: a wedged libobs must never keep Segra from exiting.
+        // Stop accepting new starts before taking the snapshot. Include the always-on
+        // buffer and replay catalog work even if there is no visible recording card.
         public static bool TryStopRecording(TimeSpan timeout)
         {
             _isExiting = true;
+            CancelPendingStart();
+            Recording? current = AppState.Instance.Recording ?? FinishingSession;
             try
             {
                 Task stop = Task.Run(async () =>
                 {
-                    await StopRecording(userRequested: true);
-                    while (AppState.Instance.IsFinishingRecording)
-                        await Task.Delay(100);
+                    if (AppState.Instance.Recording != null || AppState.Instance.PreRecording != null)
+                        await StopRecording(userRequested: true);
+                    await _recorderLock.WaitAsync();
+                    try { StopAlwaysOnBufferCore(); }
+                    finally { _recorderLock.Release(); }
+                    // Catch a start that was already running when shutdown began.
+                    if (AppState.Instance.Recording != null) await StopRecording(userRequested: true);
+                    while (AppState.Instance.IsFinishingRecording || Volatile.Read(ref _replayJobs) > 0)
+                        await Task.Delay(50);
                 });
                 if (stop.Wait(timeout))
-                    return true;
+                    return Volatile.Read(ref _exitFailures) == 0 && AppState.Instance.Recording == null;
 
-                Log.Warning($"StopRecording did not finish within {timeout.TotalSeconds:F0}s; continuing");
-                return false;
+                Log.Error("Recorder did not confirm shutdown after {Seconds}s", timeout.TotalSeconds);
             }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "Error stopping recording");
-                return false;
-            }
+            catch (Exception ex) { Log.Error(ex, "Error stopping recording"); }
+            if (current != null) InterruptedRecording.Keep(current, "Exit deadline exceeded or stop failed.");
+            return false;
         }
 
-        public static void TryShutdown(TimeSpan timeout)
+        internal static bool FinalizeForExit()
+        {
+            if (RecorderHealthService.IsRecorderLost)
+            {
+                if (AppState.Instance.Recording is { } lost)
+                    InterruptedRecording.Keep(lost, "Recorder lost during shutdown.");
+                return false;
+            }
+            if (!TryStopRecording(ExitTimeout)) return false;
+            try
+            {
+                if (Task.Run(() => EmbeddedMetadataService.FlushAsync()).Wait(TimeSpan.FromSeconds(30))) return true;
+                Log.Error("Final chapter updates did not finish in time");
+            }
+            catch (Exception ex) { Log.Error(ex, "Unable to finalize chapter updates"); }
+            return false;
+        }
+
+        internal static void ResumeAfterCancelledUpdate()
+        {
+            Interlocked.Exchange(ref _exitFailures, 0);
+            _isExiting = false;
+            SyncAlwaysOnBuffer();
+        }
+
+        public static bool TryShutdown(TimeSpan timeout)
         {
             try
             {
-                if (!Task.Run(Shutdown).Wait(timeout))
-                    Log.Warning($"OBS shutdown did not finish within {timeout.TotalSeconds:F0}s; continuing");
+                var shutdown = Task.Run(Shutdown);
+                if (shutdown.Wait(timeout)) return shutdown.Result;
+                Log.Warning("OBS shutdown did not finish within {Seconds}s", timeout.TotalSeconds);
             }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "Error during OBS shutdown");
-            }
+            catch (Exception ex) { Log.Error(ex, "Error during OBS shutdown"); }
+            return false;
         }
 
         private static string? GetActiveEncoderId(EffectiveRecordingSettings eff) =>
@@ -1351,6 +1410,8 @@ namespace Segra.Backend.Recorder
             // Reset the stopping flag when starting a new recording
             _isStoppingOrStopped = false;
             _unexpectedStopHandled = 0;
+            _hybridReplayFailed = 0;
+            _recordingOutputFailed = 0;
 
             // Decide HDR up front (the canvas color space cannot change once recording starts) and
             // switch to an HDR-capable encoder when the captured display is in HDR mode.
@@ -1896,33 +1957,46 @@ namespace Segra.Backend.Recorder
             // Configure outputs depending on mode
             if (isReplayBufferMode || isHybridMode)
             {
-                uint bufferTracksMask = trackCount >= 32 ? uint.MaxValue : (1u << trackCount) - 1u;
-
-                _bufferOutput = new ReplayBuffer("replay_buffer_output", eff.ReplayBufferDuration, eff.ReplayBufferMaxSize);
-                // OBS creates the directory when it writes the first saved replay.
-                string bufferDir = StorageService.GetOutputFolder(PathUtils.Combine(Settings.Instance.ContentFolder, FolderNames.Buffers), name);
-                _bufferOutput.SetDirectory(bufferDir);
-                _bufferOutput.SetFilenameFormat("%CCYY-%MM-%DD_%hh-%mm-%ss");
-                _bufferOutput.Update(s => s.Set("extension", "mp4").Set("tracks", (long)bufferTracksMask));
-
-                _bufferOutput.WithVideoEncoder(_videoEncoder);
-                for (int t = 0; t < _audioEncoders.Count; t++)
+                try
                 {
-                    _bufferOutput.WithAudioEncoder(_audioEncoders[t], track: t);
+                    uint bufferTracksMask = trackCount >= 32 ? uint.MaxValue : (1u << trackCount) - 1u;
+
+                    _bufferOutput = new ReplayBuffer("replay_buffer_output", eff.ReplayBufferDuration, eff.ReplayBufferMaxSize);
+                    // OBS creates the directory when it writes the first saved replay.
+                    string bufferDir = StorageService.GetOutputFolder(PathUtils.Combine(Settings.Instance.ContentFolder, FolderNames.Buffers), name);
+                    _bufferOutput.SetDirectory(bufferDir);
+                    _bufferOutput.SetFilenameFormat("%CCYY-%MM-%DD_%hh-%mm-%ss");
+                    _bufferOutput.Update(s => s.Set("extension", "mp4").Set("tracks", (long)bufferTracksMask));
+
+                    _bufferOutput.WithVideoEncoder(_videoEncoder);
+                    for (int t = 0; t < _audioEncoders.Count; t++)
+                    {
+                        _bufferOutput.WithAudioEncoder(_audioEncoders[t], track: t);
+                    }
+
+                    // Connect handler for replay saved
+                    var ownedBuffer = _bufferOutput;
+                    ownedBuffer.Saved += (_, e) => OnReplaySaved(ownedBuffer, e);
+
+                    // Detect unexpected stops (e.g. disk full mid-recording) so we can notify the user
+                    ownedBuffer.Stopped += (_, e) => OnOutputStopped(ownedBuffer, e);
                 }
-
-                // Connect handler for replay saved
-                _bufferOutput!.Saved += OnReplaySaved;
-
-                // Detect unexpected stops (e.g. disk full mid-recording) so we can notify the user
-                _bufferOutput!.Stopped += OnOutputStopped;
+                catch (Exception ex) when (isHybridMode)
+                {
+                    Log.Warning(ex, "Replay unavailable. Continuing with the session output.");
+                    try { _bufferOutput?.Dispose(); } catch (Exception disposeError) { Log.Warning(disposeError, "Unable to dispose failed buffer"); }
+                    _bufferOutput = null;
+                }
             }
 
             if (isSessionMode || isHybridMode)
             {
                 string sessionDir = StorageService.GetOutputFolder(PathUtils.Combine(Settings.Instance.ContentFolder, FolderNames.Sessions), name);
                 Directory.CreateDirectory(sessionDir);
-                videoOutputPath = $"{sessionDir}/{DateTime.Now:yyyy-MM-dd_HH-mm-ss}.mp4";
+                string baseName = $"{sessionDir}/{DateTime.Now:yyyy-MM-dd_HH-mm-ss}";
+                videoOutputPath = $"{baseName}.mp4";
+                for (int suffix = 2; Path.Exists(videoOutputPath); suffix++)
+                    videoOutputPath = $"{baseName} ({suffix}).mp4";
 
                 uint recordTracksMask = trackCount >= 32 ? uint.MaxValue : (1u << trackCount) - 1u;
 
@@ -1951,7 +2025,8 @@ namespace Segra.Backend.Recorder
                 }
 
                 // Detect unexpected stops (e.g. disk full mid-recording) so we can notify the user
-                _output.Stopped += OnOutputStopped;
+                var sessionOutput = _output;
+                sessionOutput.Stopped += (_, e) => OnOutputStopped(sessionOutput, e);
             }
 
             WebcamLayer? webcamLayer = CreateWebcamOutputs(_bufferOutput != null, _output != null, videoOutputPath, eff);
@@ -2007,30 +2082,41 @@ namespace Segra.Backend.Recorder
 
             if (_bufferOutput != null)
             {
-                if (!_bufferOutput.Start())
+                bool started = false;
+                try { started = _bufferOutput.Start(); }
+                catch (Exception ex) when (_output?.IsActive == true)
                 {
-                    string error = _bufferOutput.LastError ?? "Unknown error";
-                    Log.Error($"Failed to start replay buffer: {error}");
-                    if (_output == null && RetryWithoutHdr(() => StartRecordingCore(name, exePath, startManually, pid, cancel, userInitiated, alwaysOn)) is bool bufferStartedInSdr)
-                        return bufferStartedInSdr;
-                    if (alwaysOn)
-                        return false;
-
-                    GameDetectionService.PreventRetryRecording = true;
-                    Task.Run(() => ShowModal("Replay buffer failed", "Failed to start replay buffer. Check the log for more details.", "error"));
-                    Task.Run(() => PlaySound("error"));
-                    AppState.Instance.PreRecording = null;
-                    DisposeRecording();
-                    return false;
+                    Log.Warning(ex, "Could not start the replay buffer alongside the session");
                 }
-
-                if (startTime == null)
-                    PlayRecordingStartSound(userInitiated, alwaysOn);
-
-                Log.Information("Replay buffer started successfully");
+                if (!started)
+                {
+                    Log.Error("Failed to start replay buffer: {Error}", _bufferOutput.LastError);
+                    if (_output?.IsActive == true)
+                    {
+                        MarkReplayUnavailable();
+                    }
+                    else
+                    {
+                        if (_output == null && RetryWithoutHdr(() => StartRecordingCore(name, exePath, startManually, pid, cancel, userInitiated, alwaysOn)) is bool bufferStartedInSdr)
+                            return bufferStartedInSdr;
+                        if (alwaysOn) return false;
+                        GameDetectionService.PreventRetryRecording = true;
+                        Task.Run(() => ShowModal("Replay buffer failed", "Failed to start replay buffer. Check the log for more details.", "error"));
+                        Task.Run(() => PlaySound("error"));
+                        AppState.Instance.PreRecording = null;
+                        DisposeRecording();
+                        return false;
+                    }
+                }
+                else
+                {
+                    if (startTime == null) PlayRecordingStartSound(userInitiated, alwaysOn);
+                    Log.Information("Replay buffer started successfully");
+                }
             }
+            else if (isHybridMode) MarkReplayUnavailable();
 
-            StartWebcamOutputs(webcamLayer);
+            StartWebcamOutputs(webcamLayer, Volatile.Read(ref _hybridReplayFailed) == 0);
 
             // The always-on buffer is not a recording: no card, tray state, priority boost or integrations
             if (alwaysOn)
@@ -2057,6 +2143,7 @@ namespace Segra.Backend.Recorder
                 FilePath = videoOutputPath,
                 FileName = fileName,
                 Pid = AppState.Instance.PreRecording?.Pid ?? pid, // may have been corrected to the real game PID
+                ReplayUnavailable = Volatile.Read(ref _hybridReplayFailed) != 0,
                 IsUsingGameHook = IsGameCaptureHooked,
                 IsUsingWindowCapture = IsUsingWindowCapture,
                 ExePath = exePath,
@@ -2480,7 +2567,7 @@ namespace Segra.Backend.Recorder
         internal static Task DiscardRecording(Recording recording) =>
             StopRecordingCore(null, true, recording);
 
-        private static async Task StopRecordingCore(int? expectedPid, bool userRequested, Recording? discard)
+        private static async Task StopRecordingCore(int? expectedPid, bool userRequested, Recording? discard, Output? expectedOutput = null)
         {
             if (userRequested && discard == null)
             {
@@ -2493,12 +2580,14 @@ namespace Segra.Backend.Recorder
             Recording? session = null;
             string? reservedPath = null;
             bool discardSession = false;
+            bool unverifiedSession = false;
             try
             {
                 // Prevent race conditions when multiple callers try to stop recording simultaneously
                 await _recorderLock.WaitAsync();
                 try
                 {
+                    if (expectedOutput != null && expectedOutput != _output && expectedOutput != _bufferOutput) return;
                     // Check if already stopping or stopped (the always-on buffer is not a recording to stop)
                     if (_isStoppingOrStopped || _alwaysOnBuffer != null)
                     {
@@ -2552,26 +2641,28 @@ namespace Segra.Backend.Recorder
                     if (recording != null)
                         AppState.Instance.UpdateRecordingEndTime(DateTime.Now);
 
-                    bool stoppedCleanly = Volatile.Read(ref _unexpectedStopHandled) == 0;
-                    try
+                    // End the main video and camera together. A slow replay mux must
+                    // not extend the session past its stated end by several minutes.
+                    BeginStopWebcamRecording();
+                    bool sessionClosed = StopOutput(_output, "recording");
+                    bool othersClosed = true;
+                    if (_bufferOutput != null)
                     {
-                        if (_bufferOutput != null)
-                        {
-                            // Let an in-flight replay save finish before stopping the buffer.
-                            await WaitForInFlightReplaySaveAsync();
-                            StopOutput(_bufferOutput, "replay buffer");
-                        }
-                        BeginStopWebcamRecording();
-                        StopOutput(_output, "recording");
-                        StopWebcamOutputs();
+                        othersClosed &= await WaitForInFlightReplaySaveAsync();
+                        if (Volatile.Read(ref _hybridReplayFailed) == 0)
+                            othersClosed &= StopOutput(_bufferOutput, "replay buffer");
                     }
-                    catch (Exception ex)
-                    {
-                        Log.Error(ex, "Failed to stop the recording outputs");
-                        stoppedCleanly = false;
-                    }
+                    othersClosed &= StopWebcamOutputs();
 
                     DisposeRecording();
+                    unverifiedSession = session != null && (!sessionClosed ||
+                        Volatile.Read(ref _recordingOutputFailed) != 0);
+                    bool stoppedCleanly = !unverifiedSession && othersClosed &&
+                        Volatile.Read(ref _unexpectedStopHandled) == 0;
+                    if (unverifiedSession || !othersClosed) NoteExitFailure();
+                    if (unverifiedSession) InterruptedRecording.Keep(session!, "Session output failed or was force-stopped.");
+                    // An early protective stop (including low disk space) is never an auto-discard.
+                    if (!stoppedCleanly) discardSession = false;
                     PlatformServices.Tray.SetRecording(false);
                     _ = GameIntegrationService.Shutdown();
 
@@ -2587,6 +2678,17 @@ namespace Segra.Backend.Recorder
                     SyncAlwaysOnBuffer();
                 }
 
+                if (unverifiedSession && session != null)
+                {
+                    await session.FinishLinkedBookmarksAsync();
+                    InterruptedRecording.Keep(session, "OBS did not confirm a clean stop.");
+                    if (!_isExiting)
+                    {
+                        _ = ShowModal("Recording needs verification", "Automatic cleanup was skipped. Keep the original and use recovery to verify a separate copy.", "warning");
+                        await RecoveryService.CheckForOrphanedFilesAsync();
+                    }
+                    return;
+                }
                 if (reservedPath != null && session != null)
                 {
                     // Explicit discard bypasses match splitting, highlights and unrelated retention cleanup.
@@ -2677,18 +2779,14 @@ namespace Segra.Backend.Recorder
                         {
                             string? sessionContentId = await ContentService.CreateMetadataFile(filePath, Content.ContentType.Session, session.Game, bookmarks, igdbId: igdbId, audioTrackNames: session.AudioTrackNames, audioTrackTypes: session.AudioTrackTypes, gameExePath: session.ExePath, webcam: webcam, matches: session.GetMatches(), recordingStartedAt: session.StartTime, finalizedRecording: true);
                             if (sessionContentId == null)
-                                await ShowModal("Recording kept on disk", "Could not save library details. The original video and any camera recording have been kept for recovery.", "warning");
+                            {
+                                NoteExitFailure();
+                                InterruptedRecording.Keep(session, "Could not save the session details.");
+                                _ = ShowModal("Recording kept on disk", "Could not save library details. The original video and any camera recording have been kept for recovery.", "warning");
+                            }
                             else
                                 savedSessions.Add(new(sessionContentId, bookmarks));
-                            await ContentService.CreateThumbnail(filePath, Content.ContentType.Session, sessionContentId);
-                            // Decoding a long session's audio takes seconds, so it doesn't hold up the finishing state
-                            var waveformWork = BackgroundWork.Begin(writesLibrary: false);
-                            string? waveformId = sessionContentId;
-                            _ = Task.Run(async () =>
-                            {
-                                using (waveformWork)
-                                    await ContentService.CreateWaveformFile(filePath, Content.ContentType.Session, waveformId);
-                            });
+                            if (sessionContentId != null) QueueVideoCaches(filePath, Content.ContentType.Session, sessionContentId);
                         }
 
                         Log.Information($"Recording details:");
@@ -2700,7 +2798,7 @@ namespace Segra.Backend.Recorder
                 }
 
                 await SettingsService.LoadContentFromFolderIntoState(false);
-                if (skipCleanup) return;
+                if (skipCleanup || _isExiting) return;
                 await StorageService.EnsureStorageBelowLimit();
                 await StorageService.DeleteExpiredContent();
 
@@ -2713,17 +2811,18 @@ namespace Segra.Backend.Recorder
             }
         }
 
-        private static void StopOutput(Output? output, string name)
+        private static bool StopOutput(Output? output, string name)
         {
-            if (output == null)
-                return;
-
-            Log.Information($"Stopping {name}...");
-            if (!output.Stop(waitForCompletion: true, timeoutMs: 30000))
+            if (output == null) return true;
+            try
             {
-                Log.Warning($"Stopping {name} timed out after 30s, forcing stop.");
+                Log.Information("Stopping {Output}...", name);
+                if (output.Stop(waitForCompletion: true, timeoutMs: 30000)) return true;
+                Log.Warning("Stopping {Output} timed out after 30s. Forcing stop.", name);
                 output.ForceStop();
             }
+            catch (Exception ex) { Log.Error(ex, "Could not confirm {Output} stop", name); }
+            return false;
         }
 
         // Caller holds _recorderLock.
@@ -2850,10 +2949,10 @@ namespace Segra.Backend.Recorder
             _isStoppingOrStopped = true;
             try
             {
-                WaitForInFlightReplaySaveAsync().GetAwaiter().GetResult();
-                if (_bufferOutput?.Stop(waitForCompletion: true, timeoutMs: 30000) == false)
-                    _bufferOutput.ForceStop();
-                StopWebcamOutputs();
+                bool closed = WaitForInFlightReplaySaveAsync().GetAwaiter().GetResult();
+                closed &= StopOutput(_bufferOutput, "always-on replay buffer");
+                closed &= StopWebcamOutputs();
+                if (!closed) NoteExitFailure();
             }
             finally
             {
@@ -2959,6 +3058,7 @@ namespace Segra.Backend.Recorder
                     if (resumed && (bufferActive || outputActive))
                         Log.Warning("The recorder ran through the sleep; force-stopping it");
 
+                    if (outputActive) Interlocked.Exchange(ref _recordingOutputFailed, 1);
                     if (bufferActive)
                         _bufferOutput!.ForceStop();
                     if (outputActive)
@@ -2989,6 +3089,8 @@ namespace Segra.Backend.Recorder
         {
             try
             {
+                if (capture != GameCaptureSource) return;
+                Interlocked.Increment(ref _captureGeneration);
                 // GameCapture now provides hooked info directly via its properties
                 string? title = capture.HookedWindowTitle?.Trim();
                 string? windowClass = capture.HookedWindowClass?.Trim();
@@ -3018,6 +3120,7 @@ namespace Segra.Backend.Recorder
 
                 if (AppState.Instance.Recording != null)
                 {
+                    AppState.Instance.Recording.CaptureUnavailable = false;
                     AppState.Instance.Recording.IsUsingGameHook = true;
                     AppState.Instance.Recording.IsUsingWindowCapture = false;
                     _ = MessageService.SendStateToFrontend("Updated game hook");
@@ -3038,12 +3141,40 @@ namespace Segra.Backend.Recorder
         /// </summary>
         private static void OnGameCaptureUnhookedEvent(GameCapture capture)
         {
-            // IsHooked is now managed by GameCapture automatically
-            Log.Information("Game unhooked.");
+            if (GameCaptureSource != capture || AppState.Instance.Recording is not { } recording) return;
+            long generation = Interlocked.Increment(ref _captureGeneration);
+            _ = CheckLostSourceAsync(recording, capture, generation);
+        }
+
+        // A window can be recreated while its game is still running. Leave the game
+        // lifetime to GameDetectionService and never record the desktop as a surprise.
+        private static async Task CheckLostSourceAsync(Recording recording, GameCapture capture, long generation)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            await _recorderLock.WaitAsync();
+            try
+            {
+                if (_isStoppingOrStopped || recording != AppState.Instance.Recording ||
+                    capture != GameCaptureSource || generation != Interlocked.Read(ref _captureGeneration) ||
+                    IsGameCaptureHooked) return;
+                recording.IsUsingGameHook = false;
+                recording.IsUsingWindowCapture = IsUsingWindowCapture;
+                recording.CaptureUnavailable = !IsUsingWindowCapture && _displayItem == null;
+                if (IsGameCaptureHooked && capture == GameCaptureSource)
+                {
+                    recording.IsUsingGameHook = true;
+                    recording.IsUsingWindowCapture = false;
+                    recording.CaptureUnavailable = false;
+                }
+                _ = MessageService.SendStateToFrontend("Game capture status changed");
+            }
+            catch (Exception ex) { Log.Warning(ex, "Could not check the game capture source"); }
+            finally { _recorderLock.Release(); }
         }
 
         private static void OnReplaySaved(object? sender, ReplaySavedEventArgs e)
         {
+            if (sender != _bufferOutput) return;
             Log.Information("Replay buffer saved callback received");
 
             // ReplayBuffer.Saved resolves the path on the signal itself: get_last_replay only
@@ -3080,14 +3211,22 @@ namespace Segra.Backend.Recorder
         /// encoder error, etc.), so we tear down our state and notify the user.
         /// Runs on an OBS thread, so heavy work is dispatched off it.
         /// </summary>
-        private static void OnOutputStopped(object? sender, OutputStoppedEventArgs e)
+        private static void OnOutputStopped(Output source, OutputStoppedEventArgs e)
         {
-            if (e.IsSuccess)
+            if ((source != _bufferOutput && source != _output) || e.IsSuccess)
                 return;
 
             var code = e.Code;
-
-            // Segra already initiated the stop; the teardown is running, so don't double-handle.
+            if (source == _output) Interlocked.Exchange(ref _recordingOutputFailed, 1);
+            // The session has an independent muxer. A buffer error must never stop it.
+            if (source == _bufferOutput && _output != null)
+            {
+                Log.Warning("Hybrid replay buffer stopped with {Code}", code);
+                if (!_isStoppingOrStopped) MarkReplayUnavailable();
+                return;
+            }
+            NoteExitFailure();
+            // The teardown is already running. The result above still applies.
             if (_isStoppingOrStopped)
             {
                 Log.Warning($"Output stopped with code {code} while already stopping.");
@@ -3117,14 +3256,14 @@ namespace Segra.Backend.Recorder
             }
 
             Log.Error($"OBS stopped the recording output unexpectedly (code {code}); last error: {lastError ?? "(none)"}");
-            _ = Task.Run(() => HandleUnexpectedOutputStop(code, lastError));
+            _ = Task.Run(() => HandleUnexpectedOutputStop(source, code, lastError));
         }
 
         /// <summary>
         /// Notifies the user about an unexpected output stop with a Segra-friendly message,
         /// then brings Segra's recording state in line with OBS (which already tore the output down).
         /// </summary>
-        private static async Task HandleUnexpectedOutputStop(ObsOutputStopCode code, string? lastError)
+        private static async Task HandleUnexpectedOutputStop(Output source, ObsOutputStopCode code, string? lastError)
         {
             try
             {
@@ -3144,7 +3283,7 @@ namespace Segra.Backend.Recorder
             {
                 // OBS has already stopped the output; run the normal teardown to clean up sources,
                 // encoders, state and reload the content list.
-                await StopRecording();
+                await StopRecordingCore(null, false, null, source);
             }
         }
 
@@ -3341,6 +3480,7 @@ namespace Segra.Backend.Recorder
 
                 string fileName = Path.GetFileName(exePath);
                 string spec = $"*:*:{fileName}";
+                Interlocked.Increment(ref _captureGeneration);
                 _captureWindowSpec = spec;
                 GameCaptureSource?.SetWindow(spec);
                 _windowCaptureSource?.SetWindow(spec);
@@ -3935,8 +4075,9 @@ namespace Segra.Backend.Recorder
                 }
 
                 var recording = AppState.Instance.Recording;
-                if (recording != null && recording.IsUsingWindowCapture != useWindow)
+                if (recording != null && (recording.IsUsingWindowCapture != useWindow || recording.CaptureUnavailable))
                 {
+                    recording.CaptureUnavailable = false;
                     recording.IsUsingWindowCapture = useWindow;
                     Log.Information(useWindow
                         ? "Using window capture"

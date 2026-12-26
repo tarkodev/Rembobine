@@ -1330,6 +1330,12 @@ namespace Segra.Backend.Core.Models
         [JsonPropertyName("pid")]
         public int? Pid { get; set; }
 
+        [JsonPropertyName("captureUnavailable")]
+        public bool CaptureUnavailable { get; set; }
+
+        [JsonPropertyName("replayUnavailable")]
+        public bool ReplayUnavailable { get; set; }
+
         [JsonPropertyName("isUsingGameHook")]
         public bool IsUsingGameHook { get; set; }
 

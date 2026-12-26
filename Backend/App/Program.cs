@@ -101,27 +101,7 @@ namespace Segra.Backend.App
             // (OBS modules, bundled ffmpeg.exe) resolve regardless of how Segra was launched.
             Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
-            // In debug mode, kill any existing instances before starting
-#if DEBUG
-            try
-            {
-                var currentProcess = Process.GetCurrentProcess();
-                var existingProcesses = Process.GetProcessesByName(currentProcess.ProcessName)
-                    .Where(p => p.Id != currentProcess.Id);
-
-                foreach (var process in existingProcesses)
-                {
-                    Console.WriteLine($"[DEBUG] Killing existing instance: PID {process.Id}");
-                    process.Kill();
-                    process.WaitForExit(3000); // Wait up to 3 seconds for graceful exit
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[DEBUG] Failed to kill existing instance: {ex.Message}");
-            }
-#endif
-
+            // Debug builds respect the same single-instance handoff as release builds.
             WaitForPreviousInstance();
 
             // Try to create a named mutex - this will fail if another instance exists
@@ -465,7 +445,7 @@ namespace Segra.Backend.App
             }
             finally
             {
-                Shutdown();
+                Environment.ExitCode = ShutdownResult.Value;
             }
         }
 
@@ -529,7 +509,7 @@ namespace Segra.Backend.App
         }
 
         public const string AwaitPidArg = "--await-pid";
-        private const int RestartShutdownWaitMs = 10000;
+        private static readonly Lazy<int> ShutdownResult = new(ShutdownCore);
         private static int _restarting;
 
         // A restarted instance waits for its predecessor to exit instead of handing off to it through the pipe.
@@ -543,12 +523,8 @@ namespace Segra.Backend.App
             try
             {
                 using var previous = Process.GetProcessById(pid);
-                if (!previous.WaitForExit(RestartShutdownWaitMs + 5000))
-                {
-                    // It already decided to exit; finish the job so this instance can take over.
-                    previous.Kill();
-                    previous.WaitForExit(5000);
-                }
+                // Never terminate a process that may still be writing a recording.
+                if (!previous.WaitForExit(OBSService.CommandTimeout)) Environment.Exit(1);
             }
             catch (Exception)
             {
@@ -556,7 +532,8 @@ namespace Segra.Backend.App
             }
         }
 
-        // Relaunches Segra and exits. libobs may be wedged, so shutdown gets a bounded wait and the exit is unconditional.
+        // A requested restart uses the same finalization as Quit. Only a lost recorder
+        // needs a shorter emergency deadline.
         public static void Restart(string reason, bool minimized)
         {
             if (Interlocked.Exchange(ref _restarting, 1) == 1)
@@ -569,10 +546,9 @@ namespace Segra.Backend.App
                 return;
             }
 
-            if (!Task.Run(Shutdown).Wait(RestartShutdownWaitMs))
-                Log.Warning($"Shutdown did not finish within {RestartShutdownWaitMs / 1000}s; exiting anyway");
-
-            Environment.Exit(0);
+            var closing = Task.Run(() => ShutdownResult.Value);
+            var timeout = RecorderHealthService.IsRecorderLost ? TimeSpan.FromSeconds(15) : OBSService.CommandTimeout;
+            Environment.Exit(closing.Wait(timeout) ? closing.Result : 1);
         }
 
         // For libobs's crash handler: the process is already dying on the crashing thread, so no shutdown and no libobs calls.
@@ -637,14 +613,9 @@ namespace Segra.Backend.App
                     Log.Warning(ex, "Could not close the window before exiting");
                 }
 
-                try
-                {
-                    Shutdown();
-                }
-                finally
-                {
-                    Environment.Exit(0);
-                }
+                int code = 1;
+                try { code = ShutdownResult.Value; }
+                finally { Environment.Exit(code); }
             });
         }
 
@@ -666,7 +637,7 @@ namespace Segra.Backend.App
             Window = null;
         }
 
-        private static void Shutdown()
+        private static int ShutdownCore()
         {
             Log.Information("Application shutting down.");
             LibrarySyncShutdown.Cancel();
@@ -676,21 +647,10 @@ namespace Segra.Backend.App
 
             SaveWindowState();
 
-            // Stop any active recording first so OBS finalizes the file cleanly. Task.Run + block keeps
-            // the awaits off the tray thread, whose WinForms SynchronizationContext would otherwise deadlock.
-            // Skipped when the recorder is known to be dead: there is nothing to finalize and the stop may never return.
-            bool recorderLost = RecorderHealthService.IsRecorderLost;
-            if (!recorderLost && (AppState.Instance.Recording != null || AppState.Instance.PreRecording != null || AppState.Instance.IsFinishingRecording))
-            {
-                Log.Information("Active recording detected during shutdown; stopping it before exit.");
-                OBSService.TryStopRecording(TimeSpan.FromSeconds(15));
-            }
-            if (!Task.Run(() => EmbeddedMetadataService.FlushAsync()).Wait(TimeSpan.FromSeconds(5)))
-                Log.Warning("Some MP4 chapter updates are still in progress at shutdown");
-            MatchSplitService.DeletePendingOriginal();
-
-            // Shutdown OBS if it was initialized
-            OBSService.TryShutdown(TimeSpan.FromSeconds(recorderLost ? 5 : 10));
+            bool confirmed = OBSService.FinalizeForExit();
+            if (confirmed) MatchSplitService.DeletePendingOriginal();
+            confirmed &= OBSService.TryShutdown(TimeSpan.FromSeconds(RecorderHealthService.IsRecorderLost ? 5 : 15));
+            if (!confirmed) Log.Error("Shutdown could not confirm recording integrity. Reporting failure.");
 
 #if WINDOWS
             HotkeyCaptureService.ShutdownBroker();
@@ -715,6 +675,7 @@ namespace Segra.Backend.App
                     singleInstanceMutex.Dispose();
                 }
             }
+            return confirmed ? 0 : 1;
         }
 
         private static void PurgeOldLogs()

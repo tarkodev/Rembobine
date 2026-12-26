@@ -272,7 +272,11 @@ namespace Segra.Backend.App
                 return;
             }
 
-            StopRecordingAndShutDownObs();
+            if (!StopRecordingAndShutDownObs())
+            {
+                _ = MessageService.ShowModal("Update postponed", "Could not confirm a clean shutdown. Your current version was kept. Check recovery and restart before retrying.", "warning");
+                return;
+            }
 
             // Auto updates run unattended: no Velopack dialogs, and Rembobine comes back in the tray.
             string[]? restartArgs = isAutoUpdate ? [RestartMinimizedArg] : null;
@@ -280,13 +284,12 @@ namespace Segra.Backend.App
             Environment.Exit(0);
         }
 
-        private static void StopRecordingAndShutDownObs()
+        private static bool StopRecordingAndShutDownObs()
         {
-            // Stop any active recording first so OBS finalizes cleanly, mirroring Program.cs's shutdown path.
-            if (Core.Models.AppState.Instance.Recording != null || Core.Models.AppState.Instance.PreRecording != null || Core.Models.AppState.Instance.IsFinishingRecording)
+            if (!OBSService.FinalizeForExit())
             {
-                Log.Information("Active recording detected while applying update; stopping it first.");
-                OBSService.TryStopRecording(TimeSpan.FromSeconds(15));
+                OBSService.ResumeAfterCancelledUpdate();
+                return false;
             }
 
             // Stop the broker before the swap; it outlives this process and pins the install directory.
@@ -295,19 +298,24 @@ namespace Segra.Backend.App
 #endif
 
             // Shutdown OBS before restarting to unload graphics-hook64.dll from game processes.
-            OBSService.TryShutdown(TimeSpan.FromSeconds(10));
+            bool stopped = OBSService.TryShutdown(TimeSpan.FromSeconds(15));
 
 #if WINDOWS
             try
             {
                 if (!brokerShutdown.Wait(TimeSpan.FromSeconds(25)))
-                    Log.Warning("Hotkey broker shutdown did not finish; continuing");
+                {
+                    Log.Warning("Hotkey broker shutdown did not finish");
+                    stopped = false;
+                }
             }
             catch (Exception ex)
             {
                 Log.Error(ex, "Error stopping the hotkey broker");
+                stopped = false;
             }
 #endif
+            return stopped;
         }
 
         private static async Task SendUpdateProgressToFrontend(string version, int progress, string status, string message)

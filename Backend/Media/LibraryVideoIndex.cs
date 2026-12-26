@@ -149,7 +149,7 @@ internal sealed class LibraryVideoIndex
             var length = file.Length;
             var modified = File.GetLastWriteTimeUtc(path);
             string? identity = EmbeddedMetadataService.ReadLibraryFileIdentity(file);
-            if (identity == null || EmbeddedMetadataService.IsUnfinishedFragmented(path)) return false;
+            if (identity == null || EmbeddedMetadataService.IsUnfinishedFragmented(path) || InterruptedRecording.IsPending(path)) return false;
 
             Content? match;
             await ContentService.MetadataWriteLock.WaitAsync(cancellationToken);
