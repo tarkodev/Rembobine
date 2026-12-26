@@ -347,59 +347,8 @@ namespace Segra.Backend.Media
                     if (!idToName.TryGetValue(igdbId, out string? canonicalName) || string.IsNullOrEmpty(canonicalName)) continue;
                     if (string.Equals(content.Game, canonicalName, StringComparison.Ordinal)) continue;
 
-                    string newSanitized = StorageService.SanitizeGameNameForFolder(canonicalName);
-
-                    string? newFilePath = null;
-                    bool moved = false;
-
-                    if (!string.IsNullOrEmpty(content.FilePath) && File.Exists(content.FilePath))
-                    {
-                        string? currentDir = Path.GetDirectoryName(content.FilePath);
-                        string? typeFolder = currentDir != null ? Path.GetDirectoryName(currentDir) : null;
-                        string typeFolderName = FolderNames.GetVideoFolderName(content.Type);
-
-                        // Files saved without a game subfolder stay where they are
-                        if (!string.IsNullOrEmpty(typeFolder) &&
-                            string.Equals(Path.GetFileName(typeFolder), typeFolderName, StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(Path.GetFileName(currentDir), typeFolderName, StringComparison.OrdinalIgnoreCase))
-                        {
-                            string newDir = PathUtils.Combine(typeFolder, newSanitized);
-                            string candidatePath = PathUtils.Combine(newDir, Path.GetFileName(content.FilePath));
-
-                            bool sameAsCurrent = string.Equals(
-                                Path.GetFullPath(candidatePath),
-                                Path.GetFullPath(content.FilePath),
-                                StringComparison.OrdinalIgnoreCase);
-
-                            if (!sameAsCurrent)
-                            {
-                                if (File.Exists(candidatePath))
-                                {
-                                    Log.Warning("Skipping move for {File}: destination already exists at {Dest}", content.FilePath, candidatePath);
-                                }
-                                else
-                                {
-                                    Directory.CreateDirectory(newDir);
-                                    File.Move(content.FilePath, candidatePath);
-                                    newFilePath = candidatePath;
-                                    moved = true;
-                                    Log.Information("Moved content for IGDB {Id}: {Old} -> {New}", igdbId, content.FilePath, candidatePath);
-                                }
-                            }
-                        }
-                    }
-
-                    string sidecar = FolderNames.GetMetadataFilePath(content.Type, content.Id);
-                    await UpdateMetadataFile(sidecar, c =>
-                    {
-                        c.Game = canonicalName;
-                        if (moved && newFilePath != null) c.FilePath = newFilePath;
-                    });
-
-                    content.Game = canonicalName;
-                    if (moved && newFilePath != null) content.FilePath = newFilePath;
+                    if (!await ContentMigrationService.ReconcileGame(content, canonicalName)) continue;
                     EmbeddedMetadataService.Schedule(content.Id);
-
                     changedCount++;
                 }
                 catch (Exception ex)

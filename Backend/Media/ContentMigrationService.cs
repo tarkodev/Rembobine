@@ -302,8 +302,57 @@ namespace Segra.Backend.Media
 
         // Folder layout changes and manual library moves use the same identity checks.
         // Never hold the global MP4 or JSON writer locks during the long cross-drive copy.
-        internal static async Task<bool> MoveIntoLibrary(Content content, string destPath, string contentFolder,
-            bool camera = false, bool copy = false, Func<long, Task>? progress = null, CancellationToken token = default)
+        internal static Task<bool> MoveIntoLibrary(Content content, string destPath, string contentFolder,
+            bool camera = false, bool copy = false, Func<long, Task>? progress = null, CancellationToken token = default) =>
+            MoveCore(content, destPath, contentFolder, camera, copy, progress, token, null);
+
+        // A catalog update can arrive while a recording is playing, an export
+        // is reading it, or a more recent scan has already changed its game.
+        internal static async Task<bool> ReconcileGame(Content item, string game)
+        {
+            string source = item.FilePath;
+            string root = Settings.Instance.ContentFolder;
+            if (string.IsNullOrWhiteSpace(game) || item.Game == game || !VideoFile.IsManaged(source, item.Type)) return false;
+            string section = FolderNames.GetVideoFolderPath(root, item.Type);
+            string? directory = Path.GetDirectoryName(source);
+            if (directory != null && PathsEqual(Path.GetDirectoryName(directory), section))
+            {
+                string destPath = PathUtils.Combine(section, StorageService.SanitizeGameNameForFolder(game), Path.GetFileName(source));
+                if (!PathsEqual(source, destPath) && !Path.Exists(destPath))
+                    return await MoveCore(item, destPath, root, false, false, null, default, game);
+            }
+
+            // Flat folders stay flat. If a namesake already owns the target,
+            // keep both paths and just correct the label.
+            using var lease = VideoAccess.TryRead(source);
+            if (lease == null || string.IsNullOrEmpty(item.LibraryFileIdentity) || LibraryFolderSync.IsRecordingPath(source)
+                || InterruptedRecording.IsPending(source)) return false;
+            string metadata = FolderNames.GetMetadataFilePath(item.Type, item.Id);
+            var saved = await ContentService.UpdateMetadataFile(metadata, current =>
+            {
+                if (current.Id != item.Id || current.Type != item.Type || !PathsEqual(current.FilePath, source)
+                    || item.LibraryFileIdentity != current.LibraryFileIdentity || !PathsEqual(root, Settings.Instance.ContentFolder)
+                    || !VideoFile.IsManaged(source, item.Type) || LibraryVideoIndex.ReadIdentity(source) != current.LibraryFileIdentity)
+                    throw new IOException("The video changed before its game could be updated.");
+                ChangeGame(current, item, game);
+            });
+            if (saved == null) return false;
+            item.Game = game;
+            item.PendingChapterRevision = saved.PendingChapterRevision;
+            ContentService.NotifyCatalogChanged();
+            return true;
+        }
+
+        private static void ChangeGame(Content current, Content expected, string game)
+        {
+            if (expected.IgdbId == null || current.IgdbId != expected.IgdbId || current.Game != expected.Game)
+                throw new IOException("The game has already changed.");
+            current.Game = game;
+            current.PendingChapterRevision = Guid.NewGuid();
+        }
+
+        private static async Task<bool> MoveCore(Content content, string destPath, string contentFolder, bool camera,
+            bool copy, Func<long, Task>? progress, CancellationToken token, string? game)
         {
             string? source = camera ? content.Webcam?.FilePath : content.FilePath;
             string? identity = camera ? content.Webcam?.LibraryFileIdentity : content.LibraryFileIdentity;
@@ -354,12 +403,18 @@ namespace Segra.Backend.Media
                                 || (camera && (current.Webcam?.LibraryFileIdentity != identity || !PathsEqual(current.Webcam.FilePath, source)))
                                 || FolderNames.CacheFolder != cache || !PathsEqual(contentFolder, Settings.Instance.ContentFolder))
                                 throw new IOException("The library changed while moving a file.");
+                            if (game != null) ChangeGame(current, content, game);
                             if (camera) current.Webcam!.FilePath = destPath;
                             else current.FilePath = destPath;
                         });
                         if (updated == null) return false;
                         committed = true;
                         ContentService.NotifyCatalogChanged();
+                        if (game != null)
+                        {
+                            content.Game = game;
+                            content.PendingChapterRevision = updated.PendingChapterRevision;
+                        }
                         if (camera) content.Webcam!.FilePath = destPath;
                         else content.FilePath = destPath;
                         return true;
