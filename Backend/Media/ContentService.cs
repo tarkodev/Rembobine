@@ -461,30 +461,7 @@ namespace Segra.Backend.Media
                             continue;
                         }
 
-                        string sourcePath = content.FilePath;
-                        Directory.CreateDirectory(destDir);
-
-                        bool ok = await EmbeddedMetadataService.RunExclusiveAsync(async () =>
-                        {
-                            File.Move(sourcePath, destPath);
-
-                            string sidecar = FolderNames.GetMetadataFilePath(content.Type, content.Id);
-                            if (await UpdateMetadataFile(sidecar, c => c.FilePath = destPath) == null)
-                            {
-                                try
-                                {
-                                    File.Move(destPath, sourcePath);
-                                }
-                                catch (Exception ex)
-                                {
-                                    Log.Error("Could not move {Dest} back to {Source} after a metadata error: {Message}", destPath, sourcePath, ex.Message);
-                                }
-                                return false;
-                            }
-
-                            content.FilePath = destPath;
-                            return true;
-                        });
+                        bool ok = await ContentMigrationService.MoveIntoLibrary(content, destPath, root);
 
                         if (!ok)
                         {
@@ -492,16 +469,6 @@ namespace Segra.Backend.Media
                             continue;
                         }
                         moved++;
-
-                        try
-                        {
-                            if (!useGameFolders && !Directory.EnumerateFileSystemEntries(currentDir).Any())
-                                Directory.Delete(currentDir);
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Warning("Could not delete empty game folder {Dir}: {Message}", currentDir, ex.Message);
-                        }
                     }
                     catch (Exception ex)
                     {

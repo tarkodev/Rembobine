@@ -1,4 +1,5 @@
 using Serilog;
+using System.Security.Cryptography;
 using Segra.Backend.App;
 using Segra.Backend.Core;
 using Segra.Backend.Shared;
@@ -47,7 +48,7 @@ namespace Segra.Backend.Media
                     continue;
 
                 string normalized = PathUtils.Normalize(content.FilePath);
-                if (normalized.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                if (normalized.StartsWith(rootPrefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     continue;
 
                 if (!File.Exists(content.FilePath))
@@ -216,6 +217,7 @@ namespace Segra.Backend.Media
                             succeeded++;
                             movedBytes += item.SizeBytes;
                         }
+                        else failed++;
                     }
                     catch (OperationCanceledException)
                     {
@@ -262,190 +264,156 @@ namespace Segra.Backend.Media
 
         private static async Task<bool> MigrateOne(OutsideContent item, string contentFolder, long totalBytes, long movedBytesBefore, string migrationId, string displayName, int index, int total, CancellationToken token)
         {
-            Content content = item.Content;
-            string sourcePath = content.FilePath;
-
-            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
-            {
-                Log.Warning("Skipping migration; source file is missing: {File}", sourcePath);
-                return false;
-            }
-
-            var recording = AppState.Instance.Recording;
-            if (recording != null && PathsEqual(recording.FilePath, sourcePath))
-            {
-                Log.Information("Skipping migration of the active recording file: {File}", sourcePath);
-                return false;
-            }
-
+            var content = item.Content;
             string destFolder = StorageService.GetOutputFolder(FolderNames.GetVideoFolderPath(contentFolder, content.Type), content.Game);
-            string destPath = PathUtils.Combine(destFolder, Path.GetFileName(sourcePath));
-
-            if (PathsEqual(destPath, sourcePath))
-                return false;
-
-            Directory.CreateDirectory(destFolder);
-
-            if (File.Exists(destPath))
+            string destPath = PathUtils.Combine(destFolder, Path.GetFileName(content.FilePath));
+            long last = -1;
+            Task Progress(long copied)
             {
-                Log.Warning("Skipping migration; a file already exists at the destination: {Dest}", destPath);
-                return false;
+                double overall = (double)(movedBytesBefore + copied) / totalBytes * 100;
+                if ((long)overall == last) return Task.CompletedTask;
+                last = (long)overall;
+                return SendProgress(migrationId, displayName, overall, "migrating", index, total);
             }
 
-            if (DrivesEqual(sourcePath, destPath))
-            {
-                File.Move(sourcePath, destPath);
+            if (!await MoveIntoLibrary(content, destPath, contentFolder, false, item.CrossDrive, Progress, token))
+                return false;
 
-                // Roll the rename back if the sidecar can't be updated, otherwise the file is orphaned.
-                if (!await TryUpdateSidecarPath(content, destPath))
-                {
-                    TryMoveBack(destPath, sourcePath);
-                    throw new IOException($"Could not update metadata for {sourcePath}; rolled the move back.");
-                }
-            }
-            else
+            // Old sidecars may not identify their camera. Don't move a replacement by name.
+            if (content.Webcam is { FilePath: { Length: > 0 } source, LibraryFileIdentity: not null } &&
+                !AppState.Instance.Content.Any(c => c.Id != content.Id && c.Webcam?.FilePath is { Length: > 0 } file && PathsEqual(source, file)))
             {
-                // Cross-volume: copy to temp, verify, swap in, and only delete the source after the
-                // sidecar is committed so an interrupted run never loses or orphans the original.
-                string tempPath = destPath + TempSuffix;
                 try
                 {
-                    if (File.Exists(tempPath))
-                        File.Delete(tempPath);
-
-                    await CopyWithProgressAsync(sourcePath, tempPath, movedBytesBefore, totalBytes, migrationId, displayName, index, total, token);
-
-                    long sourceLen = new FileInfo(sourcePath).Length;
-                    long tempLen = new FileInfo(tempPath).Length;
-                    if (sourceLen != tempLen)
-                        throw new IOException($"Copy size mismatch ({tempLen} != {sourceLen}) for {sourcePath}");
-
-                    File.Move(tempPath, destPath);
-                    ContentService.ApplyClipRecordingFileTimes(content, destPath);
+                    string target = PathUtils.Combine(contentFolder, FolderNames.Webcam, Path.GetFileName(source));
+                    await MoveIntoLibrary(content, target, contentFolder, true, !DrivesEqual(source, target), null, token);
                 }
-                catch
-                {
-                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* best effort */ }
-                    throw;
-                }
-
-                if (!await TryUpdateSidecarPath(content, destPath))
-                {
-                    try { if (File.Exists(destPath)) File.Delete(destPath); } catch { /* best effort */ }
-                    throw new IOException($"Could not update metadata for {sourcePath}; kept the original and removed the copy.");
-                }
-
-                await TryDeleteSourceAsync(sourcePath);
+                catch (Exception ex) { Log.Warning(ex, "Unable to migrate webcam {Path}", source); }
             }
-
-            TryRemoveEmptyDirectory(Path.GetDirectoryName(sourcePath));
-
-            Log.Information("Migrated content {Old} -> {New}", sourcePath, destPath);
-
-            await TryMigrateWebcamAsync(content, contentFolder);
             return true;
         }
 
-        // Best effort: on any problem the webcam stays where it is and the video migration still counts
-        private static async Task TryMigrateWebcamAsync(Content content, string contentFolder)
+        private static bool IsPhysical(FileSystemInfo path)
         {
-            string? sourcePath = content.Webcam?.FilePath;
-            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
-                return;
-
-            string destFolder = PathUtils.Combine(contentFolder, FolderNames.Webcam);
-            string destPath = PathUtils.Combine(destFolder, Path.GetFileName(sourcePath));
-            if (PathsEqual(sourcePath, destPath))
-                return;
-
-            string tempPath = destPath + TempSuffix;
-            try
-            {
-                Directory.CreateDirectory(destFolder);
-
-                if (File.Exists(destPath))
-                {
-                    Log.Warning("Left webcam file in place; a file already exists at the destination: {Dest}", destPath);
-                    return;
-                }
-
-                bool sameDrive = DrivesEqual(sourcePath, destPath);
-                if (sameDrive)
-                {
-                    File.Move(sourcePath, destPath);
-                }
-                else
-                {
-                    if (File.Exists(tempPath))
-                        File.Delete(tempPath);
-
-                    await using (var src = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, useAsync: true))
-                    await using (var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
-                        await src.CopyToAsync(dst);
-
-                    if (new FileInfo(sourcePath).Length != new FileInfo(tempPath).Length)
-                        throw new IOException("Copy size mismatch");
-
-                    File.Move(tempPath, destPath);
-                }
-
-                string sidecar = FolderNames.GetMetadataFilePath(content.Type, content.Id);
-                var updated = await ContentService.UpdateMetadataFile(sidecar, c =>
-                {
-                    if (c.Webcam != null)
-                        c.Webcam.FilePath = destPath;
-                });
-
-                if (updated?.Webcam == null)
-                {
-                    if (sameDrive)
-                        TryMoveBack(destPath, sourcePath);
-                    else
-                        try { if (File.Exists(destPath)) File.Delete(destPath); } catch { /* best effort */ }
-                    Log.Warning("Left webcam file in place; could not update metadata for {File}", sourcePath);
-                    return;
-                }
-
-                if (!sameDrive)
-                    await TryDeleteSourceAsync(sourcePath);
-
-                content.Webcam!.FilePath = destPath;
-                TryRemoveEmptyDirectory(Path.GetDirectoryName(sourcePath));
-                Log.Information("Migrated webcam {Old} -> {New}", sourcePath, destPath);
-            }
-            catch (Exception ex)
-            {
-                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* best effort */ }
-                Log.Warning("Left webcam file in place; could not move {File}: {Message}", sourcePath, ex.Message);
-            }
+            for (FileSystemInfo? item = path; item != null; item = item is FileInfo f ? f.Directory : ((DirectoryInfo)item).Parent)
+                if (!item.Exists || (item.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            return true;
         }
 
-        private static async Task CopyWithProgressAsync(string source, string dest, long movedBytesBefore, long totalBytes, string migrationId, string displayName, int index, int total, CancellationToken token)
+        // Folder layout changes and manual library moves use the same identity checks.
+        // Never hold the global MP4 or JSON writer locks during the long cross-drive copy.
+        internal static async Task<bool> MoveIntoLibrary(Content content, string destPath, string contentFolder,
+            bool camera = false, bool copy = false, Func<long, Task>? progress = null, CancellationToken token = default)
         {
-            const int bufferSize = 1024 * 1024;
-            byte[] buffer = new byte[bufferSize];
-            long fileCopied = 0;
-            long lastReportedPercent = -1;
-
-            using var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize, useAsync: true);
-            using var dst = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize, useAsync: true);
-
-            int read;
-            while ((read = await src.ReadAsync(buffer.AsMemory(0, bufferSize), token)) > 0)
+            string? source = camera ? content.Webcam?.FilePath : content.FilePath;
+            string? identity = camera ? content.Webcam?.LibraryFileIdentity : content.LibraryFileIdentity;
+            string cache = FolderNames.CacheFolder;
+            if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(identity) || PathsEqual(source, destPath)
+                || Path.Exists(destPath) || !IsPhysical(new FileInfo(source)) || !Path.IsPathFullyQualified(destPath)
+                || !string.Equals(Path.GetExtension(destPath), ".mp4", StringComparison.OrdinalIgnoreCase)
+                || LibraryFolderSync.IsRecordingPath(source) || InterruptedRecording.IsPending(source)
+                || !VideoAccess.TryBeginChange(source)) return false;
+            try
             {
-                await dst.WriteAsync(buffer.AsMemory(0, read), token);
-                fileCopied += read;
+                string section = camera ? FolderNames.Webcam : FolderNames.GetVideoFolderName(content.Type);
+                string relative = Path.GetRelativePath(contentFolder, destPath);
+                if (Path.IsPathRooted(relative) || !VideoAccess.Paths.Equals(relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0], section))
+                    return false;
+                string folder = Path.GetDirectoryName(destPath)!;
+                if (!IsPhysical(Directory.CreateDirectory(folder)) || !await VideoAccess.DrainCaches(source)) return false;
+                await EmbeddedMetadataService.FlushAsync(content.Id);
+                if (VideoFile.Inspect(source) is not { } stamp || LibraryVideoIndex.ReadIdentity(source) != identity ||
+                    EmbeddedMetadataService.IsUnfinishedFragmented(source)) return false;
+                var sidecar = FolderNames.GetMetadataFilePath(content.Type, content.Id);
+                using var pending = copy ? new PendingVideo(destPath) : null;
+                if (pending != null) await CopyVerified(source, pending.TemporaryPath, stamp, progress, token);
 
-                double overall = (double)(movedBytesBefore + fileCopied) / totalBytes * 100;
-                long rounded = (long)overall;
-                if (rounded != lastReportedPercent)
+                bool moved = await EmbeddedMetadataService.RunExclusiveAsync(async () =>
                 {
-                    lastReportedPercent = rounded;
-                    await SendProgress(migrationId, displayName, overall, "migrating", index, total);
-                }
-            }
+                    token.ThrowIfCancellationRequested();
+                    if (FolderNames.CacheFolder != cache || !PathsEqual(contentFolder, Settings.Instance.ContentFolder)
+                        || Path.Exists(destPath) || !IsPhysical(new DirectoryInfo(folder))
+                        || LibraryFolderSync.IsRecordingPath(source) || VideoFile.Inspect(source) != stamp
+                        || MessageService.IsViewing(source)) return false;
+                    if (pending == null) File.Move(source, destPath);
+                    else pending.Publish(destPath);
 
-            await dst.FlushAsync();
+                    bool committed = false;
+                    try
+                    {
+                        if (!VideoFile.IsInFolder(destPath, section) || LibraryVideoIndex.ReadIdentity(destPath) != identity)
+                            throw new IOException("Destination identity changed.");
+                        if (copy && !camera) ContentService.ApplyClipRecordingFileTimes(content, destPath);
+                        var updated = await ContentService.UpdateMetadataFile(sidecar, current =>
+                        {
+                            if (current.Id != content.Id || current.Type != content.Type
+                                || current.LibraryFileIdentity != content.LibraryFileIdentity
+                                || !PathsEqual(current.FilePath, content.FilePath)
+                                || (camera && (current.Webcam?.LibraryFileIdentity != identity || !PathsEqual(current.Webcam.FilePath, source)))
+                                || FolderNames.CacheFolder != cache || !PathsEqual(contentFolder, Settings.Instance.ContentFolder))
+                                throw new IOException("The library changed while moving a file.");
+                            if (camera) current.Webcam!.FilePath = destPath;
+                            else current.FilePath = destPath;
+                        });
+                        if (updated == null) return false;
+                        committed = true;
+                        ContentService.NotifyCatalogChanged();
+                        if (camera) content.Webcam!.FilePath = destPath;
+                        else content.FilePath = destPath;
+                        return true;
+                    }
+                    finally
+                    {
+                        // A failed copy can stay next to the original. Never unlink the public
+                        // destination by name: another writer might already have replaced it.
+                        if (!committed && !copy && !Path.Exists(source) && VideoFile.Inspect(destPath) == stamp)
+                            File.Move(destPath, source);
+                    }
+                });
+                if (!moved) return false;
+                if (copy)
+                {
+                    var current = await PendingVideo.ReadPublished(content.FilePath, content.Type, content.Id);
+                    string? target = camera ? current.Webcam?.FilePath : current.FilePath;
+                    if (!PathsEqual(target, destPath) || !VideoFile.IsInFolder(destPath, section)
+                        || LibraryVideoIndex.ReadIdentity(destPath) != identity || !IsPhysical(new FileInfo(source))
+                        || !VideoFile.RemoveUnindexed(source, stamp))
+                        throw new IOException("Source retained because the copy or original changed.");
+                }
+                // Remove only the old game subdirectory. A library root or an unrelated
+                // source directory is never owned by this operation.
+                string? oldFolder = Path.GetDirectoryName(source);
+                if (oldFolder != null && PathsEqual(Path.GetDirectoryName(oldFolder), Path.Combine(contentFolder, section)))
+                    TryRemoveEmptyDirectory(oldFolder);
+                Log.Information("Migrated {Old} to {New}", source, destPath);
+                return true;
+            }
+            finally { VideoAccess.EndChange(source); }
+        }
+
+        private static async Task CopyVerified(string source, string destination, VideoFile.Stamp expected,
+            Func<long, Task>? progress, CancellationToken token)
+        {
+            const int size = 1024 * 1024;
+            await using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, size, true);
+            if (VideoFile.Sample(input) != expected) throw new IOException("The original was replaced.");
+            input.Position = 0;
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            await using var output = new FileStream(destination, FileMode.Truncate, FileAccess.ReadWrite, FileShare.None, size, true);
+            var buffer = new byte[size];
+            int read;
+            while ((read = await input.ReadAsync(buffer, token)) > 0)
+            {
+                hash.AppendData(buffer, 0, read);
+                await output.WriteAsync(buffer.AsMemory(0, read), token);
+                if (progress != null) await progress(output.Position);
+            }
+            await output.FlushAsync(token);
+            output.Flush(flushToDisk: true);
+            output.Position = 0;
+            byte[] written = await SHA256.HashDataAsync(output, token);
+            if (output.Length != expected.Length || !written.SequenceEqual(hash.GetHashAndReset()))
+                throw new IOException("Copy verification failed.");
         }
 
         private static Task SendProgress(string id, string fileName, double progress, string status, int currentFileIndex, int totalFiles, IReadOnlyList<string>? pendingContentIds = null, string? message = null)
@@ -462,51 +430,6 @@ namespace Segra.Backend.Media
                 pendingContentIds,
                 message
             });
-        }
-
-        // Returns false when the update fails (UpdateMetadataFile swallows errors and returns null).
-        private static async Task<bool> TryUpdateSidecarPath(Content content, string newFilePath)
-        {
-            string sidecar = FolderNames.GetMetadataFilePath(content.Type, content.Id);
-            var updated = await ContentService.UpdateMetadataFile(sidecar, c => c.FilePath = newFilePath);
-            return updated != null;
-        }
-
-        private static void TryMoveBack(string from, string to)
-        {
-            try
-            {
-                if (File.Exists(from) && !File.Exists(to))
-                    File.Move(from, to);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Failed to roll migration back ({From} -> {To}): {Message}. The video may need manual recovery.", from, to, ex.Message);
-            }
-        }
-
-        private static async Task TryDeleteSourceAsync(string path)
-        {
-            for (int attempt = 0; attempt < 3; attempt++)
-            {
-                try
-                {
-                    if (File.Exists(path))
-                        File.Delete(path);
-                    return;
-                }
-                catch (IOException) when (attempt < 2)
-                {
-                    await Task.Delay(500);
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning("Left a duplicate at {Path} after migration; could not delete source: {Message}", path, ex.Message);
-                    return;
-                }
-            }
-
-            Log.Warning("Left a duplicate at {Path} after migration; source remained locked.", path);
         }
 
         private static string? DriveRoot(string path)
@@ -540,11 +463,11 @@ namespace Segra.Backend.Media
                 return false;
             try
             {
-                return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+                return VideoAccess.Same(a, b);
             }
             catch
             {
-                return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+                return VideoAccess.Paths.Equals(a, b);
             }
         }
 

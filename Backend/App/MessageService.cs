@@ -64,6 +64,7 @@ namespace Segra.Backend.App
             "WaveformProgress",
             "RecoveryPrompt",
             "RecoveryResult",
+            "ContentMigrationProgress",
             "MigrationStatus"
         };
 
