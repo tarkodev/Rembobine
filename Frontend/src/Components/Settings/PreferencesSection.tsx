@@ -219,6 +219,20 @@ export default function PreferencesSection({ settings, updateSettings }: Prefere
           />
           <Volume2 className="w-4 h-4 opacity-70 shrink-0" />
         </div>
+        <label className="flex items-center gap-3 cursor-pointer mt-4">
+          <input
+            type="checkbox"
+            className="checkbox checkbox-primary checkbox-sm"
+            name="bookmarkSounds"
+            checked={settings.bookmarkSounds}
+            onChange={(e) => updateSettings({ bookmarkSounds: e.target.checked })}
+          />
+          <span>Play a sound for bookmarks and replay requests</span>
+        </label>
+        <p className="mt-1 text-sm text-gray-400">
+          Visual feedback stays on. Sounds played through a recorded device may be heard in the
+          video.
+        </p>
         <div className="mt-4 grid max-w-2xl gap-4 sm:grid-cols-2">
           <div className="form-control">
             <label className="label">

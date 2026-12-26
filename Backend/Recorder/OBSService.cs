@@ -271,7 +271,8 @@ namespace Segra.Backend.Recorder
             var turn = _replaySaveSemaphore.WaitAsync();
             _ = SendFrontendMessage("ReplayBufferSaveStarted", new { queued = !turn.IsCompleted });
             _ = SaveReplayBuffer(recording, bookmark, triggeredAt, pressed, turn);
-            _ = Task.Run(() => PlatformServices.Sound.Play(Properties.Resources.bookmark, Settings.Instance.SoundEffectsVolume));
+            if (Settings.Instance.BookmarkSounds)
+                _ = Task.Run(() => PlatformServices.Sound.Play(Properties.Resources.bookmark, Settings.Instance.SoundEffectsVolume));
         }
 
         internal static async Task TakeScreenshotAsync(Recording recording, DateTime triggeredAt)
@@ -1493,6 +1494,7 @@ namespace Segra.Backend.Recorder
 #if WINDOWS
             else
             {
+                WindowUtils.SetWaitingStatus("Waiting for window");
                 // Layers, bottom to top: display capture, window capture, game capture
                 AddMonitorCapture();
                 // A launcher's game exe can start before the sources exist, so take the latest one
@@ -1530,11 +1532,16 @@ namespace Segra.Backend.Recorder
                     ApplyCaptureBounds(_displayItem);
 
                     FollowGameMonitor(WindowUtils.TryGetPreRecordingWindowHandle());
+                    GameDetectionService.WindowFound(exePath);
+                    if (AppState.Instance.PreRecording?.Exe is { } actualExe) GameDetectionService.WindowFound(actualExe);
+                    WindowUtils.SetWaitingStatus("Starting encoder");
                 }
                 else
                 {
                     if (cancel.IsCancellationRequested)
                         Log.Information("Recording start cancelled");
+                    else if (userInitiated)
+                        _ = ShowModal("Recording did not start", "No usable game window was found. Bring the game into view and retry from the sidebar.", "warning");
                     AppState.Instance.PreRecording = null;
                     DisposeRecording();
                     return false;
@@ -1761,16 +1768,20 @@ namespace Segra.Backend.Recorder
                 }
             }
 
+#if WINDOWS
             var audioOutputMode = Settings.Instance.AudioOutputMode;
+#else
+            var audioOutputMode = AudioOutputMode.All;
+#endif
             _recordingAudioOutputMode = audioOutputMode;
 
-            // Game audio is captured from the game process; output devices are only used in Everything
-            // mode, for manual recordings, or when process capture is unavailable
+            // A game-specific profile may explicitly forbid desktop audio, including on manual recordings.
             if (audioOutputMode != AudioOutputMode.All && !startManually && _captureWindowSpec != null)
                 TryAddGameAudioSource(_captureWindowSpec, eff.VolumeMultiplier);
             bool useGameAudio = _gameAudioSource != null;
 
-            if (!useGameAudio && Settings.Instance.OutputDevices != null && Settings.Instance.OutputDevices.Count > 0)
+            bool desktopAudio = UseDesktopAudio(audioOutputMode, useGameAudio, Settings.Instance.AllowDesktopAudioFallback);
+            if (desktopAudio && Settings.Instance.OutputDevices != null && Settings.Instance.OutputDevices.Count > 0)
             {
                 foreach (var deviceSetting in Settings.Instance.OutputDevices)
                 {
@@ -1874,7 +1885,7 @@ namespace Segra.Backend.Recorder
             }
             if (!useGameAudio)
             {
-                if (Settings.Instance.OutputDevices != null)
+                if (desktopAudio && Settings.Instance.OutputDevices != null)
                 {
                     foreach (var device in Settings.Instance.OutputDevices.Where(d => !string.IsNullOrEmpty(d.Id)))
                     {
@@ -2143,6 +2154,9 @@ namespace Segra.Backend.Recorder
                 FilePath = videoOutputPath,
                 FileName = fileName,
                 Pid = AppState.Instance.PreRecording?.Pid ?? pid, // may have been corrected to the real game PID
+                OutputAudio = useGameAudio ? (_gameAudioSource!.IsHooked ? "game" : "waiting")
+                    : _desktopSources.Count > 0 ? (audioOutputMode == AudioOutputMode.All ? "desktop" : "fallback")
+                    : "none",
                 ReplayUnavailable = Volatile.Read(ref _hybridReplayFailed) != 0,
                 IsUsingGameHook = IsGameCaptureHooked,
                 IsUsingWindowCapture = IsUsingWindowCapture,
@@ -2627,6 +2641,7 @@ namespace Segra.Backend.Recorder
                     SetRecordingGpuPriority(false);
 
                     RecordingPreviewService.OnRecordingStopped();
+                    LiveThumbnailService.OnRecordingStopped();
 
                     StopGameCaptureHookTimeoutTimer();
                     StopCaptureFallbackMonitor();
@@ -3005,7 +3020,7 @@ namespace Segra.Backend.Recorder
             {
                 s.Resolution, s.FrameRate, s.RateControl, s.Bitrate, s.MinBitrate, s.MaxBitrate, s.CrfValue, s.CqLevel,
                 s.Codec?.InternalEncoderId, s.EnableHdr, s.Stretch4By3, s.ReplayBufferDuration, s.ReplayBufferMaxSize,
-                s.InputDevices, s.OutputDevices, s.EnableSeparateAudioTracks,
+                s.InputDevices, s.OutputDevices, s.EnableSeparateAudioTracks, s.AudioOutputMode, s.AllowDesktopAudioFallback,
                 s.SelectedDisplay?.DeviceId, s.ContentFolder, AppState.Instance.Displays,
                 s.WebcamEnabled, s.WebcamDeviceId
             });
@@ -3421,17 +3436,16 @@ namespace Segra.Backend.Recorder
         // The recording canvas as BGRA, or null when no recording scene is up
         public static ScreenshotData? TakeCanvasScreenshot()
         {
-            var scene = _mainScene;
-            if (scene == null || _isStoppingOrStopped) return null;
+            if (!_recorderLock.Wait(0)) return null;
             try
             {
+                var scene = _mainScene;
+                if (scene == null || _isStoppingOrStopped) return null;
                 using var source = scene.AsSource;
                 return source.TakeScreenshot();
             }
-            catch
-            {
-                return null;
-            }
+            catch { return null; }
+            finally { _recorderLock.Release(); }
         }
 
         /// <summary>
@@ -4198,6 +4212,9 @@ namespace Segra.Backend.Recorder
             _windowCaptureClearChecks = 0;
         }
 
+        internal static bool UseDesktopAudio(AudioOutputMode mode, bool hasGameAudio, bool allowFallback) =>
+            !hasGameAudio && (mode == AudioOutputMode.All || allowFallback);
+
         private static void TryAddGameAudioSource(string windowSpec, float volume)
         {
             try
@@ -4213,18 +4230,28 @@ namespace Segra.Backend.Recorder
             }
             catch (Exception ex)
             {
-                Log.Warning($"Game audio capture not available: {ex.Message}. Recording the selected output devices instead.");
+                Log.Warning(ex, "Game audio source unavailable");
             }
         }
 
         private static void OnGameAudioHooked(ApplicationAudioCapture capture)
         {
+            UpdateGameAudioStatus(capture, "game");
             Log.Information($"Game audio captured from {capture.HookedExecutable}");
         }
 
         private static void OnGameAudioUnhooked(ApplicationAudioCapture capture)
         {
+            UpdateGameAudioStatus(capture, "waiting");
             Log.Information("Game audio capture lost its process");
+        }
+
+        private static void UpdateGameAudioStatus(ApplicationAudioCapture capture, string status)
+        {
+            if (_isStoppingOrStopped || capture != _gameAudioSource ||
+                AppState.Instance.Recording is not { } recording || recording.OutputAudio == status) return;
+            recording.OutputAudio = status;
+            _ = Task.Run(() => SendStateToFrontend("Game audio status"));
         }
 
         private static void StartGameCaptureHookTimeoutTimer()

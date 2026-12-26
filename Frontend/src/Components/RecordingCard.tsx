@@ -174,14 +174,9 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
   }, [previewEnabled]);
 
   useEffect(() => {
-    if (preRecording) {
-      if (timerRef.current) timerRef.current.textContent = '00:00';
-      return;
-    }
-
-    if (!recording?.startTime) return;
-
-    const startTime = new Date(recording.startTime).getTime();
+    const origin = preRecording?.detectedAt ?? recording?.startTime;
+    if (!origin) return;
+    const startTime = new Date(origin).getTime();
 
     const updateElapsedTime = () => {
       if (!timerRef.current) return;
@@ -414,6 +409,11 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
           )}
         </div>
 
+        {preRecording && (
+          <p className="relative z-10 mb-1 text-xs text-warning" role="status">
+            No recording yet
+          </p>
+        )}
         {/* Recording Details */}
         <div className="flex items-center text-gray-400 text-sm relative z-10">
           <div className="flex items-center max-w-[105%]">
@@ -423,6 +423,22 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
             <p className="truncate ml-2">{preRecording ? preRecording.game : recording?.game}</p>
           </div>
         </div>
+
+        {!preRecording && recording?.outputAudio && (
+          <p
+            className={`relative z-10 mt-1 text-xs ${['fallback', 'waiting', 'none'].includes(recording.outputAudio) ? 'text-warning' : 'text-gray-400'}`}
+          >
+            {
+              {
+                game: 'Game audio connected',
+                desktop: 'Desktop audio selected',
+                fallback: 'Desktop audio fallback active',
+                waiting: 'Waiting for game audio',
+                none: 'No output audio source',
+              }[recording.outputAudio]
+            }
+          </p>
+        )}
 
         {!preRecording && (recording?.captureUnavailable || recording?.replayUnavailable) && (
           <div className="relative z-10 mt-1 text-xs text-warning" role="status">

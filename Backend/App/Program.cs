@@ -272,6 +272,7 @@ namespace Segra.Backend.App
                     _ = PresetsService.ApplyVideoPreset("high");
                     // On for new installs only; existing users keep it off until they turn it on
                     Settings.Instance.ClipStreamCopy = true;
+                    Settings.Instance.AllowDesktopAudioFallback = false;
                     _ = PresetsService.ApplyClipPreset("standard");
                 }
 

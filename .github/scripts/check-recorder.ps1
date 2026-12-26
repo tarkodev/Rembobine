@@ -7,6 +7,32 @@ foreach ($name in '_bufferOutput','_output','_obsContext') {
     if ($recorder.GetField($name,$flags).GetValue($null)) { throw 'Real recorder in test process' }
 }
 
+$route = $recorder.GetMethod('UseDesktopAudio',$flags)
+$mode = Get-BackendType 'Core.Models.AudioOutputMode'
+foreach ($choice in [Enum]::GetValues($mode)) {
+    foreach ($connected in $false,$true) {
+        foreach ($allow in $false,$true) {
+            $when = !$connected -and ($choice -eq $mode::All -or $allow)
+            if ($route.Invoke($null,@($choice,$connected,$allow)) -ne $when) { throw 'Incorrect desktop fallback policy' }
+        }
+    }
+}
+$history = [Activator]::CreateInstance((Get-BackendType 'Media.LiveThumbnailService+History'))
+$frame = [byte[]]@(1,2,3)
+foreach ($now in 0,15000,30000,45000) { $history.Observe($frame,[NullString]::Value,$now) }
+if ($history.Issue -ne 'unchanged' -or $history.Seconds -ne 45) { throw 'Identical preview warning missing' }
+$history.Observe([byte[]]@(1,2,4),[NullString]::Value,60000)
+if ($history.Issue -or $history.Seconds) { throw 'A moving preview still raised an alert' }
+$history.Observe($null,'black',75000)
+$history.Observe($null,'black',90000)
+if ($history.Issue -ne 'black' -or $history.Seconds -ne 15 -or $history.Image) { throw 'Stale image or dark preview time' }
+$history.Observe($null,'unavailable',105000)
+if ($history.Seconds -or $history.Issue -ne 'unavailable') { throw 'Missing source mistaken for dark preview' }
+$history.Observe($frame,[NullString]::Value,120000)
+$history.Observe($frame,[NullString]::Value,240000)
+if ($history.Issue -or $history.Seconds) { throw 'Hidden card time counted as a frozen preview' }
+Write-Output 'Capture preview state, sampled durations and the desktop audio fallback matrix passed.'
+
 # A stopped output may have a normal-looking index. Leave its source out of the
 # catalog and copy its own markers only to a fully validated recovery.
 $unverified = Join-Path $game 'force-stopped.mp4'

@@ -292,26 +292,38 @@ export default function Menu({ selectedMenu, onSelectMenu }: MenuProps) {
         </AnimatePresence>
         <div className="flex flex-col items-center gap-2 z-50">
           {runningGame && !recording && !preRecording && !appState.isFinishingRecording && (
-            <Button
-              variant="primary"
-              className="w-full h-12"
-              title={runningGame.name}
-              disabled={!hasLoadedObs || buttonCooldown}
-              onClick={() => {
-                setButtonCooldown(true);
-                setTimeout(() => setButtonCooldown(false), 1000);
-                sendMessageToBackend('StartRunningGame', { Pid: runningGame.pid });
-              }}
-            >
-              <GameIcon
-                key={runningGame.pid}
-                name={runningGame.name}
-                iconId={runningGame.icon}
-                customIcon={runningGame.customIcon}
-                size={20}
-              />
-              Display Game
-            </Button>
+            <>
+              {(runningGame.paused || runningGame.waitingForWindow) && (
+                <p className="text-center text-xs text-warning" role="status">
+                  <span className="block truncate max-w-48">{runningGame.name}</span>
+                  {runningGame.paused ? 'Auto-recording paused' : 'No game window found'}
+                </p>
+              )}
+              <Button
+                variant="primary"
+                className="w-full h-12"
+                title={runningGame.name}
+                disabled={!hasLoadedObs || buttonCooldown}
+                onClick={() => {
+                  setButtonCooldown(true);
+                  setTimeout(() => setButtonCooldown(false), 1000);
+                  sendMessageToBackend('StartRunningGame', { Pid: runningGame.pid });
+                }}
+              >
+                <GameIcon
+                  key={runningGame.pid}
+                  name={runningGame.name}
+                  iconId={runningGame.icon}
+                  customIcon={runningGame.customIcon}
+                  size={20}
+                />
+                {runningGame.paused
+                  ? 'Resume Game'
+                  : runningGame.waitingForWindow
+                    ? 'Retry Game'
+                    : 'Display Game'}
+              </Button>
+            </>
           )}
           <Button
             variant="primary"
@@ -331,7 +343,7 @@ export default function Menu({ selectedMenu, onSelectMenu }: MenuProps) {
             {appState.recording || appState.preRecording ? (
               <>
                 <OctagonX className="w-4 h-4" />
-                Stop
+                {appState.preRecording ? 'Cancel' : 'Stop'}
               </>
             ) : (
               <>

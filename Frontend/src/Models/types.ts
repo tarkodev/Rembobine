@@ -107,6 +107,8 @@ export interface State {
   gpuVendor: GpuVendor;
   integratedGpuVendors: GpuVendor[];
   runningGame?: {
+    paused?: boolean;
+    waitingForWindow?: boolean;
     pid: number;
     name: string;
     icon?: string | null;
@@ -199,6 +201,7 @@ export interface Recording {
   endTime: Date;
   game: string;
   filePath?: string;
+  outputAudio?: 'desktop' | 'fallback' | 'game' | 'waiting' | 'none';
   captureUnavailable?: boolean;
   replayUnavailable?: boolean;
   isUsingGameHook: boolean;
@@ -208,6 +211,7 @@ export interface Recording {
 }
 
 export interface PreRecording {
+  detectedAt?: string;
   game: string;
   status: string;
   coverImageId?: string;
@@ -484,6 +488,8 @@ export interface Settings {
   discordRichPresencePromptPending: boolean; // backend-owned, mirrored only
   enableSeparateAudioTracks: boolean; // Advanced: per-source audio tracks
   audioOutputMode: AudioOutputMode;
+  allowDesktopAudioFallback: boolean;
+  bookmarkSounds: boolean;
   applicationAudioCaptures: AppAudioCapture[]; // Apps captured as separate app audio
   webcamEnabled: boolean;
   webcamDeviceId: string | null;
@@ -612,6 +618,8 @@ export const initialSettings: Settings = {
   discordRichPresencePromptPending: false,
   enableSeparateAudioTracks: false,
   audioOutputMode: 'All',
+  allowDesktopAudioFallback: false,
+  bookmarkSounds: true,
   applicationAudioCaptures: [],
   webcamEnabled: false,
   webcamDeviceId: null,

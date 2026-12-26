@@ -26,6 +26,7 @@ export const RECORDING_SETTING_GROUPS = {
     'outputDevices',
     'enableSeparateAudioTracks',
     'audioOutputMode',
+    'allowDesktopAudioFallback',
     'applicationAudioCaptures',
   ],
   gameIntegrations: ['gameIntegrations'],

@@ -76,7 +76,13 @@ export default function AudioDevicesSection({
   const showAppAudio = appState.platform !== 'linux' && audioOutputMode !== 'All';
   const appAudioCaptures = showAppAudio ? settings.applicationAudioCaptures : [];
   const totalSourceCount =
-    combinedSelectedIds.length + implicitOutputCount + appAudioCaptures.length;
+    selectedInputIds.length +
+    Math.max(
+      implicitOutputCount + appAudioCaptures.length,
+      audioOutputMode === 'All' || settings.allowDesktopAudioFallback
+        ? selectedOutputIds.length
+        : 0,
+    );
   const [runningApps, setRunningApps] = useState<RunningApp[] | null>(null);
   const [savedAppIcons, setSavedAppIcons] = useState<Record<string, string | null>>({});
   const isSameExe = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -475,7 +481,7 @@ export default function AudioDevicesSection({
           {
             value: 'GameOnly' as AudioOutputMode,
             label: 'Game Only',
-            description: "Only the game's own sound.",
+            description: 'Game sound plus any apps you explicitly add below.',
             icons: <Gamepad2 className="h-4 w-4" />,
           },
           {
@@ -512,13 +518,31 @@ export default function AudioDevicesSection({
       </div>
 
       <div className={showAppAudio ? '' : 'hidden'}>
+        <label className="flex items-start gap-3 cursor-pointer mt-4 p-3 rounded-lg bg-base-200 border border-base-400">
+          <input
+            type="checkbox"
+            name="allowDesktopAudioFallback"
+            className="checkbox checkbox-primary checkbox-sm mt-0.5"
+            checked={settings.allowDesktopAudioFallback}
+            onChange={(e) => updateSettings({ allowDesktopAudioFallback: e.target.checked })}
+          />
+          <div>
+            <div className="font-semibold">Allow desktop audio as a fallback</div>
+            <p
+              className={`mt-1 text-sm ${settings.allowDesktopAudioFallback ? 'text-warning' : 'opacity-75'}`}
+            >
+              {settings.allowDesktopAudioFallback
+                ? 'Display recordings and the always-on buffer include the selected output devices. They may also be used if the game audio source cannot start.'
+                : 'Desktop audio stays off, even for display recordings and the always-on buffer. Without a game source, only selected microphones are recorded.'}
+            </p>
+          </div>
+        </label>
         <label className="label mt-4">
           <span className="label-text text-base-content">App Audio</span>
         </label>
         <div className="text-sm opacity-70 mb-2">
           Records these apps together with the game's audio, each on its own track when Separate
-          Audio Tracks is on. Display recordings already include all desktop audio, so apps are not
-          added there.
+          Audio Tracks is on. Display recordings skip these app sources.
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {appAudioCaptures.map((app) => (

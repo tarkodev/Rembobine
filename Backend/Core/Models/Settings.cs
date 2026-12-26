@@ -874,6 +874,9 @@ namespace Segra.Backend.Core.Models
         [JsonPropertyName("recordingStartSoundMode")]
         public RecordingSoundMode RecordingStartSoundMode { get; set; } = RecordingSoundMode.ManualOnly;
 
+        [JsonPropertyName("bookmarkSounds")]
+        public bool BookmarkSounds { get; set; } = true;
+
         [JsonPropertyName("recordingStopSoundMode")]
         public RecordingSoundMode RecordingStopSoundMode { get; set; } = RecordingSoundMode.ManualOnly;
 
@@ -975,6 +978,10 @@ namespace Segra.Backend.Core.Models
                 }
             }
         }
+
+        // Keep the historical behavior for profiles that predate this choice.
+        [JsonPropertyName("allowDesktopAudioFallback")]
+        public bool AllowDesktopAudioFallback { get; set; } = true;
 
         [JsonPropertyName("audioOutputMode")]
         public AudioOutputMode AudioOutputMode
@@ -1283,6 +1290,9 @@ namespace Segra.Backend.Core.Models
 
     internal class PreRecording
     {
+        [JsonPropertyName("detectedAt")]
+        public DateTime DetectedAt { get; init; } = DateTime.UtcNow;
+
         [JsonPropertyName("game")]
         public required string Game { get; set; }
 
@@ -1329,6 +1339,9 @@ namespace Segra.Backend.Core.Models
 
         [JsonPropertyName("pid")]
         public int? Pid { get; set; }
+
+        [JsonPropertyName("outputAudio")]
+        public string? OutputAudio { get; set; }
 
         [JsonPropertyName("captureUnavailable")]
         public bool CaptureUnavailable { get; set; }

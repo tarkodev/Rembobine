@@ -32,14 +32,27 @@ export async function checkLiveEditor(page, session) {
   await receive("RecoveryResult", { recoveryId: file.recoveryId, success: true });
   await page.locator("dialog .modal-header").waitFor({ state: "detached" });
 
+  const game = { pid:1234, name:"Test game", waitingForWindow:true };
+  await receive("State", { hasLoadedObs:true, runningGame:game, preRecording:null, recording:null });
+  await page.getByText("No game window found").waitFor();
+  await button("Retry Game").click();
+  assert.equal((await sent("StartRunningGame")).Pid,game.pid);
+  await receive("State",{runningGame:{...game,paused:true}});
+  await page.getByText("Auto-recording paused").waitFor();
+  await button("Resume Game").waitFor();
+  await receive("State",{runningGame:null,preRecording:{game:game.name, status:"Waiting for window", detectedAt:new Date().toISOString()}});
+  await page.getByText("No recording yet").waitFor();
+  await button("Cancel").waitFor();
+  await receive("State",{preRecording:null});
   const recording = { game: "Live example", fileName: "live", filePath: "X:/live.mp4",
     startTime: new Date().toISOString(), bookmarks: [], isUsingGameHook: true };
   await receive("State", { recording, content: [session] });
   const rec = page.getByText("REC", { exact: true });
   await rec.waitFor();
-  await receive("State", { recording: {...recording, captureUnavailable:true, replayUnavailable:true}, content: [session] });
+  await receive("State", { recording: {...recording, captureUnavailable:true, replayUnavailable:true, outputAudio:"fallback"}, content: [session] });
   await page.getByText("Session active. Replay unavailable.").waitFor();
   await page.getByText(/Game video lost/).waitFor();
+  await page.getByText("Desktop audio fallback active").waitFor();
   await receive("State", { recording, content:[session] });
   await page.getByText(/Game video lost/).waitFor({state:"detached"});
   await receive("ReplayBufferSaveStarted",{ queued:true });
@@ -50,6 +63,12 @@ export async function checkLiveEditor(page, session) {
   await page.getByText(/Preview is black/).waitFor();
   await receive("LiveThumbnailReady", { filePath: recording.filePath, available: true });
   await page.getByText(/Preview is black/).waitFor({state:"detached"});
+  await receive("LiveThumbnailReady", {filePath:recording.filePath, available:true, issue:"unchanged", seconds:45});
+  await page.getByText(/Sampled previews are identical over 45 s/).waitFor();
+  await receive("LiveThumbnailReady", {filePath:recording.filePath, available:false, issue:"black", seconds:60});
+  await page.getByText(/Sampled previews are near black over 60 s/).waitFor();
+  await button("Hide for this session").click();
+  await page.getByText(/Sampled previews/).waitFor({state:"detached"});
   await rec.click();
   const first = await sent("OpenRecordingSnapshot");
   await receive("RecordingSnapshotFailed", {requestId: first.requestId, message:"Not enough complete frames"});

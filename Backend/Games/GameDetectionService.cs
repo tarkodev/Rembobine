@@ -28,6 +28,12 @@ namespace Segra.Backend.Games
         // Written only by the process watcher, including its initial snapshot.
         private static readonly Dictionary<int, RunningGame> _runningGames = new();
 
+        // After a timeout, wait for a usable window instead of repeatedly holding
+        // the recorder lock for a minute for each headless copy of this executable.
+        private static readonly ConcurrentDictionary<string, byte> _waitingForWindow = new(StringComparer.OrdinalIgnoreCase);
+        internal static void WindowTimedOut(string exePath) => _waitingForWindow[PathUtils.Normalize(exePath)] = 0;
+        internal static void WindowFound(string exePath) => _waitingForWindow.TryRemove(PathUtils.Normalize(exePath), out _);
+
         // A foreground change can retry a failed capture, but a manual stop belongs to the
         // lifetime of the game process. Keep separate entries when several games are open.
         private static readonly ConcurrentDictionary<int, DateTime?> _manuallyStoppedGames = new();
@@ -130,7 +136,12 @@ namespace Segra.Backend.Games
             foreach (int pid in _runningGames.Keys.Where(pid => !livePids.Contains(pid)).ToArray())
                 _runningGames.Remove(pid);
             // Check the current policy so changing Never takes effect while the process is open.
-            AppState.Instance.RunningGame = _runningGames.Values.LastOrDefault(CanDisplayGame);
+            var active = _runningGames.Values.LastOrDefault(CanDisplayGame);
+            AppState.Instance.RunningGame = active == null ? null : active with
+            {
+                Paused = IsAutoRecordingPaused(active.Pid, active.ExePath),
+                WaitingForWindow = _waitingForWindow.ContainsKey(PathUtils.Normalize(active.ExePath))
+            };
         }
 
         private static bool CanDisplayGame(RunningGame game) =>
@@ -569,8 +580,11 @@ namespace Segra.Backend.Games
                     && GameSettingsService.FindForExePath(exePath)?.Record != false)
                 {
                     // A pending catalog game only hands off to its own executables.
-                    var pendingEntry = GameUtils.ResolveEntryFromExePath(preRecording.Exe ?? "");
-                    if (pendingEntry == null || pendingEntry == GameUtils.ResolveEntryFromExePath(exePath))
+                    string pendingExe = preRecording.Exe ?? "";
+                    var pendingEntry = GameUtils.ResolveEntryFromExePath(pendingExe);
+                    if (string.Equals(pendingExe, exePath, StringComparison.OrdinalIgnoreCase)
+                        || (pendingEntry != null && pendingEntry == GameUtils.ResolveEntryFromExePath(exePath))
+                        || (GameSettingsService.FindForExePath(pendingExe) is { } customGame && customGame == GameSettingsService.FindForExePath(exePath)))
                     {
                         preRecording.Exe = exePath;
                         OBSService.UpdateGameCaptureWindow(exePath);
@@ -642,7 +656,7 @@ namespace Segra.Backend.Games
             string gameName = ExtractGameName(exePath);
             string? coverImageId = GameUtils.GetCoverImageIdFromExePath(exePath);
 
-            AppState.Instance.PreRecording = new PreRecording { Game = gameName, Status = "Waiting to start", CoverImageId = coverImageId, Pid = pid, Exe = exePath };
+            AppState.Instance.PreRecording = new PreRecording { Game = gameName, Status = "Game detected", CoverImageId = coverImageId, Pid = pid, Exe = exePath };
 #if WINDOWS
             _ = Task.Run(() => OBSService.StartRecording(gameName, exePath, pid: pid, userInitiated: userInitiated));
 #else
@@ -704,6 +718,13 @@ namespace Segra.Backend.Games
             if (string.IsNullOrEmpty(exePath) || AppState.Instance.Recording != null || AppState.Instance.PreRecording != null) return false;
 
             if (IsAutoRecordingPaused(pid, exePath)) return false;
+#if WINDOWS
+            if (_waitingForWindow.ContainsKey(PathUtils.Normalize(exePath)))
+            {
+                if (!Windows.Display.WindowUtils.HasGameWindow(pid)) return false;
+                WindowFound(exePath);
+            }
+#endif
 
             // 1. Check the unified per-game settings list (replaces whitelist/blacklist).
             // Record == true forces recording, Record == false prevents it, null falls through to auto-record.

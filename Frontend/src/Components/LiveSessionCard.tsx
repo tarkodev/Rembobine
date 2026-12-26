@@ -26,7 +26,8 @@ export default function LiveSessionCard({
     filePath ? getLiveThumbnail(filePath) : undefined,
   );
   const [thumbnailLoaded, setThumbnailLoaded] = useState(() => !!thumbnailUrl);
-  const [noPicture, setNoPicture] = useState(false);
+  const [previewWarning, setPreviewWarning] = useState('');
+  const [ignored, setIgnored] = useState<string>();
   const card = useRef<HTMLDivElement>(null);
   const { opening, openSnapshot, failure } = useRecordingSnapshot();
   const { setSelectedVideo } = useSelectedVideo();
@@ -55,6 +56,8 @@ export default function LiveSessionCard({
   useEffect(() => {
     if (!filePath || !card.current) return;
     let visible = false;
+    setPreviewWarning('');
+    setThumbnailLoaded(!!getLiveThumbnail(filePath));
     const update = () => {
       if (visible && !document.hidden && !isFinishing)
         sendMessageToBackend('RefreshLiveThumbnail', { filePath });
@@ -68,8 +71,19 @@ export default function LiveSessionCard({
     const handleMessage = (event: CustomEvent) => {
       const { method, content } = event.detail;
       if (method !== 'LiveThumbnailReady' || content.filePath !== filePath) return;
+      const span = content.seconds > 0 ? ` over ${content.seconds} s` : '';
+      setPreviewWarning(
+        content.issue === 'unchanged'
+          ? `Sampled previews are identical${span}.`
+          : content.issue === 'black'
+            ? `Sampled previews are near black${span}.`
+            : content.issue === 'unavailable'
+              ? `Preview unavailable${span}.`
+              : content.available === false
+                ? 'Preview is black or unavailable.'
+                : '',
+      );
       if (content.available === false) {
-        setNoPicture(true);
         setThumbnailLoaded(false);
         setLiveThumbnail(filePath);
         setThumbnailUrl(undefined);
@@ -110,7 +124,6 @@ export default function LiveSessionCard({
             onLoad={() => {
               if (filePath) setLiveThumbnail(filePath, thumbnailUrl);
               setThumbnailLoaded(true);
-              setNoPicture(false);
             }}
             onError={() => {
               setThumbnailLoaded(false);
@@ -125,12 +138,22 @@ export default function LiveSessionCard({
             REC
           </span>
         )}
-        {noPicture && !isFinishing && !opening && !failure && (
+        {previewWarning && ignored !== filePath && !isFinishing && !opening && !failure && (
           <div
             className="absolute inset-x-0 bottom-0 bg-black/85 p-2 text-center text-sm text-warning"
             role="status"
           >
-            Preview is black or unavailable. Check the capture source.
+            <p>{previewWarning} Check the capture source.</p>
+            <button
+              type="button"
+              className="text-xs underline text-gray-200"
+              onClick={(event) => {
+                event.stopPropagation();
+                setIgnored(filePath);
+              }}
+            >
+              Hide for this session
+            </button>
           </div>
         )}
         {failure && (

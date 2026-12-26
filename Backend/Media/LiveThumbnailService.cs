@@ -18,32 +18,62 @@ namespace Segra.Backend.Media
 
         private static readonly object _lock = new();
         private static string? _filePath;
-        private static byte[]? _jpeg;
-#if WINDOWS
+        private static History _history = new();
         private static long _lastCheck;
+#if WINDOWS
         private static int _refreshing;
 #endif
 
+        private readonly record struct Sample(byte[]? Jpeg, string? Issue);
+
+        // A missing thumbnail, a dark sample and an unchanged image mean different
+        // things. They are hints for the user, never reasons to discard video.
+        internal sealed class History
+        {
+            public byte[]? Image { get; private set; }
+            public string? Issue { get; private set; }
+            public int Seconds { get; private set; }
+            private long _since;
+            private long? _previous;
+            private string? _lastIssue;
+
+            public void Observe(byte[]? jpeg, string? issue, long now)
+            {
+                if (_previous == null || now - _previous > 35000 || issue != _lastIssue
+                    || !jpeg.AsSpan().SequenceEqual(Image)) _since = now;
+                Image = jpeg;
+                _previous = now;
+                _lastIssue = issue;
+                Seconds = (int)Math.Max(0, (now - _since) / 1000);
+                Issue = issue ?? (Seconds >= 45 ? "unchanged" : null);
+            }
+        }
+
         public static void OnRecordingStarted(Recording recording)
         {
-            if (recording.FilePath is not string filePath)
-                return;
-
+            if (recording.FilePath is not string filePath) return;
             lock (_lock)
             {
                 _filePath = filePath;
-                _jpeg = null;
-#if WINDOWS
+                _history = new();
                 _lastCheck = Environment.TickCount64;
-#endif
             }
             _ = Task.Run(() => CaptureLoop(recording, filePath));
+        }
+
+        public static void OnRecordingStopped()
+        {
+            lock (_lock)
+            {
+                _filePath = null;
+                _history = new();
+            }
         }
 
         public static byte[]? Get(string filePath)
         {
             lock (_lock)
-                return _filePath != null && LiveMp4.SamePath(_filePath, filePath) ? _jpeg : null;
+                return _filePath != null && LiveMp4.SamePath(_filePath, filePath) ? _history.Image : null;
         }
 
         public static void Refresh(string path)
@@ -58,17 +88,7 @@ namespace Segra.Backend.Media
             }
             _ = Task.Run(async () =>
             {
-                try
-                {
-                    if (!ReferenceEquals(AppState.Instance.Recording, recording)) return;
-                    byte[]? jpeg = await TryCapture(filePath);
-                    lock (_lock)
-                    {
-                        if (!ReferenceEquals(AppState.Instance.Recording, recording) || _filePath != filePath) return;
-                        _jpeg = jpeg;
-                    }
-                    await MessageService.SendFrontendMessage("LiveThumbnailReady", new { filePath, available = jpeg != null });
-                }
+                try { await Capture(recording, filePath, reportFailure: true); }
                 finally { Interlocked.Exchange(ref _refreshing, 0); }
             });
 #endif
@@ -76,43 +96,45 @@ namespace Segra.Backend.Media
 
         private static async Task CaptureLoop(Recording recording, string filePath)
         {
-            // A black loading screen is retried every 500 ms for the first 10 s, then every 5 s
-            for (int attempt = 0; ReferenceEquals(AppState.Instance.Recording, recording); attempt++)
+            // Give loading screens ten seconds. After that, a dark screen must
+            // not keep scheduling full-resolution GPU readbacks in the tray.
+            for (int attempt = 0; attempt <= 20; attempt++)
             {
-                byte[]? jpeg = await TryCapture(filePath);
-                if (jpeg != null)
-                {
-                    lock (_lock)
-                    {
-                        if (_filePath == null || !LiveMp4.SamePath(_filePath, filePath))
-                            return;
-                        _jpeg = jpeg;
-                    }
-                    await MessageService.SendFrontendMessage("LiveThumbnailReady", new { filePath });
-                    return;
-                }
-                if (attempt == 20)
-                    await MessageService.SendFrontendMessage("LiveThumbnailReady", new { filePath, available = false });
-                lock (_lock) { if (_jpeg != null) return; }
-                await Task.Delay(attempt < 20 ? 500 : 5000);
+                if (await Capture(recording, filePath, reportFailure: attempt == 20)) return;
+                if (attempt < 20) await Task.Delay(500);
             }
         }
 
+        private static async Task<bool> Capture(Recording recording, string filePath, bool reportFailure)
+        {
+            if (!ReferenceEquals(AppState.Instance.Recording, recording)) return true;
+            var sample = await TryCapture(filePath);
+            string? issue;
+            int seconds;
+            lock (_lock)
+            {
+                if (!ReferenceEquals(AppState.Instance.Recording, recording) || _filePath != filePath) return true;
+                _history.Observe(sample.Jpeg, sample.Issue, Environment.TickCount64);
+                (issue, seconds) = (_history.Issue, _history.Seconds);
+            }
+            if (sample.Jpeg != null || reportFailure)
+                await MessageService.SendFrontendMessage("LiveThumbnailReady",
+                    new { filePath, available = sample.Jpeg != null, issue, seconds });
+            return sample.Jpeg != null;
+        }
+
 #if WINDOWS
-        private static Task<byte[]?> TryCapture(string filePath)
+        private static Task<Sample> TryCapture(string filePath)
         {
             var screenshot = OBSService.TakeCanvasScreenshot();
-            if (screenshot == null || IsBlack(screenshot.Pixels))
-                return Task.FromResult<byte[]?>(null);
-
+            if (screenshot == null) return Task.FromResult(new Sample(null, "unavailable"));
+            if (IsBlack(screenshot.Pixels)) return Task.FromResult(new Sample(null, "black"));
             try
             {
-                return Task.FromResult<byte[]?>(EncodeJpeg(screenshot.Pixels, (int)screenshot.Width, (int)screenshot.Height));
+                var image = EncodeJpeg(screenshot.Pixels, (int)screenshot.Width, (int)screenshot.Height);
+                return Task.FromResult(new Sample(image, null));
             }
-            catch
-            {
-                return Task.FromResult<byte[]?>(null);
-            }
+            catch { return Task.FromResult(new Sample(null, "unavailable")); }
         }
 
         // True when no sampled pixel is brighter than near-black
@@ -160,19 +182,20 @@ namespace Segra.Backend.Media
         }
 #else
         // No GDI+ off Windows, so the frame is read back from the file being written
-        private static async Task<byte[]?> TryCapture(string filePath)
+        private static async Task<Sample> TryCapture(string filePath)
         {
             if (LiveMp4.TryBuild(filePath) is not { Duration: var complete })
-                return null;
+                return new(null, "unavailable");
 
             try
             {
                 // Seeking past the fully written fragments lands on the partial tail, which does not decode
-                return await FFmpegService.GenerateLiveThumbnail(filePath, Math.Max(0, complete.TotalSeconds - 1), Width);
+                var result = await FFmpegService.GenerateLiveThumbnail(filePath, Math.Max(0, complete.TotalSeconds - 1), Width);
+                return new(result, result == null ? "unavailable" : null);
             }
             catch (Exception)
             {
-                return null;
+                return new(null, "unavailable");
             }
         }
 #endif

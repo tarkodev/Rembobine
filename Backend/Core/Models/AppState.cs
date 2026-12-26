@@ -21,7 +21,7 @@ namespace Segra.Backend.Core.Models
     }
 
     internal sealed record RunningGame(int Pid, string Name, string? Icon, string? CustomIcon,
-        [property: JsonIgnore] string ExePath);
+        [property: JsonIgnore] string ExePath, bool Paused = false, bool WaitingForWindow = false);
 
     internal class AppState : IDisposable
     {

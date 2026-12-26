@@ -206,9 +206,8 @@ namespace Segra.Backend.Windows.Display
                     return false;
                 }
 
-                string? executableFileName = preRecording?.Exe;
-
-                Log.Information($"Captured dimensions not available, attempting to find window for: {executableFileName}");
+                string? executableFileName = preRecording.Exe;
+                if (attempt == 1) Log.Information("Waiting for a game window for {Exe}", executableFileName);
 
                 // Check for captured dimensions on each attempt
                 if (OBSService.CapturedWindowWidth.HasValue && OBSService.CapturedWindowHeight.HasValue)
@@ -224,6 +223,7 @@ namespace Segra.Backend.Windows.Display
                 if (targetWindow != IntPtr.Zero)
                 {
                     TrackPreRecordingWindowPid(targetWindow);
+                    SetWaitingStatus("Checking window");
                     return GetWindowDimensionsByWindowHandle(targetWindow, executableFileName, attempt, cancel, out width, out height);
                 }
 
@@ -233,6 +233,8 @@ namespace Segra.Backend.Windows.Display
                 }
             }
 
+            if (AppState.Instance.PreRecording?.Exe is string missing && !cancel.IsCancellationRequested)
+                GameDetectionService.WindowTimedOut(missing);
             Log.Warning($"Could not find window for executable after {maxAttempts} seconds: {AppState.Instance.PreRecording?.Exe}");
             return false;
         }
@@ -275,6 +277,26 @@ namespace Segra.Backend.Windows.Display
             return IntPtr.Zero;
         }
 
+        internal static void SetWaitingStatus(string status)
+        {
+            if (AppState.Instance.PreRecording is not { } pending || pending.Status == status) return;
+            pending.Status = status;
+            _ = App.MessageService.SendStateToFrontend("Game window status");
+        }
+
+        internal static bool HasGameWindow(int pid)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                return TryFindWindowForProcess(process, 2) != IntPtr.Zero;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                return false;
+            }
+        }
+
         private static IntPtr TryFindWindow(string? executableFileName, int attempt)
         {
             if (string.IsNullOrEmpty(executableFileName))
@@ -294,13 +316,18 @@ namespace Segra.Backend.Windows.Display
 
                 if (attempt == 1) Log.Information($"Found {processes.Length} process(es) with name {executableFileName}");
 
-                foreach (var process in processes)
+                try
                 {
-                    IntPtr targetWindow = TryFindWindowForProcess(process, attempt);
-                    if (targetWindow != IntPtr.Zero)
+                    var requested = AppState.Instance.PreRecording?.Pid;
+                    foreach (var process in processes.OrderByDescending(p => p.Id == requested))
                     {
-                        return targetWindow;
+                        IntPtr targetWindow = TryFindWindowForProcess(process, attempt);
+                        if (targetWindow != IntPtr.Zero) return targetWindow;
                     }
+                }
+                finally
+                {
+                    foreach (var process in processes) process.Dispose();
                 }
 
                 if (attempt % 5 == 0) Log.Information($"Attempt {attempt}: No valid window found in any of {processes.Length} processes, will retry...");

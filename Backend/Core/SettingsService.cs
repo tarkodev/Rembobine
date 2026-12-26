@@ -427,6 +427,12 @@ namespace Segra.Backend.Core
                 hasChanges = true;
             }
 
+            if (settings.BookmarkSounds != updatedSettings.BookmarkSounds)
+            {
+                settings.BookmarkSounds = updatedSettings.BookmarkSounds;
+                hasChanges = true;
+            }
+
             if (settings.RecordingStartSoundMode != updatedSettings.RecordingStartSoundMode)
             {
                 Log.Information($"RecordingStartSoundMode changed from '{settings.RecordingStartSoundMode}' to '{updatedSettings.RecordingStartSoundMode}'");
@@ -514,6 +520,12 @@ namespace Segra.Backend.Core
             {
                 Log.Information($"EnableSeparateAudioTracks changed from '{settings.EnableSeparateAudioTracks}' to '{updatedSettings.EnableSeparateAudioTracks}'");
                 settings.EnableSeparateAudioTracks = updatedSettings.EnableSeparateAudioTracks;
+                hasChanges = true;
+            }
+
+            if (settings.AllowDesktopAudioFallback != updatedSettings.AllowDesktopAudioFallback)
+            {
+                settings.AllowDesktopAudioFallback = updatedSettings.AllowDesktopAudioFallback;
                 hasChanges = true;
             }
 

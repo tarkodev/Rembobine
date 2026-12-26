@@ -413,7 +413,8 @@ namespace Segra.Backend.Windows.Input
 
         private static void PlayBookmarkSound()
         {
-            PlatformServices.Sound.Play(Properties.Resources.bookmark, Settings.Instance.SoundEffectsVolume);
+            if (Settings.Instance.BookmarkSounds)
+                PlatformServices.Sound.Play(Properties.Resources.bookmark, Settings.Instance.SoundEffectsVolume);
         }
     }
 }
