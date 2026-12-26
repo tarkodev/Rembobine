@@ -52,6 +52,25 @@ if ($IsWindows) {
     } finally { $preview::OnRecordingStopped() }
     Write-Output 'Preview toggle, stale visibility guards and subscription-free hidden state passed.'
 }
+if ($IsWindows) {
+    $watch = Get-BackendType 'Games.GameDetectionService'
+    $pending = $watch.GetField('_waitingForWindow',$flags).GetValue($null)
+    $offer = $watch.GetMethod('WaitForGameWindow',$flags)
+    $take = $watch.GetMethod('TakeReadyGame',$flags)
+    $live = [Collections.Generic.HashSet[int]]::new()
+    foreach ($fake in 2147483601,2147483603,2147483605) {
+        [void]$live.Add($fake)
+        $offer.Invoke($null,@($fake,'X:/fixture/helper.exe'))
+    }
+    $started = [Diagnostics.Stopwatch]::StartNew()
+    if ($take.Invoke($null,@(,$live)) -or $pending.Count -ne 3 -or $state.PreRecording -or $started.Elapsed.TotalSeconds -ge 5) {
+        throw 'Windowless helpers reserved the recorder or blocked the poll'
+    }
+    $live.Clear()
+    if ($take.Invoke($null,@(,$live)) -or $pending.Count) {throw 'Exited helpers left stale window requests'}
+    'Windowless helper PIDs stayed independent and released without holding OBS.'
+}
+
 $signal = [Activator]::CreateInstance((Get-BackendType 'Recorder.BlackFrameMonitor'))
 foreach ($ms in 0,5000,10000) {
     if ($signal.Observe($true,$ms)) {throw 'Loading screen triggered an alert'}

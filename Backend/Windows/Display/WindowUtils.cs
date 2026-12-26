@@ -176,7 +176,7 @@ namespace Segra.Backend.Windows.Display
             return apps.Values.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         }
 
-        public static bool GetWindowDimensionsByPreRecordingExeOrPid(out uint width, out uint height, CancellationToken cancel)
+        public static bool GetWindowDimensionsByPreRecordingExeOrPid(out uint width, out uint height, CancellationToken cancel, bool waitForWindow = true)
         {
             width = 0;
             height = 0;
@@ -190,7 +190,9 @@ namespace Segra.Backend.Windows.Display
                 return true;
             }
 
-            const int maxAttempts = 60;
+            // An auto-start already had a window. If it disappeared between
+            // discovery and setup, return to the process scan without holding OBS.
+            int maxAttempts = waitForWindow ? 60 : 1;
             const int delayMs = 1000;
 
             for (int attempt = 1; attempt <= maxAttempts; attempt++)
@@ -224,7 +226,7 @@ namespace Segra.Backend.Windows.Display
                 {
                     TrackPreRecordingWindowPid(targetWindow);
                     SetWaitingStatus("Checking window");
-                    return GetWindowDimensionsByWindowHandle(targetWindow, executableFileName, attempt, cancel, out width, out height);
+                    return GetWindowDimensionsByWindowHandle(targetWindow, executableFileName, attempt, cancel, waitForWindow, out width, out height);
                 }
 
                 if (attempt < maxAttempts)
@@ -233,9 +235,8 @@ namespace Segra.Backend.Windows.Display
                 }
             }
 
-            if (AppState.Instance.PreRecording?.Exe is string missing && !cancel.IsCancellationRequested)
-                GameDetectionService.WindowTimedOut(missing);
-            Log.Warning($"Could not find window for executable after {maxAttempts} seconds: {AppState.Instance.PreRecording?.Exe}");
+            if (waitForWindow && !cancel.IsCancellationRequested)
+                Log.Warning("Could not find a window for {Exe} after {Attempts} attempts", AppState.Instance.PreRecording?.Exe, maxAttempts);
             return false;
         }
 
@@ -283,6 +284,25 @@ namespace Segra.Backend.Windows.Display
             pending.Status = status;
             _ = App.MessageService.SendStateToFrontend("Game window status");
         }
+
+        // One enumeration for all candidates. Do not query titles, copy pixels
+        // or keep a window handle alive while a process is still starting.
+        internal static List<int> FindReadyGames(IReadOnlySet<int> candidates)
+        {
+            List<int> ready = [];
+            EnumWindows((window, _) =>
+            {
+                GetWindowThreadProcessId(window, out uint pid);
+                if (candidates.Contains((int)pid) && !ready.Contains((int)pid) && IsUsableGameWindow(window))
+                    ready.Add((int)pid);
+                return ready.Count < candidates.Count;
+            }, IntPtr.Zero);
+            return ready;
+        }
+
+        private static bool IsUsableGameWindow(IntPtr window) =>
+            IsWindowVisible(window) && IsValidGameWindow(window) &&
+            GetClientRect(window, out var rect) && rect.Width > 100 && rect.Height > 100;
 
         internal static bool HasGameWindow(int pid)
         {
@@ -710,7 +730,7 @@ namespace Segra.Backend.Windows.Display
             return changedCells >= grid * grid / 4;
         }
 
-        private static bool GetWindowDimensionsByWindowHandle(IntPtr windowHandle, string? executableFileName, int windowHandleAttempts, CancellationToken cancel, out uint width, out uint height)
+        private static bool GetWindowDimensionsByWindowHandle(IntPtr windowHandle, string? executableFileName, int windowHandleAttempts, CancellationToken cancel, bool waitForWindow, out uint width, out uint height)
         {
             width = 0;
             height = 0;
@@ -774,6 +794,7 @@ namespace Segra.Backend.Windows.Display
                     windowHandle = TryFindWindow(executableFileName, stableWindowDimensionsAttempt);
                     if (windowHandle == IntPtr.Zero)
                     {
+                        if (!waitForWindow) return false;
                         cancel.WaitHandle.WaitOne(1000);
                         continue;
                     }
@@ -781,6 +802,7 @@ namespace Segra.Backend.Windows.Display
                     processStartedLongAgo = ProcessStartedLongAgo(windowHandle);
                 }
 
+                if (!waitForWindow && !IsUsableGameWindow(windowHandle)) return false;
                 if (!GetClientRect(windowHandle, out RECT rect))
                 {
                     Log.Warning($"Failed to get client rect for window handle {windowHandle}");

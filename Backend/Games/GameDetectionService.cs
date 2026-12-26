@@ -29,11 +29,59 @@ namespace Segra.Backend.Games
         // Written only by the process watcher, including its initial snapshot.
         private static readonly Dictionary<int, RunningGame> _runningGames = new();
 
-        // After a timeout, wait for a usable window instead of repeatedly holding
-        // the recorder lock for a minute for each headless copy of this executable.
-        private static readonly ConcurrentDictionary<string, byte> _waitingForWindow = new(StringComparer.OrdinalIgnoreCase);
-        internal static void WindowTimedOut(string exePath) => _waitingForWindow[PathUtils.Normalize(exePath)] = 0;
-        internal static void WindowFound(string exePath) => _waitingForWindow.TryRemove(PathUtils.Normalize(exePath), out _);
+#if WINDOWS
+        // PID ownership matters: several helpers can share the game's executable.
+        private static readonly ConcurrentDictionary<int, string> _waitingForWindow = new();
+        private static readonly Lock _startGameLock = new();
+
+        internal static void WaitForGameWindow(int pid, string exePath) => _waitingForWindow[pid] = exePath;
+
+        // Only the existing process poll consumes this queue. A launch, a focus
+        // event and the periodic foreground check can all offer the same PID.
+        private static KeyValuePair<int, string>? TakeReadyGame(HashSet<int> livePids)
+        {
+            if (_waitingForWindow.IsEmpty) return null;
+            if (AppState.Instance.Recording != null)
+            {
+                _waitingForWindow.Clear();
+                return null;
+            }
+
+            var candidates = new HashSet<int>();
+            foreach (var pending in _waitingForWindow)
+            {
+                if (livePids.Contains(pending.Key)) candidates.Add(pending.Key);
+                else if (!IsProcessRunning(pending.Key)) _waitingForWindow.TryRemove(pending);
+            }
+            if (candidates.Count == 0) return null;
+
+            var ready = Windows.Display.WindowUtils.FindReadyGames(candidates);
+            if (ready.Count == 0) return null;
+            _ = GetWindowThreadProcessId(GetForegroundWindow(), out uint foreground);
+            foreach (int pid in ready.OrderByDescending(id => id == foreground))
+            {
+                if (!_waitingForWindow.TryGetValue(pid, out string? exePath)) continue;
+                var entry = KeyValuePair.Create(pid, exePath);
+                if (!string.Equals(ResolveProcessPath(pid), exePath, StringComparison.OrdinalIgnoreCase)
+                    || IsAutoRecordingPaused(pid, exePath) || GameSettingsService.FindForExePath(exePath)?.Record == false)
+                {
+                    _waitingForWindow.TryRemove(entry);
+                    continue;
+                }
+
+                // During preparation only a visible successor of the same
+                // launcher may take over. An unrelated game stays eligible.
+                if (AppState.Instance.PreRecording is { } preparing)
+                {
+                    if (preparing.Pid == pid || TryFollowLauncher(preparing, pid, exePath))
+                        _waitingForWindow.TryRemove(entry);
+                    continue;
+                }
+                if (_waitingForWindow.TryRemove(entry) && ShouldRecordGame(pid, exePath)) return entry;
+            }
+            return null;
+        }
+#endif
 
         // A foreground change can retry a failed capture, but a manual stop belongs to the
         // lifetime of the game process. Keep separate entries when several games are open.
@@ -138,10 +186,16 @@ namespace Segra.Backend.Games
                 _runningGames.Remove(pid);
             // Check the current policy so changing Never takes effect while the process is open.
             var active = _runningGames.Values.LastOrDefault(CanDisplayGame);
+#if WINDOWS
+            if (active != null && _waitingForWindow.ContainsKey(active.Pid))
+                active = _runningGames.Values.LastOrDefault(g => !_waitingForWindow.ContainsKey(g.Pid) && CanDisplayGame(g)) ?? active;
+#endif
             AppState.Instance.RunningGame = active == null ? null : active with
             {
                 Paused = IsAutoRecordingPaused(active.Pid, active.ExePath),
-                WaitingForWindow = _waitingForWindow.ContainsKey(PathUtils.Normalize(active.ExePath))
+#if WINDOWS
+                WaitingForWindow = _waitingForWindow.ContainsKey(active.Pid)
+#endif
             };
         }
 
@@ -152,6 +206,13 @@ namespace Segra.Backend.Games
         {
             var game = AppState.Instance.RunningGame;
             if (game?.Pid != pid || !CanDisplayGame(game) || !IsProcessRunning(pid) || ResolveProcessPath(pid) != game.ExePath) return;
+#if WINDOWS
+            if (Windows.Display.WindowUtils.FindReadyGames(new HashSet<int> { pid }).Count == 0)
+            {
+                _ = App.MessageService.ShowModal("No game window found", "Bring the game window into view and retry. The recorder is still available.", "warning");
+                return;
+            }
+#endif
             StartGameRecording(pid, game.ExePath, userInitiated: true);
         }
 
@@ -284,6 +345,8 @@ namespace Segra.Backend.Games
                         HandleProcessStopped(pid);
                 }
 
+                if (TakeReadyGame(_currentPids) is { } nextGame)
+                    StartGameRecording(nextGame.Key, nextGame.Value);
                 PublishRunningGame(_currentPids);
                 (_knownPids, _currentPids) = (_currentPids, _knownPids);
             }
@@ -575,32 +638,38 @@ namespace Segra.Backend.Games
                 TrackGame(pid, exePath);
                 OBSService.OnVoiceChatAppStarted(exePath);
 
-                // Capture once: teardown can null PreRecording on another thread between the check and the dereference.
-                var preRecording = AppState.Instance.PreRecording;
-                if (preRecording != null && !string.Equals(preRecording.Exe, exePath, StringComparison.OrdinalIgnoreCase)
-                    && GameUtils.IsGameExePath(exePath) && GameSettingsService.FindForExePath(exePath)?.Record != false)
-                {
-                    // Repeated helper launches of the same exe already match OBS's window selector.
-                    // Resetting it for each PID can interrupt the hook while a game starts.
-                    string pendingExe = preRecording.Exe ?? "";
-                    var pendingEntry = GameUtils.ResolveEntryFromExePath(pendingExe);
-                    if ((pendingEntry != null && pendingEntry == GameUtils.ResolveEntryFromExePath(exePath))
-                        || (GameSettingsService.FindForExePath(pendingExe) is { } customGame && customGame == GameSettingsService.FindForExePath(exePath)))
-                    {
-                        preRecording.Exe = exePath;
-                        OBSService.UpdateGameCaptureWindow(exePath);
-                    }
-                }
-
+#if WINDOWS
                 if (ShouldRecordGame(pid, exePath))
-                {
-                    StartGameRecording(pid, exePath);
-                }
+                    WaitForGameWindow(pid, exePath);
+#else
+                if (AppState.Instance.PreRecording is { } preparing) TryFollowLauncher(preparing, pid, exePath);
+                if (ShouldRecordGame(pid, exePath)) StartGameRecording(pid, exePath);
+#endif
             }
             catch (Exception ex)
             {
                 Log.Error(ex, "[HandleProcessStarted] Exception");
             }
+        }
+
+        private static bool TryFollowLauncher(PreRecording preparing, int pid, string exePath)
+        {
+            string pendingExe = preparing.Exe ?? "";
+            if (string.Equals(pendingExe, exePath, StringComparison.OrdinalIgnoreCase)
+                || !GameUtils.IsGameExePath(exePath) || GameSettingsService.FindForExePath(exePath)?.Record == false) return false;
+
+            var entry = GameUtils.ResolveEntryFromExePath(pendingExe);
+            if ((entry == null || entry != GameUtils.ResolveEntryFromExePath(exePath))
+                && (GameSettingsService.FindForExePath(pendingExe) is not { } settings || settings != GameSettingsService.FindForExePath(exePath)))
+                return false;
+
+            if (AppState.Instance.PreRecording != preparing || AppState.Instance.Recording != null) return false;
+            preparing.Exe = exePath;
+#if WINDOWS
+            preparing.Pid = pid;
+#endif
+            OBSService.UpdateGameCaptureWindow(exePath);
+            return true;
         }
 
         // Shared stop-of-process handling: compare the exited PID directly against the tracked recording.
@@ -630,6 +699,15 @@ namespace Segra.Backend.Games
 
         private static void StartGameRecording(int pid, string exePath, bool userInitiated = false)
         {
+#if WINDOWS
+            lock (_startGameLock) StartGameRecordingCore(pid, exePath, userInitiated);
+#else
+            StartGameRecordingCore(pid, exePath, userInitiated);
+#endif
+        }
+
+        private static void StartGameRecordingCore(int pid, string exePath, bool userInitiated)
+        {
             if (!userInitiated && StorageQuota.Current.Action == StorageLimitAction.Stop &&
                 StorageQuota.DeferAutoStart(GameSettingsService.Resolve(exePath).RecordingMode == RecordingMode.Buffer)) return;
             if (AppState.Instance.Recording != null || AppState.Instance.PreRecording != null)
@@ -646,6 +724,9 @@ namespace Segra.Backend.Games
 
             if (userInitiated)
             {
+#if WINDOWS
+                _waitingForWindow.TryRemove(pid, out _);
+#endif
                 _manuallyStoppedGames.TryRemove(pid, out _);
                 UpdateDiscardedProcess(pid, null);
 #if !WINDOWS
@@ -718,16 +799,11 @@ namespace Segra.Backend.Games
 
         private static bool ShouldRecordGame(int pid, string exePath, string? fileDescription = null)
         {
-            if (string.IsNullOrEmpty(exePath) || AppState.Instance.Recording != null || AppState.Instance.PreRecording != null) return false;
-
-            if (IsAutoRecordingPaused(pid, exePath)) return false;
-#if WINDOWS
-            if (_waitingForWindow.ContainsKey(PathUtils.Normalize(exePath)))
-            {
-                if (!Windows.Display.WindowUtils.HasGameWindow(pid)) return false;
-                WindowFound(exePath);
-            }
+            if (string.IsNullOrEmpty(exePath) || AppState.Instance.Recording != null) return false;
+#if !WINDOWS
+            if (AppState.Instance.PreRecording != null) return false;
 #endif
+            if (IsAutoRecordingPaused(pid, exePath)) return false;
 
             // 1. Check the unified per-game settings list (replaces whitelist/blacklist).
             // Record == true forces recording, Record == false prevents it, null falls through to auto-record.
@@ -1078,7 +1154,7 @@ namespace Segra.Backend.Games
                     catch { }
 
                     Log.Information($"[ProcessCheck] Foreground window is a game: {processName}, Path: {foregroundExePath}");
-                    StartGameRecording((int)foregroundPid, foregroundExePath);
+                    WaitForGameWindow((int)foregroundPid, foregroundExePath);
                 }
 #endif
             }
@@ -1558,7 +1634,7 @@ namespace Segra.Backend.Games
 
                         if (ShouldRecordGame((int)pid, exePath, fileDescription))
                         {
-                            StartGameRecording((int)pid, exePath);
+                            WaitForGameWindow((int)pid, exePath);
                         }
                     }
                     catch (ArgumentException ex)

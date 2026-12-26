@@ -1619,7 +1619,7 @@ namespace Segra.Backend.Recorder
                     AddGameCapture(_captureWindowSpec, withHookTimeout: true);
 
                 // Try to get the window dimensions for the game
-                if (WindowUtils.GetWindowDimensionsByPreRecordingExeOrPid(out uint windowWidth, out uint windowHeight, cancel))
+                if (WindowUtils.GetWindowDimensionsByPreRecordingExeOrPid(out uint windowWidth, out uint windowHeight, cancel, waitForWindow: userInitiated))
                 {
                     ResetVideoSettings(
                         out bool is4by3,
@@ -1639,8 +1639,6 @@ namespace Segra.Backend.Recorder
                     ApplyCaptureBounds(_displayItem);
 
                     FollowGameMonitor(WindowUtils.TryGetPreRecordingWindowHandle());
-                    GameDetectionService.WindowFound(exePath);
-                    if (AppState.Instance.PreRecording?.Exe is { } actualExe) GameDetectionService.WindowFound(actualExe);
                     WindowUtils.SetWaitingStatus("Starting encoder");
                 }
                 else
@@ -1649,6 +1647,8 @@ namespace Segra.Backend.Recorder
                         Log.Information("Recording start cancelled");
                     else if (userInitiated)
                         _ = ShowModal("Recording did not start", "No usable game window was found. Bring the game into view and retry from the sidebar.", "warning");
+                    else if (AppState.Instance.PreRecording is { Pid: int waitingPid, Exe: string waitingExe })
+                        GameDetectionService.WaitForGameWindow(waitingPid, waitingExe);
                     AppState.Instance.PreRecording = null;
                     DisposeRecording();
                     return false;
