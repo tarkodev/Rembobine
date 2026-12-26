@@ -7,6 +7,23 @@ foreach ($name in '_bufferOutput','_output','_obsContext') {
     if ($recorder.GetField($name,$flags).GetValue($null)) { throw 'Real recorder in test process' }
 }
 
+$presetService = Get-BackendType 'Core.PresetsService'
+foreach ($amd in $false,$true) {
+    $limits = $presetService.GetMethod('PresetMaxBitrates', $flags).Invoke($null, @($amd))
+    $expectedLimits = if ($amd) { @(20, 50, 90) } else { @(15, 40, 70) }
+    if ($limits['low'] -ne $expectedLimits[0] -or $limits['standard'] -ne $expectedLimits[1] -or
+        $limits['high'] -ne $expectedLimits[2]) { throw 'Incorrect replay bitrate ceilings' }
+    foreach ($preset in 'low','standard') {
+        $resolved = $presetService::GetVideoPresetValues($preset, $amd)
+        if ($limits[$preset] -ne $resolved.MaxBitrate -or $resolved.RateControl -ne 'VBR') {
+            throw 'Preset memory estimate differs from encoder settings'
+        }
+    }
+}
+if ($state.PresetMaxBitrates['standard'] -ne $presetService::GetVideoPresetValues('standard',
+    $presetService::IsAmdEncoder($settings.Codec)).MaxBitrate) { throw 'Wrong preset rates in app state' }
+Write-Output 'Replay estimates and encoder preset limits agree for AMD and other codecs.'
+
 $route = $recorder.GetMethod('UseDesktopAudio',$flags)
 $mode = Get-BackendType 'Core.Models.AudioOutputMode'
 foreach ($choice in [Enum]::GetValues($mode)) {

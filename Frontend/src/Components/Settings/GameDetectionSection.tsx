@@ -16,7 +16,8 @@ import CustomGameModal from '../CustomGameModal';
 import Button from '../Button';
 import DropdownSelect from '../DropdownSelect';
 import RangeSlider from '../RangeSlider';
-import BitrateInput from './BitrateInput';
+import BitrateFields from './BitrateInput';
+import ReplayBufferFields from './ReplayBufferFields';
 import { useDeleteConfirmation } from '../../Hooks/useDeleteConfirmation';
 
 import GameIcon from '../GameIcon';
@@ -607,6 +608,9 @@ function GamePanel({
             onChange={setQuality}
           />
         )}
+        {q && !mode && (settings.recordingMode !== 'Session' || settings.alwaysOnReplayBuffer) && (
+          <ReplayBufferFields value={settings} quality={q} game={game.name} />
+        )}
       </OverrideSection>
 
       {/* Recording mode override */}
@@ -634,56 +638,12 @@ function GamePanel({
 
             <Collapse open={mode.recordingMode === 'Buffer' || mode.recordingMode === 'Hybrid'}>
               <div className="grid grid-cols-2 gap-4">
-                <div className="form-control">
-                  <label className="label text-base-content px-0 !block">
-                    <span className="label-text">Buffer Duration</span>
-                  </label>
-                  <div className="relative w-full">
-                    <input
-                      type="number"
-                      min={5}
-                      max={600}
-                      defaultValue={mode.replayBufferDuration}
-                      onBlur={(e) =>
-                        onUpdate({
-                          recordingModeOverride: {
-                            ...mode,
-                            replayBufferDuration: clampInt(e.target.value, 5, 600, 30),
-                          },
-                        })
-                      }
-                      className="input input-bordered bg-base-300 w-full pr-12 outline-none focus:border-base-400"
-                    />
-                    <span className="absolute inset-y-0 right-3 flex items-center text-sm opacity-60 pointer-events-none">
-                      sec
-                    </span>
-                  </div>
-                </div>
-                <div className="form-control">
-                  <label className="label text-base-content px-0 !block">
-                    <span className="label-text">Buffer Maximum Size</span>
-                  </label>
-                  <div className="relative w-full">
-                    <input
-                      type="number"
-                      min={100}
-                      max={5000}
-                      defaultValue={mode.replayBufferMaxSize}
-                      onBlur={(e) =>
-                        onUpdate({
-                          recordingModeOverride: {
-                            ...mode,
-                            replayBufferMaxSize: clampInt(e.target.value, 100, 5000, 1000),
-                          },
-                        })
-                      }
-                      className="input input-bordered bg-base-300 w-full pr-12 outline-none focus:border-base-400"
-                    />
-                    <span className="absolute inset-y-0 right-3 flex items-center text-sm opacity-60 pointer-events-none">
-                      MB
-                    </span>
-                  </div>
-                </div>
+                <ReplayBufferFields
+                  value={mode}
+                  quality={q ?? settings}
+                  game={game.name}
+                  onChange={(patch) => onUpdate({ recordingModeOverride: { ...mode, ...patch } })}
+                />
               </div>
             </Collapse>
           </div>
@@ -942,49 +902,7 @@ function QualityOverrideEditor({
             />
           </div>
 
-          {/* Bitrate (CBR) */}
-          {value.rateControl === 'CBR' && (
-            <div className="form-control">
-              <label className="label">
-                <span className="label-text text-base-content">Bitrate</span>
-              </label>
-              <BitrateInput
-                value={value.bitrate}
-                onChange={(bitrate) => onChange({ bitrate })}
-                className="bg-base-300"
-              />
-            </div>
-          )}
-
-          {/* Min/Max bitrate (VBR) */}
-          {value.rateControl === 'VBR' && (
-            <>
-              <div className="form-control">
-                <label className="label">
-                  <span className="label-text text-base-content">Minimum Bitrate</span>
-                </label>
-                <BitrateInput
-                  value={value.minBitrate}
-                  onChange={(min) =>
-                    onChange({ minBitrate: min, maxBitrate: Math.max(min, value.maxBitrate) })
-                  }
-                  className="bg-base-300"
-                />
-              </div>
-              <div className="form-control">
-                <label className="label">
-                  <span className="label-text text-base-content">Maximum Bitrate</span>
-                </label>
-                <BitrateInput
-                  value={value.maxBitrate}
-                  onChange={(max) =>
-                    onChange({ maxBitrate: max, minBitrate: Math.min(max, value.minBitrate) })
-                  }
-                  className="bg-base-300"
-                />
-              </div>
-            </>
-          )}
+          <BitrateFields value={value} onChange={onChange} className="bg-base-300" />
 
           {/* CRF */}
           {value.rateControl === 'CRF' && (

@@ -892,6 +892,7 @@ namespace Segra.Backend.Core
                 hasChanges = true;
             }
 
+            var wasAmdEncoder = PresetsService.IsAmdEncoder(settings.Codec);
             bool hasAutoSelectedCodec = false;
             bool hasAutoSelectedRateControl = false;
             if (settings.Encoder != updatedSettings.Encoder)
@@ -1190,6 +1191,8 @@ namespace Segra.Backend.Core
             {
                 Log.Information("Settings updated, saving changes");
                 settings.EndBulkUpdateAndSaveSettings();
+                if (PresetsService.IsAmdEncoder(settings.Codec) != wasAmdEncoder)
+                    await MessageService.SendStateToFrontend("Changed replay preset bitrate limits");
             }
             else
             {

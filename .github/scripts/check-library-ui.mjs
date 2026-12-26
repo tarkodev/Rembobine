@@ -20,6 +20,85 @@ export async function checkLibraryUi(page, session) {
   await page.getByText(/through Flatpak/).waitFor();
   await receive("AppVersion",{canSelfUpdate:true,localBuild:false});
   await button("Check for Updates").waitFor();
+  // Keep the VBR target, ceiling and memory estimate consistent for game overrides.
+  const quality = {
+    preset:"custom", resolution:"1080p", frameRate:60, rateControl:"VBR", encoder:"gpu",
+    codec:null, bitrate:30, minBitrate:15, maxBitrate:40, cqLevel:20, crfValue:23,
+  };
+  const game = {
+    name:"Rate fixture", paths:[], record:true, qualityOverride:{...quality, maxBitrate:20},
+    recordingModeOverride:{recordingMode:"Hybrid",replayBufferDuration:60,replayBufferMaxSize:100},
+  };
+  const examples = [
+    {...session, game:game.name, duration:"00:00:10", fileSizeKb:10240},
+    {...session, id:"second", game:game.name, duration:"00:00:10", fileSizeKb:30720},
+    {...session, id:"other", game:"Other", duration:"00:00:10", fileSizeKb:40960},
+    {...session, id:"import", isImported:true, game:game.name, fileSizeKb:10000000},
+    {...session, id:"clip", type:"Clip", game:game.name, fileSizeKb:10000000},
+    {...session, id:"compressed", compressed:true, game:game.name, fileSizeKb:10000000},
+  ];
+  await receive("State",{content:examples,presetMaxBitrates:{low:15,standard:40,high:70}});
+  await receive("Settings",{
+    videoQualityPreset:"custom", recordingMode:"Hybrid", rateControl:"VBR",minBitrate:15,
+    maxBitrate:40, replayBufferDuration:60, replayBufferMaxSize:1000, games:[game],
+  });
+  const globalEstimate=page.getByRole("status",{name:"Replay estimate"});
+  const gameEstimate=page.getByRole("status",{name:"Game replay estimate"});
+  await globalEstimate.getByText(/40 Mbps.*287 MiB/).waitFor();
+  await globalEstimate.getByText(/3 original recordings.*180 MiB.*240 MiB/).waitFor();
+  assert.equal(await globalEstimate.getByText(/may shorten/).count(),0);
+  const target=page.getByRole("spinbutton",{name:"Target Bitrate",exact:true});
+  const ceiling=page.getByRole("spinbutton",{name:"Maximum Bitrate",exact:true});
+  await target.fill("20"); await target.press("Tab");
+  await page.getByText(/about 9.0 GB per hour/).waitFor();
+  assert.equal(await ceiling.inputValue(),"40");
+  await page.locator("#replayBufferDuration").fill("600");
+  await globalEstimate.getByText(/may shorten/).waitFor();
+  await page.locator("#replayBufferDuration").press("Tab");
+  await page.locator("#replayBufferMaxSize").fill("3000");
+  await globalEstimate.getByText(/may shorten/).waitFor({state:"detached"});
+  await page.locator("#replayBufferMaxSize").press("Tab");
+  await page.waitForFunction(()=>window.testMessages.some(x=>x.Method==="UpdateSettings" &&
+    x.Parameters.minBitrate===20 && x.Parameters.maxBitrate===40 &&
+    x.Parameters.replayBufferDuration===600 && x.Parameters.replayBufferMaxSize===3000));
+  await page.getByRole("button",{name:/Rate fixture/}).first().click();
+  await gameEstimate.getByText(/2 original recordings of this game.*120 MiB.*180 MiB/).waitFor();
+  await gameEstimate.getByText(/20 Mbps.*144 MiB/).waitFor();
+  await gameEstimate.getByText(/may shorten/).waitFor();
+  assert.equal(await page.getByText("Minimum Bitrate",{exact:true}).count(),0);
+  await page.waitForFunction(()=>document.querySelectorAll('input[id$="replayBufferDuration"]').length===2);
+  assert.equal(await target.count(),2);
+  const perGame = page.locator("div.space-y-4").filter({has:gameEstimate}).last();
+  const gameTarget = perGame.getByRole("spinbutton",{name:"Target Bitrate",exact:true});
+  await gameTarget.fill("25");
+  await gameTarget.press("Enter");
+  await gameEstimate.getByText(/25 Mbps.*179 MiB/).waitFor();
+  await page.waitForFunction(()=>window.testMessages.some(x=>x.Method==="UpdateSettings" &&
+    x.Parameters.minBitrate===20 && x.Parameters.maxBitrate===40 &&
+    x.Parameters.games[0]?.qualityOverride.minBitrate===25 && x.Parameters.games[0]?.qualityOverride.maxBitrate===25));
+  const gameCeiling = perGame.getByRole("spinbutton",{name:"Maximum Bitrate",exact:true});
+  await gameCeiling.fill("18");
+  await gameCeiling.press("Enter");
+  await gameEstimate.getByText(/18 Mbps.*129 MiB/).waitFor();
+  await page.waitForFunction(()=>window.testMessages.some(x=>x.Method==="UpdateSettings" &&
+    x.Parameters.minBitrate===20 && x.Parameters.maxBitrate===40 &&
+    x.Parameters.games[0]?.qualityOverride.minBitrate===18 && x.Parameters.games[0]?.qualityOverride.maxBitrate===18));
+  await page.waitForFunction(el=>el.value==="18",await gameTarget.elementHandle());
+  await globalEstimate.getByText(/40 Mbps.*2[,\s]?862 MiB/).waitFor();
+  await page.locator("#game-replayBufferDuration").fill("1");
+  await page.locator("#game-replayBufferDuration").press("Enter");
+  await page.waitForFunction(()=>window.testMessages.some(x=>x.Method==="UpdateSettings" &&
+    x.Parameters.replayBufferDuration===600 && x.Parameters.games[0]?.recordingModeOverride.replayBufferDuration===5));
+  assert.equal(await page.locator("#game-replayBufferDuration").inputValue(),"5");
+  await gameEstimate.getByText(/may shorten/).waitFor({state:"detached"});
+  assert.equal(await page.locator("#replayBufferDuration").inputValue(),"600");
+  await receive("Settings",{games:[{...game,qualityOverride:{...quality,preset:"high",maxBitrate:1}}]});
+  await gameEstimate.getByText(/70 Mbps.*501 MiB/).waitFor();
+  await receive("State",{presetMaxBitrates:{low:20,standard:50,high:90}});
+  await gameEstimate.getByText(/90 Mbps.*644 MiB/).waitFor();
+  await receive("Settings",{games:[{...game,recordingModeOverride:null}]});
+  await gameEstimate.getByText(/Global buffer settings apply here/).waitFor();
+  console.log("Global and per-game bitrates, buffer estimates, presets and excluded samples passed.");
   await receive("State", { content: [], screenshots: [] });
   await receive("Settings", {
     recordingMode: "Hybrid", autoRecordGames: true, enableAi: true,

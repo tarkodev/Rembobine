@@ -1,12 +1,13 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import DropdownSelect from '../DropdownSelect';
-import BitrateInput from './BitrateInput';
+import BitrateFields from './BitrateInput';
+import ReplayBufferFields from './ReplayBufferFields';
 import EncoderVendorIcon, { getEncoderVendor } from '../EncoderVendorIcon';
 import MonitorBrandIcon from '../MonitorBrandIcon';
 import { Settings as SettingsType, VideoQualityPreset, GpuVendor } from '../../Models/types';
 import { sendMessageToBackend } from '../../Utils/MessageUtils';
-import { clampInt, timeStringToSeconds } from '../../Utils/NumberUtils';
+import { clampInt } from '../../Utils/NumberUtils';
 import { useAppState } from '../../Context/AppStateContext';
 import HevcExtensionWarning, { isHevcEncoder } from '../HevcExtensionWarning';
 import {
@@ -32,55 +33,8 @@ export default function VideoSettingsSection({
     return appState.integratedGpuVendors?.includes(vendor) ? 'Integrated GPU' : 'Secondary GPU';
   };
   const hasHdrDisplay = appState.displays.some((d) => d.isHdr);
-  const [localReplayBufferDuration, setLocalReplayBufferDuration] = useState<string>(
-    String(settings.replayBufferDuration),
-  );
-  const [localReplayBufferMaxSize, setLocalReplayBufferMaxSize] = useState<string>(
-    String(settings.replayBufferMaxSize),
-  );
-  // Include all actual tracks. File averages are informative even for quality-based
-  // encoders, where raising resolution or movement can change the rate substantially.
-  const sample = useMemo(() => {
-    const rates = appState.content
-      .filter(
-        (c) =>
-          (c.type === 'Session' || c.type === 'Buffer') &&
-          !c.compressed &&
-          !c.isImported &&
-          c.fileSizeKb > 0 &&
-          c.duration,
-      )
-      .map((c) => ({ seconds: timeStringToSeconds(c.duration), size: c.fileSizeKb / 1024 }))
-      .filter(({ seconds }) => Number.isFinite(seconds) && seconds >= 5)
-      .map(({ size, seconds }) => size / seconds)
-      .sort((a, b) => a - b);
-    return {
-      count: rates.length,
-      median: rates[Math.floor(rates.length / 2)] ?? 0,
-      highest: rates[rates.length - 1] ?? 0,
-    };
-  }, [appState.content]);
-  const configuredRate =
-    settings.rateControl === 'CBR'
-      ? settings.bitrate
-      : settings.rateControl === 'VBR'
-        ? settings.maxBitrate
-        : 0;
-  const seconds = clampInt(localReplayBufferDuration, 1, 600, settings.replayBufferDuration);
-  const capacity = clampInt(localReplayBufferMaxSize, 100, 5000, settings.replayBufferMaxSize);
-  const targetSize = Math.ceil((configuredRate * 1_000_000 * seconds) / (8 * 1024 ** 2));
-  const largest = Math.ceil(sample.highest * seconds);
-  const mayBeShort = Math.max(largest, targetSize) > capacity;
   const [localCrfValue, setLocalCrfValue] = useState<string>(String(settings.crfValue));
   const [localCqLevel, setLocalCqLevel] = useState<string>(String(settings.cqLevel));
-
-  useEffect(() => {
-    setLocalReplayBufferDuration(String(settings.replayBufferDuration));
-  }, [settings.replayBufferDuration]);
-
-  useEffect(() => {
-    setLocalReplayBufferMaxSize(String(settings.replayBufferMaxSize));
-  }, [settings.replayBufferMaxSize]);
 
   useEffect(() => {
     setLocalCrfValue(String(settings.crfValue));
@@ -241,90 +195,7 @@ export default function VideoSettingsSection({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1, transition: { delay: 0.2 } }}
             >
-              {/* Buffer Duration */}
-              <div className="form-control w-full">
-                <label
-                  htmlFor="replayBufferDuration"
-                  className="label text-base-content px-0 !block"
-                >
-                  <span className="label-text">Buffer Duration</span>
-                </label>
-                <div className="relative w-full">
-                  <input
-                    id="replayBufferDuration"
-                    type="number"
-                    name="replayBufferDuration"
-                    value={localReplayBufferDuration}
-                    onChange={(e) => setLocalReplayBufferDuration(e.target.value)}
-                    onBlur={() => {
-                      const val = clampInt(localReplayBufferDuration, 5, 600, 30);
-                      setLocalReplayBufferDuration(String(val));
-                      updateSettings({ replayBufferDuration: val });
-                    }}
-                    min="5"
-                    max="600"
-                    className="input input-bordered bg-base-200 disabled:bg-base-200 disabled:input-bordered disabled:opacity-80 w-full pr-12 outline-none focus:border-base-400"
-                  />
-                  <span className="absolute inset-y-0 right-3 flex items-center text-sm opacity-60 pointer-events-none">
-                    sec
-                  </span>
-                </div>
-              </div>
-
-              {/* Buffer Max Size */}
-              <div className="form-control w-full">
-                <label
-                  htmlFor="replayBufferMaxSize"
-                  className="label text-base-content px-0 !block"
-                >
-                  <span className="label-text">Buffer Maximum Size</span>
-                </label>
-                <div className="relative w-full">
-                  <input
-                    id="replayBufferMaxSize"
-                    type="number"
-                    name="replayBufferMaxSize"
-                    value={localReplayBufferMaxSize}
-                    onChange={(e) => setLocalReplayBufferMaxSize(e.target.value)}
-                    onBlur={() => {
-                      const val = clampInt(localReplayBufferMaxSize, 100, 5000, 1000);
-                      setLocalReplayBufferMaxSize(String(val));
-                      updateSettings({ replayBufferMaxSize: val });
-                    }}
-                    min="100"
-                    max="5000"
-                    className="input input-bordered bg-base-200 disabled:bg-base-200 disabled:input-bordered disabled:opacity-80 w-full pr-12 outline-none focus:border-base-400"
-                  />
-                  <span className="absolute inset-y-0 right-3 flex items-center text-sm opacity-60 pointer-events-none">
-                    MiB
-                  </span>
-                </div>
-              </div>
-
-              <div className="col-span-2 text-xs leading-relaxed text-gray-400" role="status">
-                {sample.count > 0 && (
-                  <p>
-                    At the median rate of {sample.count} original recordings, {seconds} s needs
-                    about {Math.ceil(sample.median * seconds).toLocaleString()} MiB, or{' '}
-                    {largest.toLocaleString()} MiB at the highest file average.
-                  </p>
-                )}
-                {targetSize > 0 && (
-                  <p>
-                    At {configuredRate} Mbps the video alone needs about{' '}
-                    {targetSize.toLocaleString()} MiB.
-                  </p>
-                )}
-                {mayBeShort && (
-                  <p className="text-warning">
-                    The {capacity.toLocaleString()} MiB limit may shorten your replay.
-                  </p>
-                )}
-                <p>
-                  Fast action can use more. This limit covers buffered media. The encoder and app
-                  use additional memory.
-                </p>
-              </div>
+              <ReplayBufferFields value={settings} quality={settings} onChange={updateSettings} />
 
               <label className="col-span-2 flex items-center gap-3 cursor-pointer p-3 bg-base-200 rounded-lg border border-base-400">
                 <input
@@ -426,56 +297,7 @@ export default function VideoSettingsSection({
                 />
               </div>
 
-              {/* Bitrate (for CBR) */}
-              {settings.rateControl === 'CBR' && (
-                <div className="form-control">
-                  <label className="label">
-                    <span className="label-text text-base-content">Bitrate</span>
-                  </label>
-                  <BitrateInput
-                    value={settings.bitrate}
-                    onChange={(bitrate) => updateSettings({ bitrate })}
-                  />
-                </div>
-              )}
-
-              {/* VBR target and ceiling */}
-              {settings.rateControl === 'VBR' && (
-                <>
-                  <div className="form-control">
-                    <label className="label">
-                      <span className="label-text text-base-content">Target Bitrate</span>
-                    </label>
-                    <BitrateInput
-                      value={settings.minBitrate}
-                      onChange={(min) =>
-                        updateSettings({
-                          minBitrate: min,
-                          maxBitrate: Math.max(min, settings.maxBitrate),
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="form-control">
-                    <label className="label">
-                      <span className="label-text text-base-content">Maximum Bitrate</span>
-                    </label>
-                    <BitrateInput
-                      value={settings.maxBitrate}
-                      onChange={(max) =>
-                        updateSettings({
-                          maxBitrate: max,
-                          minBitrate: Math.min(max, settings.minBitrate),
-                        })
-                      }
-                    />
-                  </div>
-                  <p className="col-span-full text-xs opacity-70">
-                    At the target, video uses about {(settings.minBitrate * 0.45).toFixed(1)} GB per
-                    hour, plus audio. Quiet scenes can use less. The maximum limits peaks.
-                  </p>
-                </>
-              )}
+              <BitrateFields value={settings} onChange={updateSettings} />
 
               {/* CRF Value (for CRF) */}
               {settings.rateControl === 'CRF' && (

@@ -20,6 +20,15 @@ namespace Segra.Backend.Core
 
     public static class PresetsService
     {
+        // The game editor must use the same ceilings as the encoder even when a
+        // profile still contains the custom values used before a preset was selected.
+        private static readonly IReadOnlyDictionary<string, int> DefaultLimits =
+            new Dictionary<string, int> { ["low"] = 15, ["standard"] = 40, ["high"] = 70 };
+        private static readonly IReadOnlyDictionary<string, int> AmdLimits =
+            new Dictionary<string, int> { ["low"] = 20, ["standard"] = 50, ["high"] = 90 };
+
+        internal static IReadOnlyDictionary<string, int> PresetMaxBitrates(bool isAmd) => isAmd ? AmdLimits : DefaultLimits;
+
         /// <summary>
         /// Resolves the concrete video quality values for a named preset.
         /// Returns null for "custom" or unknown presets (callers should use explicit values).
@@ -38,7 +47,7 @@ namespace Segra.Backend.Core
                         CqLevel = isAmd ? 22 : 24,
                         Bitrate = isAmd ? 20 : 15,
                         MinBitrate = 10,
-                        MaxBitrate = isAmd ? 20 : 15,
+                        MaxBitrate = PresetMaxBitrates(isAmd)["low"],
                         Encoder = "gpu"
                     };
 
@@ -51,7 +60,7 @@ namespace Segra.Backend.Core
                         CqLevel = isAmd ? 20 : 22,
                         Bitrate = isAmd ? 40 : 30,
                         MinBitrate = isAmd ? 25 : 20,
-                        MaxBitrate = isAmd ? 50 : 40,
+                        MaxBitrate = PresetMaxBitrates(isAmd)["standard"],
                         Encoder = "gpu"
                     };
 
@@ -64,7 +73,7 @@ namespace Segra.Backend.Core
                         CqLevel = isAmd ? 18 : 20,
                         Bitrate = isAmd ? 60 : 50,
                         MinBitrate = isAmd ? 45 : 40,
-                        MaxBitrate = isAmd ? 90 : 70,
+                        MaxBitrate = PresetMaxBitrates(isAmd)["high"],
                         Encoder = "gpu"
                     };
 

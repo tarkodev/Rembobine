@@ -291,6 +291,10 @@ namespace Segra.Backend.Core.Models
             }
         }
 
+        [JsonPropertyName("presetMaxBitrates")]
+        public IReadOnlyDictionary<string, int> PresetMaxBitrates =>
+            PresetsService.PresetMaxBitrates(PresetsService.IsAmdEncoder(Settings.Instance?.Codec));
+
         [JsonPropertyName("codecs")]
         public List<Codec> Codecs
         {

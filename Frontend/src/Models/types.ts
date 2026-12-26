@@ -129,6 +129,7 @@ export interface State {
   displays: Display[];
   webcams: Webcam[];
   codecs: Codec[];
+  presetMaxBitrates?: Partial<Record<Exclude<VideoQualityPreset, 'custom'>, number>>;
   installedOBSVersion?: string;
   availableOBSVersions: OBSVersion[];
   isCheckingForUpdates: boolean;
