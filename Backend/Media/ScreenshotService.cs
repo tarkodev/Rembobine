@@ -918,7 +918,7 @@ namespace Segra.Backend.Media
             string key = FileKey(directory, path);
             VerifyCapture(captures.GetValueOrDefault(key), current);
             string? mediaId = current.MediaId;
-            if (policy != ManualDeletion.Current || current.Digest == null) throw new IOException("The removal setting or screenshot changed.");
+            if (!policy.IsCurrent || current.Digest == null) throw new IOException("The removal setting or screenshot changed.");
             if (!policy.IsPermanent)
             {
                 var oldGame = mediaId == null ? null : ReadMap<string>(directory, GamesFileName).GetValueOrDefault(mediaId);

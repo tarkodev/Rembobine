@@ -102,6 +102,56 @@ try {
     [void]$messages::HandleDeleteMultipleContent($stale).GetAwaiter().GetResult()
     if (!(Test-Path -LiteralPath $untouched.Path)) {throw 'Stale delete mode was used'}
 
+    # Read the actual command receipt over an in-memory WebSocket. A later
+    # deletion, a duplicate id and a failed selection must never enter Undo.
+    $left = New-TestVideo 'undo-first'
+    $right = New-TestVideo 'undo-second'
+    $socketField = $messages.GetField('activeWebSocket',$flags)
+    if ($socketField.GetValue($null)) { throw 'Expected an isolated messaging service' }
+    $wire = [IO.MemoryStream]::new()
+    $tx = [Net.WebSockets.WebSocket]::CreateFromStream($wire,$true,'rembobine',[Threading.Timeout]::InfiniteTimeSpan)
+    try {
+        $socketField.SetValue($null,$tx)
+        $batch = ConvertTo-Message @{Ids=@($left.Id,$left.Id,'missing-selection',$right.Id);DeleteMode='Rembobine';TrashDays=7}
+        [void]$messages::HandleDeleteMultipleContent($batch).GetAwaiter().GetResult()
+    } finally {
+        $socketField.SetValue($null,$null)
+        $tx.Dispose()
+    }
+    $copy = [IO.MemoryStream]::new($wire.ToArray())
+    $rx = [Net.WebSockets.WebSocket]::CreateFromStream($copy,$false,'rembobine',[Threading.Timeout]::InfiniteTimeSpan)
+    $receipt = $null
+    try {
+        $chunk = [byte[]]::new(65536)
+        do {
+            $data = [IO.MemoryStream]::new()
+            do {
+                $part = $rx.ReceiveAsync([ArraySegment[byte]]::new($chunk),[Threading.CancellationToken]::None).GetAwaiter().GetResult()
+                $data.Write($chunk,0,$part.Count)
+            } until ($part.EndOfMessage)
+            $msg = [Text.Encoding]::UTF8.GetString($data.ToArray()) | ConvertFrom-Json
+            $data.Dispose()
+            if ($msg.method -eq 'TrashMoved') { $receipt = $msg.content }
+        } until ($receipt)
+    } finally { $rx.Dispose() }
+    $pair = (Get-TestTrash).Items
+    if ($receipt.ids.Count -ne 2 -or $pair.Count -ne 2 -or $receipt.folder -ne $settings.ContentFolder -or
+        (Compare-Object @($pair.Id | ForEach-Object ToString) $receipt.ids)) { throw 'Wrong Undo selection' }
+    $unrelated = New-TestVideo 'undo-later'
+    Send-TestVideo $unrelated
+    $undo = @{Action='undo';RequestId='undo-test';Ids=$receipt.ids;Folder='another-library'}
+    [void]$trash.GetMethod('HandleAsync',$flags).Invoke($null,@((ConvertTo-Message $undo))).GetAwaiter().GetResult()
+    if ((Get-TestTrash).Items.Count -ne 3) { throw 'Stale Undo affected another library' }
+    $undo.Folder = $receipt.folder
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $right.Path))
+    [IO.File]::WriteAllText($right.Path,'collision')
+    [void]$trash.GetMethod('HandleAsync',$flags).Invoke($null,@((ConvertTo-Message $undo))).GetAwaiter().GetResult()
+    if (!(Test-Path -LiteralPath $left.Path) -or [IO.File]::ReadAllText($right.Path) -ne 'collision' -or
+        (Test-Path -LiteralPath $unrelated.Path) -or (Get-TestTrash).Items.Count -ne 2) { throw 'Unsafe partial Undo' }
+    [IO.File]::Delete($right.Path)
+    foreach ($entry in (Get-TestTrash).Items) { Restore-TestItem $entry.Id }
+    'Undo on a partial batch, later deletion, library switch and name collision passed.'
+
     $expiring = New-TestVideo 'trash-seven-days'
     Send-TestVideo $expiring
     $first = (Get-TestTrash).Items[0]

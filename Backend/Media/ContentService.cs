@@ -787,7 +787,7 @@ namespace Segra.Backend.Media
                             || (stillEligible != null && (!stillEligible() || MessageService.IsViewing(filePath)))) return false;
                         try
                         {
-                            if (deletion is { } policy && policy != ManualDeletion.Current) return false;
+                            if (deletion is { } policy && !policy.IsCurrent) return false;
                             if (deletion is { IsPermanent: false } trash)
                             {
                                 MediaTrash.StoreVideo(current, ownWebcam, trash);

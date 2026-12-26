@@ -1,15 +1,40 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Segra.Backend.App;
 using Segra.Backend.Core.Models;
 using Segra.Backend.Shared;
 using Serilog;
 
 namespace Segra.Backend.Media;
 
-internal readonly record struct ManualDeletion(ManualDeleteMode Mode, int Days)
+// One instance per command, shared by every file in that selection. Collect
+// only committed moves, including those from a partially successful batch.
+internal sealed class ManualDeletion(ManualDeleteMode mode, int days) : IAsyncDisposable
 {
+    private readonly string folder = Settings.Instance.ContentFolder;
+    private readonly List<Guid> moved = [];
+    private string? name;
+    internal ManualDeleteMode Mode { get; } = mode;
+    internal int Days { get; } = days;
     internal static ManualDeletion Current => new(Settings.Instance.ManualDeleteMode, Settings.Instance.TrashRetentionDays);
     internal bool IsPermanent => Mode == ManualDeleteMode.Permanent;
+    internal bool IsCurrent => Mode == Settings.Instance.ManualDeleteMode && Days == Settings.Instance.TrashRetentionDays
+        && folder == Settings.Instance.ContentFolder;
+
+    internal void Moved(Guid id, string fileName)
+    {
+        moved.Add(id);
+        name = fileName;
+    }
+
+    // Notify only after the catalog locks have been released, even if a
+    // refresh or the next file failed. Never infer the selection from dates.
+    public async ValueTask DisposeAsync()
+    {
+        if (moved.Count == 0) return;
+        await MessageService.SendFrontendMessage("TrashMoved", new { folder, ids = moved, name = moved.Count == 1 ? name : null });
+        moved.Clear();
+    }
 
     // A settings change and a Delete click can cross on the websocket. Never
     // silently upgrade a request to a more destructive operation.
@@ -196,7 +221,7 @@ internal static partial class MediaTrash
     {
         lock (Gate)
         {
-            if (policy != ManualDeletion.Current || policy.Mode is not (ManualDeleteMode.Rembobine or ManualDeleteMode.Windows)
+            if (!policy.IsCurrent || policy.Mode is not (ManualDeleteMode.Rembobine or ManualDeleteMode.Windows)
                 || policy.Days is < 0 or > 3650 || !VideoAccess.Same(root, Library))
                 throw new IOException("The library or removal setting changed. Please retry.");
 
@@ -229,6 +254,7 @@ internal static partial class MediaTrash
                 if (policy.Mode == ManualDeleteMode.Rembobine)
                 {
                     File.Move(manifest, Path.Combine(folder, "ready-" + suffix));
+                    policy.Moved(data.Id, Path.GetFileName(media.Relative));
                     return;
                 }
 

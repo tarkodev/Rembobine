@@ -60,9 +60,10 @@ internal static partial class MediaTrash
 
     // Match deletion's lock order. Re-read the receipt after acquiring its
     // catalog lock so a concurrent purge or restore cannot reuse a stale entry.
-    internal static async Task RestoreAsync(Guid id)
+    internal static Task RestoreAsync(Guid id) => RestoreInLibraryAsync(Library, id);
+
+    private static async Task RestoreInLibraryAsync(string root, Guid id)
     {
-        string root = Library;
         bool screenshot;
         lock (Gate) screenshot = ReadEntry(root, id).Data.Image != null;
         if (screenshot)
@@ -227,6 +228,7 @@ internal static partial class MediaTrash
         string? error = null;
         string? requestId = null;
         Snapshot? snapshot = null;
+        bool undo = false;
         try
         {
             requestId = request.GetProperty("RequestId").GetString();
@@ -236,14 +238,23 @@ internal static partial class MediaTrash
                 await RestoreAsync(request.GetProperty("Id").GetGuid());
                 done++;
             }
-            else if (action == "purge")
+            else if (action is "undo" or "purge")
             {
-                // No "purge everything" sentinel. New arrivals are never
-                // included in a confirmation that was already on screen.
+                // The exact receipt IDs belong to one selection. Never include
+                // items added after the confirmation or in another library.
+                undo = action == "undo";
+                string root = Library;
+                if (undo && request.GetProperty("Folder").GetString() != Settings.Instance.ContentFolder)
+                    throw new IOException("The current library changed.");
                 var ids = request.GetProperty("Ids").Deserialize<Guid[]>() ?? [];
                 foreach (var id in ids.Distinct())
                 {
-                    try { Purge(id); done++; }
+                    try
+                    {
+                        if (undo) await RestoreInLibraryAsync(root, id);
+                        else Purge(id);
+                        done++;
+                    }
                     catch (Exception ex)
                     {
                         failed++;
@@ -260,6 +271,13 @@ internal static partial class MediaTrash
                 "Could not restore this item. Check for an existing file, missing data or a busy folder.";
         }
 
+        if (undo)
+        {
+            // Do not deserialize every receipt for a transient Undo notice.
+            await MessageService.SendFrontendMessage("TrashResult", new { requestId, done, failed, error });
+            if (done > 0) await MessageService.SendFrontendMessage("TrashChanged", new { });
+            return;
+        }
         try { snapshot = List(); }
         catch (Exception ex)
         {

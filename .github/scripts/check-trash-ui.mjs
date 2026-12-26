@@ -84,5 +84,38 @@ export async function checkTrashUi(page) {
   assert.equal(batch.DeleteMode,"Rembobine");
   assert.equal(batch.TrashDays,14);
   await receive("DeleteMultipleContentResult",{deleted:["session"],failed:[]});
+  // Separate notices for quick successive commands. Only the successful
+  // receipts of the earlier batch are restored, regardless of newer moves.
+  assert.equal(await button("Undo").count(),0);
+  const old = {ids:["first","second"],folder:"/test/library"};
+  await receive("TrashMoved",old);
+  await receive("TrashMoved",{ids:["third"],folder:old.folder,name:"Example.mp4"});
+  await page.getByText("Example.mp4",{exact:true}).waitFor();
+  await page.getByText("2 items moved to Trash",{exact:true}).waitFor();
+  assert.equal(await button("Undo").count(),2);
+  await button("Undo").last().click();
+  const undo = await last();
+  assert.equal(undo.Action,"undo");
+  assert.equal(undo.Folder,old.folder);
+  assert.deepEqual(undo.Ids,old.ids);
+  await receive("TrashResult",{requestId:"stale",done:2});
+  await page.getByText("Restoring…",{exact:true}).waitFor();
+  await button("Undo").click();
+  const single = await last();
+  assert.deepEqual(single.Ids,["third"]);
+  await receive("TrashResult",{requestId:single.RequestId,done:1,failed:0});
+  await receive("TrashResult",{requestId:undo.RequestId,done:1,failed:1});
+  await page.getByText("Restored",{exact:true}).waitFor();
+  await page.getByText("1 of 2 restored. Check Trash.",{exact:true}).waitFor();
+  await button("Open Trash").click();
+  await dialog.getByText("Rembobine Trash",{exact:true}).waitFor();
+  await answer([base]);
+  await button("Close Trash").click();
+  await dialog.waitFor({state:"hidden"});
+  await receive("TrashMoved",old);
+  await button("Undo").click();
+  await answer([],{done:2});
+  await page.getByText("2 items restored",{exact:true}).waitFor();
+  console.log("Scoped and concurrent Undo, partial restores and Trash fallback passed.");
   console.log("Three deletion modes, retention, scoped emptying, stale responses, restore, narrow layout and safe batch messages passed.");
 }

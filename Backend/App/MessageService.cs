@@ -57,6 +57,7 @@ namespace Segra.Backend.App
             "DeleteMultipleContentResult",
             "DeleteMultipleScreenshotsResult",
             "TrashChanged",
+            "TrashMoved",
             "TrashResult",
             "DeleteScreenshotFailed",
             "DeleteContentFailed",
@@ -270,7 +271,8 @@ namespace Segra.Backend.App
                                 {
                                     try
                                     {
-                                        var failed = await ScreenshotService.DeleteSelectedWithPolicyAsync(keys, shotPolicy);
+                                        await using var deletion = shotPolicy;
+                                        var failed = await ScreenshotService.DeleteSelectedWithPolicyAsync(keys, deletion);
                                         var deleted = keys.Except(failed).ToArray();
                                         await SendFrontendMessage("DeleteMultipleScreenshotsResult", new { deleted, failed });
                                         if (failed.Length > 0)
@@ -291,11 +293,13 @@ namespace Segra.Backend.App
                             {
                                 Guid? selectedImage = screenshotParameters.TryGetProperty("SelectionId", out var selectedShot) &&
                                     Guid.TryParse(selectedShot.GetString(), out var selectionId) ? selectionId : null;
+                                var singleShotPolicy = ManualDeletion.Read(screenshotParameters);
                                 _ = Task.Run(async () =>
                                 {
                                     try
                                     {
-                                        await ScreenshotService.DeleteWithPolicyAsync(screenshotPath, selectedImage, ManualDeletion.Read(screenshotParameters));
+                                        await using var deletion = singleShotPolicy;
+                                        await ScreenshotService.DeleteWithPolicyAsync(screenshotPath, selectedImage, deletion);
                                     }
                                     catch (Exception ex)
                                     {
@@ -691,7 +695,8 @@ namespace Segra.Backend.App
 
                 if (content != null && !string.IsNullOrEmpty(content.FilePath))
                 {
-                    if (!await ContentService.DeleteContent(content.FilePath, content.Type, content.Id, deletion: ManualDeletion.Read(message)))
+                    await using var deletion = ManualDeletion.Read(message);
+                    if (!await ContentService.DeleteContent(content.FilePath, content.Type, content.Id, deletion: deletion))
                     {
                         await SendFrontendMessage("DeleteContentFailed", new { id });
                         await ShowModal("Could not delete video", $"“{content.FileName}” – {DeleteHelp}", "error");
@@ -723,7 +728,7 @@ namespace Segra.Backend.App
             var deleted = new List<string>();
             var failed = new List<string>();
             var names = new List<string>();
-            var deletion = ManualDeletion.Read(message);
+            await using var deletion = ManualDeletion.Read(message);
             var library = AppState.Instance.Content.ToLookup(c => c.Id);
             foreach (string id in idsElement.EnumerateArray().Select(e => e.GetString()).OfType<string>().Distinct())
             {

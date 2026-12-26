@@ -8,6 +8,7 @@ import Highlights from './Pages/highlights';
 import Screenshots from './Pages/screenshots';
 import ScreenshotViewer from './Components/ScreenshotViewer';
 import { resolveScreenshot, screenshotKey } from './Utils/ScreenshotUtils';
+import TrashUndo from './Components/TrashUndo';
 import { SettingsProvider } from './Context/SettingsContext';
 import { AppStateProvider } from './Context/AppStateContext';
 import Video from './Pages/video';
@@ -182,6 +183,7 @@ function App() {
   return (
     <div className="flex h-screen w-screen">
       {needsUsername && <SetupProfileModal />}
+      <TrashUndo key={settings.contentFolder} />
       <div
         className={
           selectedVideo || linkedScreenshot || selectedScreenshot

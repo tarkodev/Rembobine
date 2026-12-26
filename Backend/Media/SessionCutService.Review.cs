@@ -72,6 +72,7 @@ internal static partial class SessionCutService
         }
         if (!delete) return;
         using var work = BackgroundWork.Begin();
+        await using var deletion = review.Deletion;
         var source = review.Source;
         bool removed = false;
         try
@@ -96,7 +97,7 @@ internal static partial class SessionCutService
                     await File.ReadAllTextAsync(metadata) != review.Metadata || LibraryFolderSync.IsRecordingPath(source.FilePath))
                     throw new IOException("The original or its bookmarks changed. No video was deleted.");
                 removed = await ContentService.RemoveVideo(source.FilePath, source.Type, source.Id, source.LibraryFileIdentity,
-                    owner: lease, metadataLockHeld: true, deletion: review.Deletion);
+                    owner: lease, metadataLockHeld: true, deletion: deletion);
                 if (!removed) throw new IOException("The original is busy or was changed. No video was deleted.");
             }
             finally { ContentService.MetadataWriteLock.Release(); }
