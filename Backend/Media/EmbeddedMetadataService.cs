@@ -21,9 +21,8 @@ namespace Segra.Backend.Media
         private static readonly byte[] SegraBoxId = "SEGRA-METADATA\0\u0001"u8.ToArray();
         private static readonly byte[] ChapterDataMagic = "SEGRACHP"u8.ToArray();
         private static readonly HashSet<string> Containers = ["moov", "trak", "mdia", "minf", "stbl", "udta", "edts", "dinf", "tref"];
-        private static readonly TimeSpan Debounce = TimeSpan.FromSeconds(3);
         private static readonly SemaphoreSlim _writeLock = new(1, 1);
-        private static readonly ConcurrentDictionary<string, CancellationTokenSource> _pending = new();
+        private static readonly ConcurrentDictionary<string, Edit> _pending = new();
 
         // Fixed parts of a QuickTime text chapter track, as written by ffmpeg
         private static readonly byte[] ChapterHdlr = Convert.FromHexString("0000000000000000746578740000000000000000000000005375627469746c6548616e646c657200");
@@ -46,38 +45,69 @@ namespace Segra.Backend.Media
         /// <summary>
         /// Writes the content's current metadata into its file after a short delay, so a burst of edits is one write.
         /// </summary>
+        private sealed class Edit
+        {
+            public readonly TaskCompletionSource Flush = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public Task Done = Task.CompletedTask;
+        }
+
         public static void Schedule(string contentId)
         {
-            var cts = new CancellationTokenSource();
-            _pending.AddOrUpdate(contentId, cts, (_, old) => { old.Cancel(); return cts; });
-
-            _ = Task.Run(async () =>
+            var edit = new Edit();
+            lock (_pending)
             {
-                try
+                var old = _pending.GetValueOrDefault(contentId);
+                _pending[contentId] = edit;
+                edit.Done = Task.Run(async () =>
                 {
-                    await Task.Delay(Debounce, cts.Token);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-                _pending.TryRemove(new KeyValuePair<string, CancellationTokenSource>(contentId, cts));
+                    try
+                    {
+                        if (old != null) await old.Done;
+                        foreach (var seconds in new[] { 3, 1, 2, 4, 8, 16, 32 })
+                        {
+                            await Task.WhenAny(Task.Delay(TimeSpan.FromSeconds(seconds)), edit.Flush.Task);
+                            if (!_pending.TryGetValue(contentId, out var latest) || latest != edit) return;
+                            var content = AppState.Instance.Content.FirstOrDefault(c => c.Id == contentId);
+                            if (content == null || !File.Exists(content.FilePath)) return;
+                            if (await TryEmbedAsync(content, prepareIndex: false, reload: true)) return;
+                            if (edit.Flush.Task.IsCompleted) break;
+                        }
+                        Log.Warning("Video {Id} remained locked. The latest changes are in its library details only", contentId);
+                        await MessageService.ShowModal("Changes saved in the library", "Could not update the MP4 chapters while the video was in use. Close the other app and save your changes again before sharing.", "warning");
+                    }
+                    catch (Exception ex) { Log.Warning(ex, "Unable to update chapters for {Id}", contentId); }
+                    finally { _pending.TryRemove(new KeyValuePair<string, Edit>(contentId, edit)); }
+                });
+                old?.Flush.TrySetResult();
+            }
+        }
 
-                var content = AppState.Instance.Content.FirstOrDefault(c => c.Id == contentId);
-                if (content != null)
+        // Include writes already in progress, not just those in the debounce period.
+        public static async Task FlushAsync(string? contentId = null)
+        {
+            while (true)
+            {
+                Task[] writes;
+                lock (_pending)
                 {
-                    await EmbedAsync(content);
+                    var edits = _pending.Where(p => contentId == null || p.Key == contentId).Select(p => p.Value).ToArray();
+                    if (edits.Length == 0) return;
+                    foreach (var edit in edits) edit.Flush.TrySetResult();
+                    writes = edits.Select(e => e.Done).ToArray();
                 }
-            });
+                await Task.WhenAll(writes);
+            }
         }
 
         // Segra makes these with the index in front so they stream when shared
         public static bool KeepsIndexFirst(Content content) =>
             content.Type is Content.ContentType.Clip or Content.ContentType.Highlight || content.Compressed;
 
-        public static async Task EmbedAsync(Content content)
+        public static Task EmbedAsync(Content content, bool prepareIndex = false) => TryEmbedAsync(content, prepareIndex, reload: false);
+
+        private static async Task<bool> TryEmbedAsync(Content content, bool prepareIndex, bool reload)
         {
-            bool indexFirst = KeepsIndexFirst(content);
+            bool indexFirst = prepareIndex && KeepsIndexFirst(content);
 
             using var work = BackgroundWork.Begin();
             await _writeLock.WaitAsync();
@@ -85,6 +115,20 @@ namespace Segra.Backend.Media
             bool rewritten = false;
             try
             {
+                using var lease = VideoAccess.TryRead(filePath);
+                if (lease == null) return false;
+                if (reload)
+                {
+                    var path = FolderNames.GetMetadataFilePath(content.Type, content.Id);
+                    var saved = JsonSerializer.Deserialize<Content>(await File.ReadAllTextAsync(path));
+                    if (saved == null || saved.Id != content.Id || !VideoAccess.Same(saved.FilePath, filePath)) return false;
+                    content = saved;
+                }
+                if (content.LibraryFileIdentity != null && content.LibraryFileIdentity != LibraryVideoIndex.ReadIdentity(filePath))
+                {
+                    Log.Warning("Skipping metadata write because video {Id} changed", content.Id);
+                    return false;
+                }
                 var metadata = new EmbeddedMetadata
                 {
                     Game = content.Game,
@@ -107,18 +151,21 @@ namespace Segra.Backend.Media
             catch (Exception ex)
             {
                 Log.Warning($"Could not embed metadata in {filePath}: {ex.Message}");
+                return false;
             }
             finally
             {
                 // Embedding can write in place or replace the MP4. Stamp the final file after all
                 // writable streams have closed, including when a later title or bookmark edit runs.
-                ContentService.ApplyClipRecordingFileTimes(content, filePath);
+                if (rewritten || prepareIndex && content.LibraryFileIdentity != null && content.LibraryFileIdentity == LibraryVideoIndex.ReadIdentity(filePath))
+                    ContentService.ApplyClipRecordingFileTimes(content, filePath);
                 _writeLock.Release();
             }
             if (rewritten)
             {
                 await MessageService.SendFrontendMessage("VideoFileRewritten", new { id = content.Id });
             }
+            return true;
         }
 
         // Keeps a video from being moved while its metadata is being written
@@ -275,7 +322,9 @@ namespace Segra.Backend.Media
                 return (tail.ToArray(), moovOffset);
             }
 
-            if (!WriteTail(filePath, fs, top, moov, BuildTail, indexFirst, allowRewrite: true))
+            // Only a new export may need a full faststart copy. Subsequent edits reuse free space
+            // or append an index, even when adding many chapters to a large existing file.
+            if (!WriteTail(filePath, fs, top, moov, BuildTail, indexFirst, allowRewrite: indexFirst))
             {
                 // The rewritten copy couldn't replace the file, so update the file itself
                 using var reopened = new FileStream(filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
@@ -390,7 +439,9 @@ namespace Segra.Backend.Media
                 return RewriteResult.Skipped;
             }
 
-            string tempPath = filePath + ".rembobine-tmp";
+            using var pending = new PendingVideo(filePath);
+            string tempPath = pending.TemporaryPath;
+            var stamp = VideoFile.Sample(fs);
             try
             {
                 using (var output = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -416,6 +467,7 @@ namespace Segra.Backend.Media
             fs.Dispose();
             try
             {
+                if (stamp != VideoFile.Inspect(filePath)) throw new InvalidDataException("Video changed while preparing faststart.");
                 File.Move(tempPath, filePath, true);
                 return RewriteResult.Done;
             }

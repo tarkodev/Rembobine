@@ -107,7 +107,7 @@ export default function PreferencesSection({ settings, updateSettings }: Prefere
       key: 'confirmBeforeDeleting',
       label: 'Confirm Before Deleting',
       description:
-        'Ask before deleting from the gallery (including selected items and keyboard shortcuts), recovery or game paths. The player always asks for a second click.',
+        'Ask before deleting from the gallery (including selections and shortcuts) or removing game paths. The player and interrupted originals always require confirmation.',
     },
     {
       key: 'pauseAtSegmentEnd',

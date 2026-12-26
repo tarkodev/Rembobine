@@ -23,6 +23,8 @@ export function GeneralMessagesProvider({ children }: { children: ReactNode }) {
   const { openModal, closeModal, isModalOpen } = useModal();
   // Backend modals that arrive while another modal is open are shown one at a time.
   const pendingModals = useRef<ModalMessage[]>([]);
+  const pendingRecovery = useRef<RecoveryPromptMessage | null>(null);
+  const recoveryOpen = useRef(false);
   const modalOpenRef = useRef(false);
   const settings = useSettings();
   const updateSettings = useSettingsUpdater();
@@ -34,6 +36,9 @@ export function GeneralMessagesProvider({ children }: { children: ReactNode }) {
     modalOpenRef.current = isModalOpen;
     if (!isModalOpen && pendingModals.current.length > 0) {
       openGenericModal(pendingModals.current.shift()!);
+    } else if (!isModalOpen && pendingRecovery.current) {
+      openRecoveryPromptModal(pendingRecovery.current);
+      pendingRecovery.current = null;
     }
   }, [isModalOpen]);
 
@@ -78,7 +83,9 @@ export function GeneralMessagesProvider({ children }: { children: ReactNode }) {
       }
 
       if (isRecoveryPromptMessage(message)) {
-        openRecoveryPromptModal(message.content);
+        if (modalOpenRef.current && !recoveryOpen.current)
+          pendingRecovery.current = message.content;
+        else openRecoveryPromptModal(message.content);
       }
     };
 
@@ -136,7 +143,24 @@ export function GeneralMessagesProvider({ children }: { children: ReactNode }) {
   };
 
   const openRecoveryPromptModal = (recoveryData: RecoveryPromptMessage) => {
-    openModal(<RecoveryModal files={recoveryData.files} onClose={closeModal} />);
+    modalOpenRef.current = true;
+    recoveryOpen.current = true;
+    const finish = () => {
+      recoveryOpen.current = false;
+      closeModal();
+    };
+    openModal(
+      <RecoveryModal
+        key={recoveryData.files.map((file) => file.recoveryId).join(',')}
+        files={recoveryData.files}
+        onClose={finish}
+      />,
+      {
+        onDismiss: () => {
+          recoveryOpen.current = false;
+        },
+      },
+    );
   };
 
   return (

@@ -278,8 +278,6 @@ namespace Segra.Backend.App
                         Log.Error(ex, "Failed to initialize app state");
                     }
                 });
-                // Picks up sessions still waiting to have their trimmed start freed
-                SpaceReclaimService.Start();
                 DiscordPresenceService.Refresh();
                 if (!string.IsNullOrEmpty(Settings.Instance.Auth.Jwt))
                     UploadService.CheckStaleUploads();
@@ -687,6 +685,8 @@ namespace Segra.Backend.App
                 Log.Information("Active recording detected during shutdown; stopping it before exit.");
                 OBSService.TryStopRecording(TimeSpan.FromSeconds(15));
             }
+            if (!Task.Run(() => EmbeddedMetadataService.FlushAsync()).Wait(TimeSpan.FromSeconds(5)))
+                Log.Warning("Some MP4 chapter updates are still in progress at shutdown");
             MatchSplitService.DeletePendingOriginal();
 
             // Shutdown OBS if it was initialized

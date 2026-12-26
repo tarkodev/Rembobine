@@ -19,12 +19,13 @@ namespace Segra.Backend.Media
         private static readonly TimeSpan PaddingAfter = TimeSpan.FromSeconds(15);
         // Copying a single match isn't worth it for a few minutes of menus
         private static readonly TimeSpan MinTrimForSingleMatch = TimeSpan.FromMinutes(3);
-        // Cuts are written under this suffix and renamed once all of them are complete
-        private const string PartialSuffix = ".partial";
+        // In-progress cuts use private, individually owned files. No directory-wide cleanup.
 
         private sealed record Part(GameMatch Match, TimeSpan Start, TimeSpan End)
         {
             public string? FilePath { get; set; }
+            public PendingVideo? Video { get; set; }
+            public PendingVideo? Camera { get; set; }
             public WebcamLayer? Webcam { get; set; }
             // Where the cut file really starts, since a stream copy starts at the keyframe before Start
             public TimeSpan Origin { get; set; }
@@ -33,7 +34,7 @@ namespace Segra.Backend.Media
 
             public Bookmark? MapBookmark(Bookmark bookmark)
             {
-                if (bookmark.Type != BookmarkType.ClipSaved || bookmark.ClipStart is not TimeSpan clipStart)
+                if (bookmark.Type is not (BookmarkType.ClipSaved or BookmarkType.ReplaySaved) || bookmark.ClipStart is not TimeSpan clipStart)
                     return Contains(bookmark.Time) ? bookmark.AtTime(Max(TimeSpan.Zero, bookmark.Time - Origin)) : null;
 
                 var start = Max(clipStart, Origin);
@@ -267,11 +268,13 @@ namespace Segra.Backend.Media
                     return null;
             }
 
-            // A single match is trimmed in place, which takes no time; the unused start is freed later.
-            // A file open in the player can't be changed under it, so that one is cut into a new file.
-            if (parts.Count == 1 && webcam == null && !MessageService.IsViewing(filePath)
-                && await TrimInPlaceAsync(session, filePath, fileStart, parts[0], bookmarks, igdbId) is { } trimmed)
-                return trimmed;
+            // Use an independently verified output even for one match. Trimming the only
+            // copy in place would make a failed metadata write or damaged tail irreversible.
+            var sourceStamp = VideoFile.Inspect(filePath);
+            if (sourceStamp == null || LibraryVideoIndex.ReadIdentity(filePath) == null ||
+                EmbeddedMetadataService.IsUnfinishedFragmented(filePath)) return null;
+            var cameraStamp = webcam == null ? null : VideoFile.Inspect(webcam.FilePath);
+            if (webcam != null && cameraStamp == null) return null;
 
             TimeSpan kept = TimeSpan.FromSeconds(parts.Sum(p => (p.End - p.Start).TotalSeconds));
             if (matches.Count == 1 && duration - kept < MinTrimForSingleMatch)
@@ -291,24 +294,20 @@ namespace Segra.Backend.Media
 
             Log.Information($"Splitting {filePath} into {parts.Count} match session(s)");
             string folder = Path.GetDirectoryName(filePath)!;
-            DeleteLeftoverPartials(folder);
-            if (webcam != null)
-                DeleteLeftoverPartials(Path.GetDirectoryName(webcam.FilePath));
-
             try
             {
+                int audioTracks = await PendingVideo.AudioTracks(filePath);
                 foreach (var part in parts)
                 {
                     DateTime matchStart = session.StartTime + fileStart + part.Match.StartTime;
                     part.FilePath = GetUniqueFilePath(PathUtils.Combine(folder, $"{matchStart:yyyy-MM-dd_HH-mm-ss}.mp4"));
-                    string partial = part.FilePath + PartialSuffix;
+                    part.Video = new PendingVideo(part.FilePath);
+                    string partial = part.Video.TemporaryPath;
                     TimeSpan length = part.End - part.Start;
                     await CutAsync(filePath, partial, part.Start, length, session.AudioTrackNames);
                     await EnsureFileReady(partial);
 
-                    TimeSpan cutDuration = await FFmpegService.GetVideoDuration(partial);
-                    if (cutDuration <= TimeSpan.Zero)
-                        throw new Exception($"Could not read the length of {partial}");
+                    TimeSpan cutDuration = await PendingVideo.Validate(partial, length, audioTracks, extra: 2.25);
                     TimeSpan preroll = Min(TimeSpan.FromSeconds(2), Max(TimeSpan.Zero, cutDuration - length));
                     part.Origin = part.Start - preroll;
 
@@ -316,32 +315,31 @@ namespace Segra.Backend.Media
                         part.Webcam = await CutWebcamAsync(webcam, part, cutDuration);
                 }
 
+                if (VideoFile.Inspect(filePath) != sourceStamp || (webcam != null && VideoFile.Inspect(webcam.FilePath) != cameraStamp))
+                    throw new IOException("Recording changed during split.");
                 foreach (var part in parts)
                 {
-                    File.Move(part.FilePath! + PartialSuffix, part.FilePath!);
-                    if (part.Webcam != null)
-                        File.Move(part.Webcam.FilePath + PartialSuffix, part.Webcam.FilePath);
+                    part.Video!.Publish(part.FilePath!);
+                    if (part.Webcam != null) part.Camera!.Publish(part.Webcam.FilePath);
                 }
             }
             catch (Exception ex)
             {
-                Log.Error(ex, "Failed to split the session into matches, keeping it whole");
-                foreach (var part in parts)
-                {
-                    if (part.FilePath != null)
-                    {
-                        TryDelete(part.FilePath + PartialSuffix);
-                        TryDelete(part.FilePath);
-                    }
-                    if (part.Webcam != null)
-                    {
-                        TryDelete(part.Webcam.FilePath + PartialSuffix);
-                        ContentService.DeleteWebcamFile(part.Webcam.FilePath);
-                    }
-                }
+                Log.Warning(ex, "Unable to verify the split. Keeping the original session");
+                await MessageService.ShowModal("Full session kept", "One or more match videos could not be verified. Your original recording was kept.", "warning");
                 return null;
             }
+            finally
+            {
+                // Do not remove any existing destination on a collision or an external .partial file.
+                foreach (var part in parts)
+                {
+                    part.Video?.Dispose();
+                    part.Camera?.Dispose();
+                }
+            }
 
+            var verified = new List<(string Path, VideoFile.Stamp Stamp)>();
             var created = new List<SplitSession>();
             foreach (var part in parts)
             {
@@ -355,9 +353,16 @@ namespace Segra.Backend.Media
                     createdAt: session.StartTime + fileStart + part.End, igdbId: igdbId, audioTrackNames: session.AudioTrackNames, audioTrackTypes: session.AudioTrackTypes,
                     gameExePath: session.ExePath, webcam: part.Webcam, matches: [partMatch],
                     recordingStartedAt: session.StartTime.ToUniversalTime() + fileStart + part.Origin);
-                if (id == null)
+                try
                 {
-                    ContentService.DeleteWebcamFile(part.Webcam?.FilePath);
+                    await PendingVideo.ReadPublished(part.FilePath!, Content.ContentType.Session, id);
+                    string metadata = FolderNames.GetMetadataFilePath(Content.ContentType.Session, id!);
+                    foreach (var output in new[] { part.FilePath, metadata, part.Webcam?.FilePath }.OfType<string>())
+                        verified.Add((output, VideoFile.Inspect(output) ?? throw new IOException("Missing split file.")));
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "Could not verify a saved match. Keeping the original recording and webcam");
                     continue;
                 }
 
@@ -369,7 +374,7 @@ namespace Segra.Backend.Media
                     using (waveformWork)
                         await ContentService.CreateWaveformFile(partPath, Content.ContentType.Session, id);
                 });
-                created.Add(new SplitSession(id, partBookmarks));
+                created.Add(new SplitSession(id!, partBookmarks));
             }
 
             if (created.Count < parts.Count)
@@ -378,33 +383,10 @@ namespace Segra.Backend.Media
                 return null;
             }
 
-            DeleteOriginal(filePath, webcam?.FilePath);
+            if (webcam != null && VideoFile.Inspect(webcam.FilePath) != cameraStamp) return null;
+            RetireOriginal(filePath, webcam?.FilePath, sourceStamp, verified);
             Log.Information($"Split the session into {created.Count} match session(s)");
             return created;
-        }
-
-        // Unused bytes worth a rewrite of the whole file to free
-        private const long MinReclaimBytes = 256L * 1024 * 1024;
-
-        // Returns null when the file couldn't be trimmed and is unchanged
-        private static async Task<List<SplitSession>?> TrimInPlaceAsync(Recording session, string filePath, TimeSpan fileStart, Part part, List<Bookmark> bookmarks, int? igdbId)
-        {
-            var trim = await EmbeddedMetadataService.TrimIndexAsync(filePath, part.Start, part.End);
-            if (trim == null)
-                return null;
-
-            part.Origin = trim.Start;
-            var partBookmarks = bookmarks
-                .Where(b => part.Contains(b.Time))
-                .Select(b => b.AtTime(Max(TimeSpan.Zero, b.Time - part.Origin)))
-                .ToList();
-            var saved = await SaveWholeAsync(session, filePath, fileStart, fileStart + part.End, partBookmarks, [part.Match.Shifted(-part.Origin)], igdbId);
-            if (saved == null)
-                return [];
-
-            if (trim.UnusedBytes >= MinReclaimBytes)
-                SpaceReclaimService.Enqueue(filePath);
-            return [saved];
         }
 
         /// <summary>
@@ -495,7 +477,7 @@ namespace Segra.Backend.Media
         private static async Task<WebcamLayer?> CutWebcamAsync(WebcamLayer webcam, Part part, TimeSpan cutDuration)
         {
             TimeSpan offset = TimeSpan.FromSeconds(webcam.Offset);
-            if (part.End <= offset || !File.Exists(webcam.FilePath))
+            if (part.End <= offset)
                 return null;
 
             TimeSpan start = Max(TimeSpan.Zero, part.Start - offset);
@@ -503,30 +485,20 @@ namespace Segra.Backend.Media
             string webcamPath = GetUniqueFilePath(PathUtils.Combine(Path.GetDirectoryName(webcam.FilePath)!, Path.GetFileName(part.FilePath!)));
             var layer = new WebcamLayer { FilePath = webcamPath, X = webcam.X, Y = webcam.Y, Size = webcam.Size, Hidden = webcam.Hidden };
 
-            string partial = webcamPath + PartialSuffix;
-            try
-            {
-                await CutAsync(webcam.FilePath, partial, start, length, null);
-                await EnsureFileReady(partial);
-                TimeSpan webcamDuration = await FFmpegService.GetVideoDuration(partial);
-                if (webcamDuration <= TimeSpan.Zero)
-                    throw new Exception("Could not read the length of the cut webcam file");
-                layer.Offset = Math.Round((cutDuration - webcamDuration).TotalSeconds, 3);
-                return layer;
-            }
-            catch (Exception ex)
-            {
-                Log.Warning($"Failed to cut the webcam for a match, leaving it out: {ex.Message}");
-                TryDelete(partial);
-                return null;
-            }
+            part.Camera = new PendingVideo(webcamPath);
+            string partial = part.Camera.TemporaryPath;
+            await CutAsync(webcam.FilePath, partial, start, length, null);
+            await EnsureFileReady(partial);
+            TimeSpan webcamDuration = await PendingVideo.Validate(partial, length, extra: 2.25);
+            layer.Offset = Math.Round((cutDuration - webcamDuration).TotalSeconds, 3);
+            return layer;
         }
 
         private static async Task CutAsync(string input, string output, TimeSpan start, TimeSpan length, List<string>? audioTrackNames)
         {
             var args = new List<string>
             {
-                "-y",
+                "-y", "-nostdin", "-xerror",
                 "-ss", start.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture),
                 "-i", input,
                 "-t", length.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture),
@@ -550,28 +522,6 @@ namespace Segra.Backend.Media
             for (int i = 1; File.Exists(candidate); i++)
                 candidate = PathUtils.Combine(directory, $"{name}_{i}{extension}");
             return candidate;
-        }
-
-        // From a split that was interrupted, e.g. by Segra closing
-        private static void DeleteLeftoverPartials(string? folder)
-        {
-            if (folder == null || !Directory.Exists(folder))
-                return;
-            foreach (string path in Directory.EnumerateFiles(folder, "*" + PartialSuffix))
-                TryDelete(path);
-        }
-
-        private static void TryDelete(string path)
-        {
-            try
-            {
-                if (File.Exists(path))
-                    File.Delete(path);
-            }
-            catch (Exception ex)
-            {
-                Log.Warning($"Failed to delete {path}: {ex.Message}");
-            }
         }
 
         private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;

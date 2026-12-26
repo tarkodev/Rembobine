@@ -1687,6 +1687,8 @@ namespace Segra.Backend.Core.Models
 
         public bool IsImported { get; set; } = false;
         public bool ProtectFromCleanup { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? RecoveryFingerprint { get; set; }
 
         public bool Compressed { get; set; } = false;
 

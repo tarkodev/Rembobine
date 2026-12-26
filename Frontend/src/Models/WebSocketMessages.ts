@@ -17,6 +17,7 @@ export interface StorageWarningMessage {
 
 export interface RecoveryFileData {
   recoveryId: string;
+  working?: boolean;
   fileName: string;
   filePath: string;
   type: string;

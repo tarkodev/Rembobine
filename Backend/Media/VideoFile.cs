@@ -42,7 +42,7 @@ internal static class VideoFile
     }
 
     // Also works on incomplete recordings which have no usable MP4 index yet.
-    private static Stamp Sample(FileStream file)
+    internal static Stamp Sample(FileStream file)
     {
         long length = file.Length;
         var modified = File.GetLastWriteTimeUtc(file.SafeFileHandle);

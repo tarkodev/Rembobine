@@ -50,8 +50,11 @@ namespace Segra.Backend.App
             "RecordingPreviewFrame",
             "DeleteMultipleContentResult",
             "DeleteContentFailed",
+            "VideoFileRewritten",
             "WaveformCreated",
             "WaveformProgress",
+            "RecoveryPrompt",
+            "RecoveryResult",
             "MigrationStatus"
         };
 
@@ -199,7 +202,7 @@ namespace Segra.Backend.App
                             break;
                         case "CompressVideo":
                             root.TryGetProperty("Parameters", out JsonElement compressParameterElement);
-                            _ = Task.Run(() => HandleCompressVideo(compressParameterElement));
+                            _ = HandleCompressVideo(compressParameterElement);
                             break;
                         case "ApplyUpdate":
                             UpdateService.ApplyUpdate();
@@ -497,6 +500,7 @@ namespace Segra.Backend.App
                             await UpdateService.SendCurrentUpdateProgressToFrontend();
                             await SendFrontendMessage("MigrationStatus", MigrationService.Status);
                             await FlushPendingModalsAsync();
+                            await RecoveryService.SendPendingAsync();
                             _ = Task.Run(() => UpdateService.GetReleaseNotes());
                             break;
                         case "SetVideoLocation":

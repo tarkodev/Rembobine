@@ -17,9 +17,9 @@ namespace Segra.Backend.Media
         /// atom, which lets callers fall back to other probes (e.g. ffmpeg's
         /// standard title/handler_name tags) before labeling. Returns null
         /// when the file isn't parsable as ISO-BMFF, or when it contains fewer
-        /// than two audio tracks.
+        /// than two audio tracks unless the caller wants the complete track count.
         /// </summary>
-        public static async Task<List<string?>?> ReadAudioTrackNamesAsync(string filePath)
+        public static async Task<List<string?>?> ReadAudioTrackNamesAsync(string filePath, bool includeSingle = false)
         {
             try
             {
@@ -37,7 +37,7 @@ namespace Segra.Backend.Media
                 var rawNames = new List<string?>();
                 ParseMoov(moov, rawNames);
 
-                return rawNames.Count >= 2 ? rawNames : null;
+                return includeSingle || rawNames.Count >= 2 ? rawNames : null;
             }
             catch (Exception ex)
             {

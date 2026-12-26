@@ -385,7 +385,7 @@ namespace Segra.Backend.Media
         /// <summary>
         /// Runs ffmpeg without progress tracking (simple execution)
         /// </summary>
-        public static async Task RunSimple(IEnumerable<string> arguments, Action<string>? onOutput = null, CancellationToken cancellationToken = default)
+        public static async Task RunSimple(IEnumerable<string> arguments, Action<string>? onOutput = null, CancellationToken cancellationToken = default, Func<Stream, Task>? writeInput = null)
         {
             if (!FFmpegExists())
             {
@@ -397,6 +397,7 @@ namespace Segra.Backend.Media
                 FileName = FFmpegExecutable,
                 RedirectStandardError = true,
                 RedirectStandardOutput = true,
+                RedirectStandardInput = writeInput != null,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
@@ -433,7 +434,20 @@ namespace Segra.Backend.Media
                     // Begin async reading to prevent buffer deadlock
                     process.BeginOutputReadLine();
                     process.BeginErrorReadLine();
-
+                    if (writeInput != null)
+                    {
+                        try
+                        {
+                            await using var stdin = process.StandardInput.BaseStream;
+                            await writeInput(stdin);
+                        }
+                        catch
+                        {
+                            try { if (!process.HasExited) process.Kill(); } catch { }
+                            await process.WaitForExitAsync();
+                            throw;
+                        }
+                    }
                     await process.WaitForExitAsync();
 
                     cancellationToken.ThrowIfCancellationRequested();

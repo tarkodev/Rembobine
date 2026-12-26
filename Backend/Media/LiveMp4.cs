@@ -80,6 +80,26 @@ namespace Segra.Backend.Media
 
         private static readonly HashSet<string> _containers = new() { "moov", "trak", "mdia", "minf", "stbl", "edts", "mvex", "moof", "traf" };
 
+        // Recovery can feed complete fragments straight to a non-seeking demuxer.
+        // Never include a partial final sample. No per-frame index is built here.
+        internal static long LastCompleteFragment(FileStream fs)
+        {
+            long length = fs.Length, end = 0, pos = 0;
+            byte[] header = new byte[16];
+            bool haveMovie = false;
+            while (TryReadBoxHeader(fs, pos, length, header, out long size, out string type, out _))
+            {
+                pos += size;
+                if (type == "moov") haveMovie = true;
+                if (type != "moof" || !haveMovie) continue;
+                if (!TryReadBoxHeader(fs, pos, length, header, out long dataSize, out string dataType, out _)
+                    || dataType != "mdat" || BinaryPrimitives.ReadUInt32BigEndian(header) == 0) break;
+                pos += dataSize;
+                end = pos;
+            }
+            return end;
+        }
+
         public static LiveMp4? TryBuild(string path)
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);

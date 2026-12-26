@@ -15,6 +15,8 @@ internal static class SessionCutService
     private sealed record Piece(Range Selection, double Origin, double Length, double Offset);
     private sealed record Output(string Path, List<Piece> Pieces)
     {
+        public VideoFile.Stamp? Verified { get; set; }
+        public VideoFile.Stamp? VerifiedCamera { get; set; }
         public string? WebcamPath { get; set; }
         public string? Id { get; set; }
     }
@@ -128,11 +130,14 @@ internal static class SessionCutService
         try
         {
             await job.Send();
+            await EmbeddedMetadataService.FlushAsync(source.Id);
             string sidecar = FolderNames.GetMetadataFilePath(source.Type, source.Id);
             string originalMetadata = await File.ReadAllTextAsync(sidecar);
             source = JsonSerializer.Deserialize<Content>(originalMetadata) ?? throw new InvalidDataException("Could not read the session metadata.");
             if (LibraryFolderSync.IsRecordingPath(source.FilePath))
                 throw new InvalidOperationException("Wait for this Full Session to finish recording.");
+            if (!input.Owns(VideoAccess.Key(source.FilePath))) throw new IOException("The session moved before export.");
+            var originalStamp = request.DeleteOriginal ? VideoFile.Inspect(source.FilePath) : null;
             var originalFile = new FileInfo(source.FilePath);
             long originalSize = originalFile.Length;
             DateTime originalWrite = originalFile.LastWriteTimeUtc;
@@ -215,7 +220,7 @@ internal static class SessionCutService
                 output.Id = await ContentService.CreateMetadataFile(output.Path, source.Type, source.Game,
                     marks.OrderBy(b => b.Time).ToList(), title, source.CreatedAt, source.IgdbId, source.IsImported,
                     source.AudioTrackNames, source.AudioTrackTypes, source.Compressed, source.GameExePath, webcam, matches,
-                    exportedAt: DateTime.Now, sourceExcerpts: excerpts) ?? throw new IOException("Could not save the cut session.");
+                    exportedAt: DateTime.Now, sourceExcerpts: excerpts, protectFromCleanup: source.ProtectFromCleanup) ?? throw new IOException("Could not save the cut session.");
                 Report(1);
                 finishedLength += length;
             }
@@ -236,21 +241,28 @@ internal static class SessionCutService
             {
                 foreach (var output in outputs)
                 {
-                    double durationOnDisk = (await FFmpegService.GetVideoDuration(output.Path)).TotalSeconds;
-                    if (durationOnDisk <= 0 || Math.Abs(durationOnDisk - output.Pieces.Sum(p => p.Length)) > 0.1 ||
-                        (output.WebcamPath != null && (await FFmpegService.GetVideoDuration(output.WebcamPath)) <= TimeSpan.Zero))
-                        throw new IOException("An exported file could not be verified. The original was kept.");
+                    await PendingVideo.ReadPublished(output.Path, source.Type, output.Id);
+                    var expected = TimeSpan.FromSeconds(output.Pieces.Sum(p => p.Length));
+                    output.Verified = VideoFile.Inspect(output.Path) ?? throw new IOException("A cut is unavailable. The original was kept.");
+                    await PendingVideo.Validate(output.Path, expected, await PendingVideo.AudioTracks(source.FilePath), tolerance: 0.1);
+                    if (output.WebcamPath is string camera)
+                    {
+                        output.VerifiedCamera = VideoFile.Inspect(camera) ?? throw new IOException("A webcam export is unavailable. The original was kept.");
+                        await PendingVideo.Validate(camera);
+                    }
                 }
 
                 await ContentService.MetadataWriteLock.WaitAsync();
                 try
                 {
-                    if (outputs.Any(o => !File.Exists(o.Path) || !File.Exists(FolderNames.GetMetadataFilePath(source.Type, o.Id!)) ||
-                        (o.WebcamPath != null && !File.Exists(o.WebcamPath))))
+                    foreach (var o in outputs) await PendingVideo.ReadPublished(o.Path, source.Type, o.Id);
+                    if (outputs.Any(o => o.Verified != VideoFile.Inspect(o.Path) ||
+                        (o.WebcamPath != null && o.VerifiedCamera != VideoFile.Inspect(o.WebcamPath))))
                         throw new IOException("An exported file is missing. The original was kept.");
                     originalFile.Refresh();
                     originalCamera?.Refresh();
-                    if (!originalFile.Exists || originalFile.Length != originalSize || originalFile.LastWriteTimeUtc != originalWrite ||
+                    if (originalStamp == null || originalStamp != VideoFile.Inspect(source.FilePath) ||
+                        !originalFile.Exists || originalFile.Length != originalSize || originalFile.LastWriteTimeUtc != originalWrite ||
                         (originalCamera != null && (!originalCamera.Exists || originalCamera.Length != cameraSize || originalCamera.LastWriteTimeUtc != cameraWrite)) ||
                         source.Id != request.SourceId || await File.ReadAllTextAsync(sidecar) != originalMetadata ||
                         LibraryFolderSync.IsRecordingPath(source.FilePath))
@@ -286,8 +298,10 @@ internal static class SessionCutService
             {
                 foreach (var o in outputs)
                 {
-                    await ContentService.DeleteContent(o.Path, Content.ContentType.Session, o.Id, reloadState: false);
-                    ContentService.DeleteWebcamFile(o.WebcamPath);
+                    if (o.Id != null)
+                        await ContentService.DeleteContent(o.Path, Content.ContentType.Session, o.Id, reloadState: false);
+                    else if (VideoFile.Inspect(o.Path) is { Length: 0 } reservation)
+                        VideoFile.RemoveUnindexed(o.Path, reservation);
                 }
             }
             await SettingsService.LoadContentFromFolderIntoState();

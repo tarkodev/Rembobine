@@ -30,7 +30,7 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
           size="sm"
           className="join-item h-10 hover:text-accent"
           disabled={busy}
-          title="Export the selected segments to new Full Sessions and keep the original"
+          title="Copy from the preceding keyframe into new Full Sessions and keep the original. Use Create Clip with Quick Cut off for precise boundaries."
           onClick={() => onCut(false)}
         >
           <Scissors size={20} />
@@ -91,6 +91,15 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
           }
         }}
       >
+        <div className="max-w-64 px-2 py-1 text-xs text-base-content/80" role="note">
+          Lossless cuts can include extra frames before and after each selection. For precise cuts,
+          use Create Clip with Quick Cut off.
+          {confirming && (
+            <strong className="mt-1 block text-error">
+              The original will be permanently deleted after verification.
+            </strong>
+          )}
+        </div>
         <Button
           type="button"
           variant={confirming ? 'danger' : 'ghost'}

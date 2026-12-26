@@ -12,122 +12,107 @@ namespace Segra.Backend.Recorder
     internal class RecoveryService
     {
         private static readonly Dictionary<string, OrphanedFile> _pendingRecoveries = new();
-        private static readonly Dictionary<string, string> _detectedGames = new();
+        private static readonly HashSet<string> InProgress = new();
 
         public static async Task CheckForOrphanedFilesAsync()
         {
             try
             {
-                // Wait for migrations to complete before checking for orphaned files
                 await MigrationService.WaitForMigrationsAsync();
-                var orphanedFiles = FindOrphanedVideoFiles();
-
-                if (orphanedFiles.Count == 0)
-                    return;
-
-                Log.Information($"Found {orphanedFiles.Count} orphaned video file(s) without metadata");
-
-                foreach (var orphanedFile in orphanedFiles)
+                foreach (var file in FindOrphanedVideoFiles())
                 {
-                    orphanedFile.Embedded = await EmbeddedMetadataService.ReadAsync(orphanedFile.FilePath);
+                    file.Embedded = await EmbeddedMetadataService.ReadAsync(file.FilePath);
+                    lock (_pendingRecoveries)
+                    {
+                        if (_pendingRecoveries.Values.Any(p => VideoAccess.Same(p.FilePath, file.FilePath))) continue;
+                        _pendingRecoveries.Add(Guid.NewGuid().ToString(), file);
+                    }
                 }
+                await SendPendingAsync();
+            }
+            catch (Exception ex) { Log.Error(ex, "Unable to check for interrupted recordings"); }
+        }
 
-                var fileDataList = orphanedFiles.Select(orphanedFile =>
+        // Prompts survive a late first window, a WebView reload and a disconnected progress UI.
+        internal static Task SendPendingAsync()
+        {
+            lock (_pendingRecoveries)
+            {
+                if (_pendingRecoveries.Count == 0) return Task.CompletedTask;
+                var files = _pendingRecoveries.Select(pair => new
                 {
-                    string recoveryId = Guid.NewGuid().ToString();
-                    _pendingRecoveries[recoveryId] = orphanedFile;
-
-                    FileInfo fileInfo = new(orphanedFile.FilePath);
-                    double fileSizeMB = fileInfo.Length / (1024.0 * 1024.0);
-                    string formattedSize = fileSizeMB >= 1024
-                        ? $"{fileSizeMB / 1024.0:F2} GB"
-                        : $"{fileSizeMB:F2} MB";
-
-                    string typeLabel = orphanedFile.Type switch
+                    recoveryId = pair.Key,
+                    fileName = pair.Value.FileName,
+                    filePath = pair.Value.FilePath,
+                    type = pair.Value.Type.ToString(),
+                    typeLabel = pair.Value.Type switch
                     {
                         Content.ContentType.Session => "Session Recording",
-                        Content.ContentType.Clip => "Clip",
-                        Content.ContentType.Highlight => "Highlight",
                         Content.ContentType.Buffer => "Replay Buffer",
-                        _ => orphanedFile.Type.ToString()
-                    };
-
-                    string? detectedGame = !string.IsNullOrEmpty(orphanedFile.Embedded?.Game) ? orphanedFile.Embedded.Game : orphanedFile.FolderGame;
-                    if (!string.IsNullOrEmpty(detectedGame))
-                    {
-                        _detectedGames[recoveryId] = detectedGame;
-                    }
-
-                    return new
-                    {
-                        recoveryId,
-                        fileName = orphanedFile.FileName,
-                        filePath = orphanedFile.FilePath,
-                        type = orphanedFile.Type.ToString(),
-                        typeLabel,
-                        fileSize = formattedSize,
-                        detectedGame
-                    };
+                        _ => pair.Value.Type.ToString()
+                    },
+                    fileSize = ContentService.FormatFileSize(pair.Value.Stamp.Length),
+                    detectedGame = pair.Value.Embedded?.Game ?? pair.Value.FolderGame,
+                    working = InProgress.Contains(pair.Key)
                 }).ToList();
-
-                await MessageService.SendFrontendMessage("RecoveryPrompt", new
-                {
-                    files = fileDataList,
-                    totalCount = fileDataList.Count
-                });
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"Error during recovery check: {ex.Message}");
+                return MessageService.SendFrontendMessage("RecoveryPrompt", new { files, totalCount = files.Count });
             }
         }
 
         public static async Task HandleRecoveryConfirm(JsonElement parameters)
         {
+            if (!parameters.TryGetProperty("recoveryId", out var key) || key.GetString() is not string recoveryId ||
+                !parameters.TryGetProperty("action", out var act) || act.GetString() is not ("recover" or "delete" or "skip")) return;
+            OrphanedFile? file;
+            lock (_pendingRecoveries)
+            {
+                if (!_pendingRecoveries.TryGetValue(recoveryId, out file) || !InProgress.Add(recoveryId)) return;
+            }
+
             using var work = BackgroundWork.Begin();
+            bool success = false;
+            string? error = null;
             try
             {
-                if (!parameters.TryGetProperty("recoveryId", out JsonElement recoveryIdElement) ||
-                    !parameters.TryGetProperty("action", out JsonElement actionElement))
+                if (act.GetString() != "skip")
                 {
-                    Log.Error("Missing required parameters in RecoveryConfirm");
-                    return;
+                    string path = file.FilePath;
+                    if (!VideoAccess.TryBeginChange(path)) throw new IOException("The recording is in use.");
+                    try
+                    {
+                        if (!await VideoAccess.DrainCaches(path) || !VideoFile.IsManaged(path, file.Type)
+                            || LibraryFolderSync.IsRecordingPath(path) || !EmbeddedMetadataService.IsUnfinishedFragmented(path)
+                            || VideoFile.Inspect(path) != file.Stamp
+                            || ReadTrackedFilePaths(FolderNames.GetMetadataFolderPath(file.Type), out _).Contains(path))
+                            throw new IOException("The recording has changed.");
+                        if (act.GetString() == "delete")
+                        {
+                            if (!VideoFile.RemoveUnindexed(path, file.Stamp)) throw new IOException("The recording has changed.");
+                        }
+                        else
+                        {
+                            string? game = parameters.TryGetProperty("gameOverride", out var value) ? value.GetString() : null;
+                            await RecoverFile(file, string.IsNullOrWhiteSpace(game) ? file.Embedded?.Game ?? file.FolderGame : game);
+                            await SettingsService.LoadContentFromFolderIntoState(true);
+                        }
+                    }
+                    finally { VideoAccess.EndChange(path); }
                 }
-
-                string recoveryId = recoveryIdElement.GetString()!;
-                string action = actionElement.GetString()!;
-                string? gameOverride = parameters.TryGetProperty("gameOverride", out JsonElement gameOverrideElement)
-                    ? gameOverrideElement.GetString()
-                    : null;
-
-                if (!_pendingRecoveries.TryGetValue(recoveryId, out OrphanedFile? orphanedFile))
-                {
-                    Log.Warning($"No pending recovery found for recoveryId: {recoveryId}");
-                    return;
-                }
-
-                _pendingRecoveries.Remove(recoveryId);
-                _detectedGames.TryGetValue(recoveryId, out string? detectedGame);
-                _detectedGames.Remove(recoveryId);
-
-                switch (action)
-                {
-                    case "recover":
-                        string? gameName = string.IsNullOrEmpty(gameOverride) ? detectedGame : gameOverride;
-                        await RecoverFile(orphanedFile, gameName);
-                        await SettingsService.LoadContentFromFolderIntoState(true);
-                        break;
-                    case "delete":
-                        DeleteFile(orphanedFile);
-                        break;
-                    case "skip":
-                        Log.Information($"User skipped recovery for: {orphanedFile.FileName}");
-                        break;
-                }
+                success = true;
             }
             catch (Exception ex)
             {
-                Log.Error($"Error handling recovery confirmation: {ex.Message}");
+                Log.Warning(ex, "Unable to complete recovery action for {Path}", file.FilePath);
+                error = "Could not verify or access this recording. No original was removed. Check disk space and file access, then retry or skip.";
+            }
+            finally
+            {
+                lock (_pendingRecoveries)
+                {
+                    InProgress.Remove(recoveryId);
+                    if (success) _pendingRecoveries.Remove(recoveryId);
+                }
+                await MessageService.SendFrontendMessage("RecoveryResult", new { recoveryId, success, error });
             }
         }
 
@@ -168,10 +153,15 @@ namespace Segra.Backend.Recorder
                     continue;
 
                 // Metadata is named by content id, so a video is orphaned when no metadata file points at it
-                var trackedPaths = ReadTrackedFilePaths(metadataFolder);
+                var trackedPaths = ReadTrackedFilePaths(metadataFolder, out var recovered);
 
                 // Search recursively to find files in game subfolders
-                var videoFiles = Directory.GetFiles(videoFolder, "*.mp4", SearchOption.AllDirectories);
+                var videoFiles = Directory.EnumerateFiles(videoFolder, "*.mp4", new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint
+                });
 
                 foreach (var videoFile in videoFiles)
                 {
@@ -179,7 +169,8 @@ namespace Segra.Backend.Recorder
                     // crashed OBS recordings that need an explicit remux.
                     if (!trackedPaths.Contains(PathUtils.Normalize(videoFile))
                         && !LibraryFolderSync.IsRecordingPath(videoFile)
-                        && EmbeddedMetadataService.IsUnfinishedFragmented(videoFile))
+                        && EmbeddedMetadataService.IsUnfinishedFragmented(videoFile) && VideoFile.IsManaged(videoFile, type)
+                        && VideoFile.Inspect(videoFile) is { } stamp && !recovered.Contains(Fingerprint(stamp)))
                     {
                         // Detect game from parent folder name (e.g., "Full Sessions/PUBG/video.mp4" -> "PUBG")
                         string? folderGame = null;
@@ -198,6 +189,7 @@ namespace Segra.Backend.Recorder
                             FilePath = videoFile,
                             Type = type,
                             FileName = Path.GetFileName(videoFile),
+                            Stamp = stamp,
                             FolderGame = folderGame
                         });
                     }
@@ -207,9 +199,12 @@ namespace Segra.Backend.Recorder
             return orphanedFiles;
         }
 
-        private static HashSet<string> ReadTrackedFilePaths(string metadataFolder)
+        private static string Fingerprint(VideoFile.Stamp stamp) => $"{stamp.Length}-{stamp.WriteUtc.Ticks}-{stamp.Digest}";
+
+        private static HashSet<string> ReadTrackedFilePaths(string metadataFolder, out HashSet<string> recovered)
         {
-            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            recovered = new();
+            var paths = new HashSet<string>(VideoAccess.Paths);
             if (!Directory.Exists(metadataFolder))
                 return paths;
 
@@ -220,6 +215,9 @@ namespace Segra.Backend.Recorder
                     var metadata = JsonSerializer.Deserialize<Content>(File.ReadAllText(metadataFile));
                     if (!string.IsNullOrEmpty(metadata?.FilePath))
                         paths.Add(PathUtils.Normalize(metadata.FilePath));
+                    if (metadata?.RecoveryFingerprint is string fingerprint && File.Exists(metadata.FilePath)
+                        && metadata.LibraryFileIdentity != null && metadata.LibraryFileIdentity == LibraryVideoIndex.ReadIdentity(metadata.FilePath))
+                        recovered.Add(fingerprint);
                 }
                 catch (Exception ex)
                 {
@@ -252,8 +250,17 @@ namespace Segra.Backend.Recorder
                 Log.Information($"Recovering file: {orphanedFile.FileName}");
                 await SendProgress(0, "importing");
 
-                if (EmbeddedMetadataService.IsUnfinishedFragmented(orphanedFile.FilePath))
-                    await RemuxUnfinished(orphanedFile.FilePath, p => _ = SendProgress(p * 90, "importing"));
+                string original = orphanedFile.FilePath;
+                string folder = Path.GetDirectoryName(original)!;
+                string output = PathUtils.Combine(folder, $"{displayName} (Recovered).mp4");
+                for (int n = 2; Path.Exists(output); n++)
+                    output = PathUtils.Combine(folder, $"{displayName} (Recovered {n}).mp4");
+                using var pending = new PendingVideo(output);
+                await RemuxUnfinished(original, pending.TemporaryPath, p => _ = SendProgress(p * 75, "importing"));
+                await SendProgress(80, "importing");
+                var duration = await PendingVideo.Validate(pending.TemporaryPath, audioTracks: await PendingVideo.AudioTracks(original));
+                if (VideoFile.Inspect(original) != orphanedFile.Stamp) throw new IOException("The source changed during recovery.");
+                pending.Publish(output);
 
                 string gameName;
                 if (!string.IsNullOrEmpty(detectedGame))
@@ -272,7 +279,7 @@ namespace Segra.Backend.Recorder
                 bool sameGame = embedded != null && string.Equals(embedded.Game, gameName, StringComparison.Ordinal);
 
                 string? recoveredId = await ContentService.CreateMetadataFile(
-                    orphanedFile.FilePath,
+                    output,
                     orphanedFile.Type,
                     gameName,
                     embedded?.Bookmarks,
@@ -286,90 +293,56 @@ namespace Segra.Backend.Recorder
                     matches: embedded?.Matches,
                     recordingStartedAt: embedded?.RecordingStartedAt,
                     exportedAt: embedded?.ExportedAt,
-                    sourceExcerpts: embedded?.SourceExcerpts
+                    sourceExcerpts: embedded?.SourceExcerpts,
+                    recoveryFingerprint: Fingerprint(orphanedFile.Stamp)
                 );
+                await PendingVideo.ReadPublished(output, orphanedFile.Type, recoveredId);
 
                 await SendProgress(92, "importing");
-                await ContentService.CreateThumbnail(orphanedFile.FilePath, orphanedFile.Type, recoveredId);
+                await ContentService.CreateThumbnail(output, orphanedFile.Type, recoveredId);
                 await SendProgress(95, "importing");
-                await ContentService.CreateWaveformFile(orphanedFile.FilePath, orphanedFile.Type, recoveredId);
+                _ = Task.Run(() => ContentService.CreateWaveformFile(output, orphanedFile.Type, recoveredId));
 
                 Log.Information($"Successfully recovered: {orphanedFile.FileName}");
                 await SendProgress(100, "done");
+                await MessageService.ShowModal("Recovered copy saved", $"Saved {duration:c} of verified media as “{Path.GetFileName(output)}”. The interrupted original was kept in the same folder. The last incomplete fragment may be missing.");
             }
             catch (Exception ex)
             {
                 Log.Error($"Failed to recover file {orphanedFile.FileName}: {ex.Message}");
                 await SendProgress(100, "error", "Recovery failed");
+                throw;
             }
         }
 
-        // Lossless copy into a regular MP4 so it gets a duration and seek index; keeps the original if it fails
-        private static async Task RemuxUnfinished(string filePath, Action<double> onProgress)
+        // Feed only complete moof/mdat pairs to the remuxer. An abruptly truncated last
+        // packet can otherwise give exit code zero and leave an undecodable final frame.
+        private static async Task RemuxUnfinished(string filePath, string destination, Action<double> onProgress)
         {
-            string tempPath = filePath + ".remux.tmp";
-            using var stopPolling = new CancellationTokenSource();
-            try
+            await using var source = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
+            long limit = LiveMp4.LastCompleteFragment(source);
+            if (limit == 0) throw new InvalidDataException("No complete recording fragment found.");
+            source.Position = 0;
+            List<string> args = ["-y", "-nostdin", "-xerror", "-f", "mp4", "-i", "pipe:0", "-map", "0:v:0", "-map", "0:a?", "-c", "copy"];
+            var names = await Mp4BoxReader.ReadAudioTrackNamesAsync(filePath, includeSingle: true);
+            for (int t = 0; t < (names?.Count ?? 0); t++)
+                if (!string.IsNullOrWhiteSpace(names![t])) args.AddRange([$"-metadata:s:a:{t}", $"title={names[t]}"]);
+            args.AddRange(["-f", "mp4", destination]);
+            await FFmpegService.RunSimple(args, writeInput: async input =>
             {
-                Log.Information($"Remuxing unfinished recording: {filePath}");
-                List<string> arguments = ["-y", "-i", filePath, "-map", "0", "-c", "copy"];
-                // Stream copy drops OBS's track names (trak/udta/name), so carry them over as titles
-                var trackNames = await Mp4BoxReader.ReadAudioTrackNamesAsync(filePath);
-                for (int t = 0; t < (trackNames?.Count ?? 0); t++)
+                byte[] buffer = new byte[128 * 1024];
+                int lastPercent = -1;
+                while (source.Position < limit)
                 {
-                    if (!string.IsNullOrWhiteSpace(trackNames![t]))
-                        arguments.AddRange([$"-metadata:s:a:{t}", $"title={trackNames[t]}"]);
+                    int read = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, limit - source.Position)));
+                    if (read == 0) throw new EndOfStreamException();
+                    await input.WriteAsync(buffer.AsMemory(0, read));
+                    double progress = (double)source.Position / limit;
+                    int percent = (int)(100 * progress);
+                    if (percent > lastPercent) onProgress(progress);
+                    lastPercent = percent;
                 }
-                arguments.AddRange(["-f", "mp4", tempPath]);
-
-                // A stream copy is about as large as its source, so the output size tracks progress
-                long sourceSize = new FileInfo(filePath).Length;
-                _ = Task.Run(async () =>
-                {
-                    while (true)
-                    {
-                        await Task.Delay(500);
-                        // Checked after the delay so no update lands after the final one
-                        if (stopPolling.IsCancellationRequested)
-                            break;
-                        var temp = new FileInfo(tempPath);
-                        if (temp.Exists && sourceSize > 0)
-                            onProgress(Math.Min(1, (double)temp.Length / sourceSize));
-                    }
-                });
-
-                await FFmpegService.RunSimple(arguments);
-                stopPolling.Cancel();
-                File.Move(tempPath, filePath, overwrite: true);
-                Log.Information($"Remuxed unfinished recording: {filePath}");
-            }
-            catch (Exception ex)
-            {
-                stopPolling.Cancel();
-                Log.Warning($"Could not remux {filePath}, keeping it as is: {ex.Message}");
-                try
-                {
-                    File.Delete(tempPath);
-                }
-                catch (Exception)
-                {
-                    // Best effort
-                }
-            }
-        }
-
-        private static void DeleteFile(OrphanedFile orphanedFile)
-        {
-            try
-            {
-                Log.Information($"Deleting orphaned file: {orphanedFile.FileName}");
-                File.Delete(orphanedFile.FilePath);
-                Log.Information($"Successfully deleted: {orphanedFile.FileName}");
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"Failed to delete file {orphanedFile.FileName}: {ex.Message}");
-            }
+            });
         }
 
         private class OrphanedFile
@@ -380,6 +353,7 @@ namespace Segra.Backend.Recorder
                 get => _filePath;
                 set => _filePath = PathUtils.Normalize(value ?? string.Empty);
             }
+            public required VideoFile.Stamp Stamp { get; set; }
             public required Content.ContentType Type { get; set; }
             public required string FileName { get; set; }
             public string? FolderGame { get; set; }

@@ -36,7 +36,7 @@ namespace Segra.Backend.Media
         /// Writes the metadata file for a video and returns the new content id, or null when it could not be written.
         /// The id is the file name of the metadata, thumbnail and waveform files.
         /// </summary>
-        public static async Task<string?> CreateMetadataFile(string filePath, Content.ContentType type, string game, List<Bookmark>? bookmarks = null, string? title = null, DateTime? createdAt = null, int? igdbId = null, bool isImported = false, List<string>? audioTrackNames = null, List<string>? audioTrackTypes = null, bool compressed = false, string? gameExePath = null, WebcamLayer? webcam = null, List<GameMatch>? matches = null, DateTime? recordingStartedAt = null, DateTime? replayEndedAt = null, DateTime? exportedAt = null, List<SourceExcerpt>? sourceExcerpts = null)
+        public static async Task<string?> CreateMetadataFile(string filePath, Content.ContentType type, string game, List<Bookmark>? bookmarks = null, string? title = null, DateTime? createdAt = null, int? igdbId = null, bool isImported = false, List<string>? audioTrackNames = null, List<string>? audioTrackTypes = null, bool compressed = false, string? gameExePath = null, WebcamLayer? webcam = null, List<GameMatch>? matches = null, DateTime? recordingStartedAt = null, DateTime? replayEndedAt = null, DateTime? exportedAt = null, List<SourceExcerpt>? sourceExcerpts = null, string? recoveryFingerprint = null, bool protectFromCleanup = false)
         {
             bookmarks ??= [];
             filePath = PathUtils.Normalize(filePath);
@@ -69,6 +69,8 @@ namespace Segra.Backend.Media
                 var metadataContent = new Content
                 {
                     LibraryFileIdentity = LibraryVideoIndex.ReadIdentity(filePath),
+                    RecoveryFingerprint = recoveryFingerprint,
+                    ProtectFromCleanup = protectFromCleanup || recoveryFingerprint != null,
                     Type = type,
                     Title = title ?? string.Empty,
                     Game = game,
@@ -106,7 +108,7 @@ namespace Segra.Backend.Media
                     MetadataWriteLock.Release();
                 }
 
-                await EmbeddedMetadataService.EmbedAsync(metadataContent);
+                await EmbeddedMetadataService.EmbedAsync(metadataContent, prepareIndex: true);
                 return metadataContent.Id;
             }
             catch (Exception ex)

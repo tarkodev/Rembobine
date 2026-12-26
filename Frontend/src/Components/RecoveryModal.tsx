@@ -5,7 +5,6 @@ import { sendMessageToBackend } from '../Utils/MessageUtils';
 import { useAppState } from '../Context/AppStateContext';
 import Button from './Button';
 import ConfirmationModal from './ConfirmationModal';
-import { useSettings } from '../Context/SettingsContext';
 
 interface RecoveryModalProps {
   files: RecoveryFileData[];
@@ -13,7 +12,10 @@ interface RecoveryModalProps {
 }
 
 export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
-  const settings = useSettings();
+  const [working, setWorking] = useState<string | null>(
+    () => files.find((f) => f.working)?.recoveryId ?? null,
+  );
+  const [failure, setFailure] = useState('');
   const [currentIndex, setCurrentIndex] = useState(0);
   const [remainingFiles, setRemainingFiles] = useState(files);
   const [gameOverrides, setGameOverrides] = useState<Record<string, string>>({});
@@ -91,6 +93,9 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
   };
 
   const handleAction = (action: 'recover' | 'delete' | 'skip') => {
+    if (working) return;
+    setFailure('');
+    setWorking(currentFile.recoveryId);
     const selectedGame = getCurrentGame(currentFile);
 
     sendMessageToBackend('RecoveryConfirm', {
@@ -98,19 +103,34 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
       action,
       gameOverride: selectedGame || undefined,
     });
-
-    const newRemainingFiles = remainingFiles.filter((_, idx) => idx !== currentIndex);
-
-    if (newRemainingFiles.length === 0) {
-      onClose();
-      return;
-    }
-
-    setRemainingFiles(newRemainingFiles);
-    if (currentIndex >= newRemainingFiles.length) {
-      setCurrentIndex(newRemainingFiles.length - 1);
-    }
   };
+
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const { method, content } = (event as CustomEvent).detail;
+      if (
+        method !== 'RecoveryResult' ||
+        !remainingFiles.some((f) => f.recoveryId === content.recoveryId)
+      )
+        return;
+      setWorking(null);
+      if (!content.success) {
+        setFailure(content.error || 'Recovery failed. The original was kept.');
+        return;
+      }
+      const next = remainingFiles.filter((f) => f.recoveryId !== content.recoveryId);
+      if (!next.length) {
+        onClose();
+        return;
+      }
+      setRemainingFiles(next);
+      setCurrentIndex((index) => Math.min(index, next.length - 1));
+      setInputValue('');
+      setShowDropdown(false);
+    };
+    window.addEventListener('websocket-message', receive);
+    return () => window.removeEventListener('websocket-message', receive);
+  }, [remainingFiles, onClose]);
 
   const goToPrevious = () => {
     if (currentIndex > 0) {
@@ -127,7 +147,7 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
   if (isConfirmingDelete) {
     return (
       <ConfirmationModal
-        title="Delete recovered file?"
+        title="Permanently delete the interrupted original?"
         description={
           <>
             Are you sure you want to permanently delete <strong>{currentFile.fileName}</strong>?
@@ -151,7 +171,12 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
         <div className="flex items-center justify-between w-full pr-8">
           <h2 className="font-bold text-3xl mb-0 text-warning">Recover Video Files?</h2>
           <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" onClick={goToPrevious} disabled={currentIndex === 0}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={goToPrevious}
+              disabled={!!working || currentIndex === 0}
+            >
               <ChevronLeft size={20} />
             </Button>
             <span className="text-gray-400 text-sm">
@@ -161,7 +186,7 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
               variant="ghost"
               size="sm"
               onClick={goToNext}
-              disabled={currentIndex === totalCount - 1}
+              disabled={!!working || currentIndex === totalCount - 1}
             >
               <ChevronRight size={20} />
             </Button>
@@ -180,9 +205,17 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
 
       <div className="modal-body py-2 mt-4">
         <div className="text-gray-300 text-lg mb-4">
-          Found video file without metadata:
+          Interrupted recording
           <div className="font-semibold mt-2">{currentFile.fileName}</div>
-          <div className="text-sm text-gray-400 mt-1">This may be from a crashed recording.</div>
+          <div className="text-sm text-gray-400 mt-1">
+            Recover saves a separate copy of the complete fragments and verifies its video and
+            audio. The original stays in this folder.
+          </div>
+          {failure && (
+            <div role="alert" className="mt-2 text-sm text-error">
+              {failure}
+            </div>
+          )}
         </div>
 
         <div className="bg-base-200 rounded-lg p-4 space-y-2">
@@ -242,18 +275,13 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
       </div>
 
       <div className="modal-action mt-6 flex justify-end gap-3">
-        <Button variant="success" onClick={() => handleAction('recover')}>
-          Recover
+        <Button variant="success" disabled={!!working} onClick={() => handleAction('recover')}>
+          {working ? 'Working…' : failure ? 'Retry recovery' : 'Recover a copy'}
         </Button>
-        <Button
-          variant="danger"
-          onClick={() =>
-            settings.confirmBeforeDeleting ? setIsConfirmingDelete(true) : handleAction('delete')
-          }
-        >
-          Delete
+        <Button variant="danger" disabled={!!working} onClick={() => setIsConfirmingDelete(true)}>
+          Delete original
         </Button>
-        <Button variant="primary" onClick={() => handleAction('skip')}>
+        <Button variant="primary" disabled={!!working} onClick={() => handleAction('skip')}>
           Skip
         </Button>
       </div>
