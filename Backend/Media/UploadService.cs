@@ -139,7 +139,9 @@ namespace Segra.Backend.Media
                     _activeUploads[uploadId] = cts;
                 }
 
-                var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+                await EmbeddedMetadataService.PrepareShareAsync(content);
+                cts.Token.ThrowIfCancellationRequested();
+                await using var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
                 using var formData = new MultipartFormDataContent();
 
                 int lastSentProgress = -1;

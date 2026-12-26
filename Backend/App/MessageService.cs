@@ -62,6 +62,7 @@ namespace Segra.Backend.App
             "VideoFileRewritten",
             "WaveformCreated",
             "WaveformFailed",
+            "FileCopyResult",
             "WaveformProgress",
             "RecoveryPrompt",
             "RecoveryResult",
@@ -351,24 +352,8 @@ namespace Segra.Backend.App
                                 await OpenLibraryFolder(folderParameters);
                             break;
                         case "CopyFileToClipboard":
-                            root.TryGetProperty("Parameters", out JsonElement copyFileParams);
-                            if (copyFileParams.TryGetProperty("FilePath", out JsonElement copyFilePath))
-                            {
-                                string clipboardFilePath = copyFilePath.GetString()!;
-                                if (File.Exists(clipboardFilePath))
-                                {
-                                    PlatformServices.Dialogs.CopyFilesToClipboard(clipboardFilePath);
-                                }
-                                else
-                                {
-                                    Log.Warning($"File not found for clipboard copy: {clipboardFilePath}");
-                                }
-                            }
-                            break;
                         case "CopyFilesToClipboard":
-                            var clipboardPaths = root.GetProperty("Parameters").GetProperty("FilePaths").Deserialize<string[]>();
-                            if (clipboardPaths is { Length: > 0 } && clipboardPaths.All(File.Exists))
-                                PlatformServices.Dialogs.CopyFilesToClipboard(clipboardPaths);
+                            await ClipboardService.CopyAsync(root.GetProperty("Parameters"));
                             break;
                         case "CopyCompressedFileToClipboard":
                             root.TryGetProperty("Parameters", out JsonElement copyCompressedParams);
@@ -377,8 +362,10 @@ namespace Segra.Backend.App
                             {
                                 string compressedSourcePath = copyCompressedFilePath.GetString()!;
                                 int maxSizeMb = copyCompressedMaxSizeMb.GetInt32();
-                                if (!QueueSourceRead(compressedSourcePath, () => CompressionService.CopyCompressedToClipboard(compressedSourcePath, maxSizeMb)))
-                                    await ShowModal("Source unavailable", "Video is being changed.", "error");
+                                string? compressedId = copyCompressedParams.TryGetProperty("ContentId", out var videoId) ? videoId.GetString() : null;
+                                if (!QueueSourceRead(compressedSourcePath, () =>
+                                    CompressionService.CopyCompressedToClipboard(compressedSourcePath, maxSizeMb, compressedId)))
+                                    await CompressionService.ReportCopyFailure(compressedSourcePath, "Video is being changed.");
                             }
                             else
                             {

@@ -178,7 +178,10 @@ export function ScreenshotCardMenu({
                 variant="menu"
                 onClick={() =>
                   runAction(() =>
-                    sendMessageToBackend('CopyFileToClipboard', { FilePath: screenshot.filePath }),
+                    sendMessageToBackend('CopyFileToClipboard', {
+                      FilePath: screenshot.filePath,
+                      SelectionId: screenshot.selectionId,
+                    }),
                   )
                 }
               >

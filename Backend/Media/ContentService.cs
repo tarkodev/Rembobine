@@ -73,6 +73,7 @@ namespace Segra.Backend.Media
                 var metadataContent = new Content
                 {
                     LibraryFileIdentity = LibraryVideoIndex.ReadIdentity(filePath),
+                    PendingChapterRevision = Guid.NewGuid(),
                     RecoveryFingerprint = recoveryFingerprint,
                     ProtectFromCleanup = protectFromCleanup || recoveryFingerprint != null,
                     Type = type,
@@ -929,6 +930,7 @@ namespace Segra.Backend.Media
                     c.Bookmarks ??= [];
                     added = newBookmarks.Where(b => !IsDeletedMediaBookmark(b) && !c.Bookmarks.Any(e => e.Id == b.Id)).ToList();
                     c.Bookmarks.AddRange(added);
+                    if (added.Count > 0) c.PendingChapterRevision = Guid.NewGuid();
                 });
                 if (content == null || added.Count == 0)
                     return;
@@ -960,6 +962,7 @@ namespace Segra.Backend.Media
                 {
                     c.Bookmarks ??= [];
                     update(c.Bookmarks);
+                    c.PendingChapterRevision = Guid.NewGuid();
                 });
                 if (content == null)
                     return;
@@ -1033,6 +1036,7 @@ namespace Segra.Backend.Media
                     if (bookmark != null && previous != null && (previous.Time != bookmark.Time || previous.Type != bookmark.Type))
                         throw new IOException("Bookmark id already in use.");
                     current.ApplyBookmark(id, bookmark);
+                    current.PendingChapterRevision = Guid.NewGuid();
                 });
                 if (result == null) throw new IOException("The bookmark could not be saved.");
                 saved = true;
@@ -1100,6 +1104,7 @@ namespace Segra.Backend.Media
                         current.FilePath = target;
                     }
                     current.Title = newTitle;
+                    current.PendingChapterRevision = Guid.NewGuid();
                     string temporary = metadata + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     try
                     {

@@ -61,7 +61,7 @@ namespace Segra.Backend.Platform
         Task OpenFileLocationAsync(string filePath);
         Task OpenFolderAsync(string folderPath);
         void OpenUrl(string url);
-        void CopyFilesToClipboard(params string[] filePaths);
+        Task<bool> CopyFilesToClipboard(params string[] filePaths);
     }
 
     /// <summary>Manages launch-on-startup registration.</summary>

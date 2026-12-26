@@ -10,9 +10,15 @@ namespace Segra.Backend.Media
 {
     internal static class CompressionService
     {
+        internal static async Task ReportCopyFailure(string filePath, string message)
+        {
+            await MessageService.SendFrontendMessage("ClipboardCompressionProgress", new { filePath, progress = -1, status = "error", message });
+            await MessageService.ShowModal("Could not copy the video", message, "error");
+        }
+
         // Compresses the video to a temp file capped at maxSizeMb and puts it on the clipboard.
-        // The original file is never touched.
-        public static async Task CopyCompressedToClipboard(string filePath, int maxSizeMb)
+        // Flush any confirmed chapter edits before handing off the original or encoding a copy.
+        public static async Task CopyCompressedToClipboard(string filePath, int maxSizeMb, string? contentId)
         {
             using var work = BackgroundWork.Begin();
             int processId = Guid.NewGuid().GetHashCode();
@@ -22,15 +28,16 @@ namespace Segra.Backend.Media
                 if (!File.Exists(filePath))
                 {
                     Log.Error($"File not found for clipboard compression: {filePath}");
-                    await MessageService.SendFrontendMessage("ClipboardCompressionProgress", new { filePath, progress = -1, status = "error", message = "File not found" });
+                    await ReportCopyFailure(filePath, "File not found");
                     return;
                 }
 
+                await ClipboardService.CheckVideoAsync(filePath, contentId);
                 long maxBytes = (long)maxSizeMb * 1024 * 1024;
                 if (new FileInfo(filePath).Length <= maxBytes)
                 {
                     Log.Information($"File already under {maxSizeMb}MB, copying original to clipboard: {filePath}");
-                    PlatformServices.Dialogs.CopyFilesToClipboard(filePath);
+                    await ClipboardService.PutAsync(filePath);
                     await MessageService.SendFrontendMessage("ClipboardCompressionProgress", new { filePath, progress = 100, status = "done" });
                     return;
                 }
@@ -56,7 +63,7 @@ namespace Segra.Backend.Media
                 if (duration <= 0)
                 {
                     Log.Error($"Could not determine duration for clipboard compression: {filePath}");
-                    await MessageService.SendFrontendMessage("ClipboardCompressionProgress", new { filePath, progress = -1, status = "error", message = "Could not read video duration" });
+                    await ReportCopyFailure(filePath, "Could not read video duration");
                     return;
                 }
 
@@ -94,7 +101,7 @@ namespace Segra.Backend.Media
                     if (!File.Exists(outputPath))
                     {
                         Log.Error($"Clipboard compression failed for: {filePath}");
-                        await MessageService.SendFrontendMessage("ClipboardCompressionProgress", new { filePath, progress = -1, status = "error", message = "Compression failed" });
+                        await ReportCopyFailure(filePath, "Compression failed");
                         return;
                     }
 
@@ -113,19 +120,19 @@ namespace Segra.Backend.Media
 
                 if (!success)
                 {
-                    await MessageService.SendFrontendMessage("ClipboardCompressionProgress", new { filePath, progress = -1, status = "error", message = $"Could not compress under {maxSizeMb}MB" });
+                    await ReportCopyFailure(filePath, $"Could not compress under {maxSizeMb}MB");
                     return;
                 }
 
                 await PendingVideo.Validate(outputPath, durationTs, decode: false);
                 copy.Publish(finalPath);
-                PlatformServices.Dialogs.CopyFilesToClipboard(finalPath);
+                await ClipboardService.PutAsync(finalPath);
                 await MessageService.SendFrontendMessage("ClipboardCompressionProgress", new { filePath, progress = 100, status = "done" });
             }
             catch (Exception ex)
             {
                 Log.Error(ex, $"Error compressing video for clipboard: {filePath}");
-                await MessageService.SendFrontendMessage("ClipboardCompressionProgress", new { filePath, progress = -1, status = "error", message = ex.Message });
+                await ReportCopyFailure(filePath, ex.Message);
             }
         }
 
@@ -152,6 +159,7 @@ namespace Segra.Backend.Media
                         string metadata = FolderNames.GetMetadataFilePath(current.Type, current.Id);
                         var previous = await File.ReadAllTextAsync(metadata);
                         current.Compressed = true;
+                        current.PendingChapterRevision = Guid.NewGuid();
                         current.Duration = duration;
                         current.LibraryFileIdentity = LibraryVideoIndex.ReadIdentity(pending.TemporaryPath)
                             ?? throw new InvalidDataException("Unable to identify the compressed file.");

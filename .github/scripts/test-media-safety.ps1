@@ -168,6 +168,7 @@ try {
     [void]$wave.GetAwaiter().GetResult()
     if ([IO.File]::Exists($long) -or (Get-ChildItem -LiteralPath $cache -File -Recurse -Filter "$id*")) { throw 'Orphan cache left after waveform' }
     Write-Output 'Concurrent waveform deletion passed without leaving files.'
+    & (Join-Path $PSScriptRoot 'check-chapter-retry.ps1')
     & (Join-Path $PSScriptRoot 'check-live-cache.ps1')
     & (Join-Path $PSScriptRoot 'check-output-integrity.ps1')
     & (Join-Path $PSScriptRoot 'check-recorder.ps1')

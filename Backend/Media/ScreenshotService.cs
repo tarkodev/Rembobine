@@ -235,7 +235,7 @@ namespace Segra.Backend.Media
                 Log.Information("Screenshot saved: {FileName}", file.Name);
                 if (Settings.Instance.CopyScreenshotsToClipboard)
                 {
-                    try { PlatformServices.Dialogs.CopyFilesToClipboard(file.FullName); }
+                    try { _ = PlatformServices.Dialogs.CopyFilesToClipboard(file.FullName); }
                     catch (Exception ex) { Log.Warning(ex, "Could not copy saved screenshot to clipboard"); }
                 }
             }, nativeCapture: true);

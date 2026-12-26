@@ -229,8 +229,9 @@ namespace Segra.Backend.Platform.Windows
         public void OpenUrl(string url) =>
             Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
 
-        public void CopyFilesToClipboard(params string[] filePaths)
+        public Task<bool> CopyFilesToClipboard(params string[] filePaths)
         {
+            var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var thread = new Thread(() =>
             {
                 try
@@ -247,6 +248,7 @@ namespace Segra.Backend.Platform.Windows
                             data.SetFileDropList(files);
                             data.SetImage(image);
                             Clipboard.SetDataObject(data, copy: true);
+                            done.TrySetResult(true);
                             return;
                         }
                         catch (Exception ex)
@@ -255,14 +257,17 @@ namespace Segra.Backend.Platform.Windows
                         }
                     }
                     Clipboard.SetFileDropList(files);
+                    done.TrySetResult(true);
                 }
                 catch (Exception ex)
                 {
                     Log.Error(ex, "Failed to copy file to clipboard");
+                    done.TrySetResult(false);
                 }
             });
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
+            return done.Task;
         }
 
         private static Stream OpenClipboardImage(string filePath, string imageType)

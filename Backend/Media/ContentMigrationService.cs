@@ -311,8 +311,11 @@ namespace Segra.Backend.Media
             if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(identity) || PathsEqual(source, destPath)
                 || Path.Exists(destPath) || !IsPhysical(new FileInfo(source)) || !Path.IsPathFullyQualified(destPath)
                 || !string.Equals(Path.GetExtension(destPath), ".mp4", StringComparison.OrdinalIgnoreCase)
-                || LibraryFolderSync.IsRecordingPath(source) || InterruptedRecording.IsPending(source)
-                || !VideoAccess.TryBeginChange(source)) return false;
+                || LibraryFolderSync.IsRecordingPath(source) || InterruptedRecording.IsPending(source)) return false;
+            // A pending chapter writer needs a read lease. Let it finish before
+            // claiming the path for the move, or the move will block its own flush.
+            await EmbeddedMetadataService.FlushAsync(content.Id);
+            if (!VideoAccess.TryBeginChange(source)) return false;
             try
             {
                 string section = camera ? FolderNames.Webcam : FolderNames.GetVideoFolderName(content.Type);
@@ -321,7 +324,6 @@ namespace Segra.Backend.Media
                     return false;
                 string folder = Path.GetDirectoryName(destPath)!;
                 if (!IsPhysical(Directory.CreateDirectory(folder)) || !await VideoAccess.DrainCaches(source)) return false;
-                await EmbeddedMetadataService.FlushAsync(content.Id);
                 if (VideoFile.Inspect(source) is not { } stamp || LibraryVideoIndex.ReadIdentity(source) != identity ||
                     EmbeddedMetadataService.IsUnfinishedFragmented(source)) return false;
                 var sidecar = FolderNames.GetMetadataFilePath(content.Type, content.Id);

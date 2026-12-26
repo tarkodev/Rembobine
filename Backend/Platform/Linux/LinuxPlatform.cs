@@ -246,7 +246,7 @@ namespace Segra.Backend.Platform.Linux
 
         public void OpenUrl(string url) => LinuxProcess.Start("xdg-open", $"\"{url}\"");
 
-        public void CopyFilesToClipboard(params string[] filePaths)
+        public async Task<bool> CopyFilesToClipboard(params string[] filePaths)
         {
             try
             {
@@ -259,15 +259,16 @@ namespace Segra.Backend.Platform.Linux
                 psi.RedirectStandardInput = true;
                 psi.UseShellExecute = false;
                 using var proc = Process.Start(psi);
-                if (proc != null)
-                {
-                    proc.StandardInput.Write(uris);
-                    proc.StandardInput.Close();
-                }
+                if (proc == null) return false;
+                await proc.StandardInput.WriteAsync(uris);
+                proc.StandardInput.Close();
+                await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                return proc.ExitCode == 0;
             }
             catch (Exception ex)
             {
                 Log.Warning($"Failed to copy file to clipboard (xclip): {ex.Message}");
+                return false;
             }
         }
 

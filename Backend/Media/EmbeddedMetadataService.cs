@@ -77,7 +77,7 @@ namespace Segra.Backend.Media
                             if (edit.Flush.Task.IsCompleted) break;
                         }
                         Log.Warning("Video {Id} remained locked. The latest changes are in its library details only", contentId);
-                        await MessageService.ShowModal("Changes saved in the library", "Could not update the MP4 chapters while the video was in use. Close the other app and save your changes again before sharing.", "warning");
+                        await MessageService.ShowModal("Changes saved in the library", "Could not update the MP4 chapters. Close any other app using the video. Rembobine will retry before sharing or when it next starts.", "warning");
                     }
                     catch (Exception ex) { Log.Warning(ex, "Unable to update chapters for {Id}", contentId); }
                     finally { _pending.TryRemove(new KeyValuePair<string, Edit>(contentId, edit)); }
@@ -118,21 +118,19 @@ namespace Segra.Backend.Media
             await _writeLock.WaitAsync();
             string filePath = content.FilePath;
             bool rewritten = false;
+            VideoAccess.ReadLease? lease = null;
             try
             {
-                using var lease = VideoAccess.TryRead(filePath);
+                lease = VideoAccess.TryRead(filePath);
                 if (lease == null) return false;
-                if (reload)
+                if (reload || content.PendingChapterRevision != null)
                 {
                     var path = FolderNames.GetMetadataFilePath(content.Type, content.Id);
                     var saved = JsonSerializer.Deserialize<Content>(await File.ReadAllTextAsync(path));
-                    if (saved == null || saved.Id != content.Id || !VideoAccess.Same(saved.FilePath, filePath)) return false;
+                    if (saved == null || saved.Id != content.Id || saved.Type != content.Type ||
+                        !VideoAccess.Same(saved.FilePath, filePath) || string.IsNullOrEmpty(saved.LibraryFileIdentity) ||
+                        content.LibraryFileIdentity != null && saved.LibraryFileIdentity != content.LibraryFileIdentity) return false;
                     content = saved;
-                }
-                if (content.LibraryFileIdentity != null && content.LibraryFileIdentity != LibraryVideoIndex.ReadIdentity(filePath))
-                {
-                    Log.Warning("Skipping metadata write because video {Id} changed", content.Id);
-                    return false;
                 }
                 var metadata = new EmbeddedMetadata
                 {
@@ -151,7 +149,9 @@ namespace Segra.Backend.Media
                         .OrderBy(b => b.Time).ToList(),
                     Matches = content.Matches is { Count: > 0 } ? content.Matches : null,
                 };
-                rewritten = await Task.Run(() => Embed(filePath, metadata, indexFirst, finalizedRecording));
+                rewritten = await Task.Run(() => Embed(filePath, metadata, indexFirst, finalizedRecording, content.LibraryFileIdentity));
+                if (content.PendingChapterRevision is Guid revision)
+                    await AcknowledgeAsync(content, revision);
             }
             catch (Exception ex)
             {
@@ -162,9 +162,17 @@ namespace Segra.Backend.Media
             {
                 // Embedding can write in place or replace the MP4. Stamp the final file after all
                 // writable streams have closed, including when a later title or bookmark edit runs.
-                if (rewritten || prepareIndex && content.LibraryFileIdentity != null && content.LibraryFileIdentity == LibraryVideoIndex.ReadIdentity(filePath))
-                    ContentService.ApplyClipRecordingFileTimes(content, filePath);
-                _writeLock.Release();
+                try
+                {
+                    if (lease != null && (rewritten || prepareIndex) && content.Type == Content.ContentType.Clip &&
+                        content.LibraryFileIdentity != null && content.LibraryFileIdentity == LibraryVideoIndex.ReadIdentity(filePath))
+                        ContentService.ApplyClipRecordingFileTimes(content, filePath);
+                }
+                finally
+                {
+                    _writeLock.Release();
+                    lease?.Dispose();
+                }
             }
             if (rewritten)
             {
@@ -259,35 +267,32 @@ namespace Segra.Backend.Media
             }
         }
 
-        private static bool Embed(string filePath, EmbeddedMetadata metadata, bool indexFirst, bool finalizedRecording)
+        private static bool Embed(string filePath, EmbeddedMetadata metadata, bool indexFirst, bool finalizedRecording, string? identity)
         {
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            if (identity != null && ReadLibraryFileIdentity(fs) != identity)
+                throw new IOException("The video changed before embedding.");
             var moov = ReadMoov(fs, out var top);
             if (moov == null || top == null)
             {
-                Log.Warning($"Could not embed metadata in {filePath}: unsupported MP4 layout");
-                return false;
+                throw new InvalidDataException("Unsupported MP4 layout for chapters.");
             }
 
             var bookmarks = metadata.Bookmarks;
             string json = JsonSerializer.Serialize(metadata);
-            if (FindSegraJson(moov) == json && (!indexFirst || IsIndexFirst(fs, top)))
+            if (!finalizedRecording && FindSegraJson(moov) == json && (!indexFirst || IsIndexFirst(fs, top)))
             {
                 return false;
             }
 
             var mvhd = moov.FirstOrDefault(b => b.Type == "mvhd")?.Payload;
             if (mvhd == null || mvhd.Length < 100)
-            {
-                return false;
-            }
+                throw new InvalidDataException("Incomplete MP4 movie header.");
             bool v1 = mvhd[0] == 1;
             uint timescale = BinaryPrimitives.ReadUInt32BigEndian(mvhd.AsSpan(v1 ? 20 : 12));
             ulong movieDuration = v1 ? BinaryPrimitives.ReadUInt64BigEndian(mvhd.AsSpan(24)) : BinaryPrimitives.ReadUInt32BigEndian(mvhd.AsSpan(16));
             if (timescale == 0)
-            {
-                return false;
-            }
+                throw new InvalidDataException("Missing MP4 clock.");
 
             if (finalizedRecording) CheckRecordingClocks(moov, movieDuration / (double)timescale);
             uint? chapterTrackId = RemoveChapters(moov);
@@ -334,6 +339,8 @@ namespace Segra.Backend.Media
             {
                 // The rewritten copy couldn't replace the file, so update the file itself
                 using var reopened = new FileStream(filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+                if (identity != null && ReadLibraryFileIdentity(reopened) != identity)
+                    throw new IOException("The video changed before retrying the index write.");
                 WriteTail(filePath, reopened, top, moov, BuildTail, indexFirst, allowRewrite: false);
             }
             Log.Information($"Embedded metadata and {bookmarks.Count} bookmarks in {filePath}");

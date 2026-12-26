@@ -484,6 +484,21 @@ try {
     ),
   );
 
+  const copyRequest = await page.evaluate(() => window.testMessages.filter(m => m.Method === "CopyFileToClipboard").at(-1).Parameters);
+  assert.equal(copyRequest.ContentId,"clip");
+  await button("Copying…").waitFor();
+  const copyReply = (requestId,copied) => page.evaluate(([requestId,copied]) => {
+    window.dispatchEvent(new CustomEvent("websocket-message", {detail:{method:"FileCopyResult", content:{requestId,copied}}}));
+  }, [requestId,copied]);
+  await copyReply("obsolete",true);
+  assert.equal(await button("Copied").count(),0);
+  await copyReply(copyRequest.RequestId,false);
+  await button("Copy").click();
+  const retryCopy = await page.evaluate(() => window.testMessages.filter(m => m.Method === "CopyFileToClipboard").at(-1).Parameters);
+  assert.notEqual(retryCopy.RequestId,copyRequest.RequestId);
+  await copyReply(retryCopy.RequestId,true);
+  await button("Copied").waitFor();
+
   const isPlayingFile = (file) =>
     page.waitForFunction((file) => {
       const src = document.querySelector("video")?.currentSrc;

@@ -480,6 +480,7 @@ export default function ContentCard({
               closeMenu();
               sendMessageToBackend('CopyFileToClipboard', {
                 FilePath: content!.filePath,
+                ContentId: content!.id,
               });
             }}
           >

@@ -1897,6 +1897,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     setCompressCopyProgress(0);
     sendMessageToBackend('CopyCompressedFileToClipboard', {
       FilePath: video.filePath,
+      ContentId: video.id,
       MaxSizeMb: maxSizeMb,
     });
   };
@@ -1964,6 +1965,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     <div className="join relative z-30">
       <CopyFileButton
         filePath={video.filePath}
+        contentId={video.id}
         className="join-item"
         copied={compressedFileCopied}
       />

@@ -1667,6 +1667,11 @@ namespace Segra.Backend.Core.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? LibraryFileIdentity { get; set; }
 
+        // This revision is part of the same sidecar transaction as the edit.
+        // An older scheduled MP4 write must not acknowledge a newer revision.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Guid? PendingChapterRevision { get; set; }
+
         public ContentType Type { get; set; } = ContentType.Session;
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

@@ -1278,7 +1278,11 @@ namespace Segra.Backend.Core
                             if (metadata?.Bookmarks?.Exists(ContentService.IsDeletedMediaBookmark) == true)
                             {
                                 var updated = await ContentService.UpdateMetadataFile(serializedMetadataFilePath,
-                                    c => c.Bookmarks?.RemoveAll(ContentService.IsDeletedMediaBookmark));
+                                    c =>
+                                    {
+                                        if (c.Bookmarks?.RemoveAll(ContentService.IsDeletedMediaBookmark) > 0)
+                                            c.PendingChapterRevision = Guid.NewGuid();
+                                    });
                                 if (updated != null)
                                 {
                                     metadata = updated;
@@ -1339,6 +1343,7 @@ namespace Segra.Backend.Core
 
             ScreenshotService.RefreshLibrary(sendToFrontend: false);
             AppState.Instance.SetContent(content, sendToFrontend);
+            EmbeddedMetadataService.ResumePending(content);
 
             // Honor sendToFrontend so a silent reload doesn't leak a state send via the folder size.
             Windows.Storage.StorageService.UpdateFolderSizeInState(sendToFrontend);

@@ -20,7 +20,13 @@ export default function MediaViewerActions({
 }) {
   return (
     <>
-      {copyButton ?? <CopyFileButton filePath={media.filePath} />}
+      {copyButton ?? (
+        <CopyFileButton
+          filePath={media.filePath}
+          contentId={'id' in media ? media.id : undefined}
+          selectionId={'selectionId' in media ? media.selectionId : undefined}
+        />
+      )}
       <Button size="sm" className="h-10 hover:text-accent" onClick={onRename}>
         <PenLine size={20} /> Rename
       </Button>

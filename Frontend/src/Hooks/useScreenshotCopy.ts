@@ -28,12 +28,21 @@ export function useScreenshotCopy(
     )
       return;
 
-    const paths = getScreenshots(target).map((shot) => shot.filePath);
+    const shots = getScreenshots(target);
+    const paths = shots.map((shot) => shot.filePath);
     if (!paths.length) return;
     event.preventDefault();
     if (event.repeat) return;
-    if (paths.length === 1) sendMessageToBackend('CopyFileToClipboard', { FilePath: paths[0] });
-    else sendMessageToBackend('CopyFilesToClipboard', { FilePaths: paths });
+    if (paths.length === 1)
+      sendMessageToBackend('CopyFileToClipboard', {
+        FilePath: paths[0],
+        SelectionId: shots[0].selectionId,
+      });
+    else
+      sendMessageToBackend('CopyFilesToClipboard', {
+        FilePaths: paths,
+        SelectionIds: shots.map((s) => s.selectionId),
+      });
   });
 
   useEffect(() => {
