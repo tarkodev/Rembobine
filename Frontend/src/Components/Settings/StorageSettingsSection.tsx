@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, KeyboardEvent } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FolderInput } from 'lucide-react';
+import { Bell, FolderInput, ListRestart, Square } from 'lucide-react';
 import { Settings as SettingsType } from '../../Models/types';
 import { sendMessageToBackend } from '../../Utils/MessageUtils';
 import { clampInt } from '../../Utils/NumberUtils';
@@ -16,6 +16,28 @@ import StorageUsageMeter, { getCountedStorageGb, StorageExclusions } from './Sto
 import { AutoDeleteClipsToggle, AutoDeleteField } from './AutoDeleteSettings';
 
 const normalizePath = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '');
+
+const limitActions = [
+  {
+    id: 'CleanUp',
+    label: 'Clean up automatically',
+    icon: ListRestart,
+    detail: 'Permanently remove the oldest eligible recordings. This bypasses Trash.',
+  },
+  {
+    id: 'Warn',
+    label: 'Warn only',
+    icon: Bell,
+    detail: 'Notify me and keep recording past the limit. No quota deletions.',
+  },
+  {
+    id: 'Stop',
+    label: 'Stop recording',
+    icon: Square,
+    detail:
+      'Finish the current file and block new recordings until space is available. No quota deletions.',
+  },
+] as const;
 
 const TYPE_FOLDERS = ['Full Sessions', 'Replay Buffers', 'Clips', 'Highlights'];
 
@@ -134,12 +156,18 @@ export default function StorageSettingsSection({
     onConfirm: () => void,
     onCancel?: () => void,
     exclusions?: Partial<StorageExclusions>,
+    action = settings.storageLimitAction,
   ) => {
     const countedGb = getCountedStorageGb(appState.contentFolderUsage, {
       ...settings,
       ...exclusions,
     });
-    if (limitGb >= countedGb) {
+    // Switching to automatic cleanup always gets a fresh server-side
+    // estimate. Cached folder usage can be stale during a long session.
+    if (
+      action !== 'CleanUp' ||
+      (settings.storageLimitAction === 'CleanUp' && limitGb >= countedGb)
+    ) {
       onConfirm();
       return;
     }
@@ -161,6 +189,17 @@ export default function StorageSettingsSection({
           closeModal();
         }}
       />,
+    );
+  };
+
+  const changeLimitAction = (storageLimitAction: SettingsType['storageLimitAction']) => {
+    if (settings.storageLimitAction === storageLimitAction) return;
+    confirmLimit(
+      settings.storageLimit,
+      () => updateSettings({ storageLimitAction }),
+      undefined,
+      undefined,
+      storageLimitAction,
     );
   };
 
@@ -197,7 +236,7 @@ export default function StorageSettingsSection({
   return (
     <div className="p-4 bg-base-300 rounded-lg shadow-md border border-base-400">
       <h2 className="text-xl font-semibold mb-4">Storage Settings</h2>
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid gap-4 min-[980px]:grid-cols-2">
         {/* Recording Path */}
         <div className="form-control">
           <label className="label">
@@ -271,17 +310,18 @@ export default function StorageSettingsSection({
               <input
                 type="number"
                 name="storageLimit"
+                aria-label="Storage limit in GiB"
                 value={settings.unlimitedStorage ? '' : localStorageLimit}
                 onChange={(e) => setLocalStorageLimit(e.target.value)}
                 onBlur={handleStorageLimitBlur}
                 disabled={settings.unlimitedStorage}
-                placeholder={settings.unlimitedStorage ? 'No limit' : 'Set maximum storage in GB'}
+                placeholder={settings.unlimitedStorage ? 'No limit' : 'Set maximum storage in GiB'}
                 min="1"
                 className="input input-bordered join-item bg-base-200 w-full block pr-12 outline-none focus:border-base-400 disabled:bg-base-200 disabled:border-base-400 disabled:placeholder:opacity-100 disabled:placeholder:text-base-content/50"
               />
               {!settings.unlimitedStorage && (
                 <span className="absolute inset-y-0 right-3 flex items-center text-sm opacity-60 pointer-events-none">
-                  GB
+                  GiB
                 </span>
               )}
             </div>
@@ -298,12 +338,7 @@ export default function StorageSettingsSection({
             </label>
           </div>
           <div className="mt-1 px-1 text-xs opacity-70 leading-snug">
-            {settings.unlimitedStorage
-              ? 'Recording stops when the drive is almost full. The age rule below is independent.'
-              : settings.excludeReplayBufferFromStorageLimit
-                ? 'Only older sessions can be deleted for space, including during recording.'
-                : 'Older sessions and replays can be deleted for space, including during recording.'}{' '}
-            Imports and protected videos are kept. Right-click a gallery card to protect it.
+            Recording always stops when the drive is nearly full. The age rule is independent.
           </div>
         </div>
 
@@ -314,6 +349,53 @@ export default function StorageSettingsSection({
         />
       </div>
 
+      <fieldset className="mt-4" disabled={settings.unlimitedStorage}>
+        <legend className="font-semibold mb-2">When the storage limit is reached</legend>
+        {settings.unlimitedStorage && (
+          <p className="text-sm mb-2 text-base-content/70">
+            Turn off Unlimited to use these options.
+          </p>
+        )}
+        <div
+          className={`grid gap-2 min-[1100px]:grid-cols-3 ${settings.unlimitedStorage ? 'opacity-50' : ''}`}
+        >
+          {limitActions.map(({ id, label, icon: Icon, detail }) => {
+            const checked = settings.storageLimitAction === id;
+            return (
+              <label
+                key={id}
+                className={`rounded-lg border p-3 flex items-start gap-2 ${settings.unlimitedStorage ? 'cursor-default' : 'cursor-pointer'} ${checked ? 'border-primary bg-primary/5' : 'border-base-400 bg-base-200 hover:border-base-content/30'}`}
+              >
+                <input
+                  type="radio"
+                  name="storageLimitAction"
+                  value={id}
+                  aria-label={label}
+                  className="radio radio-primary radio-sm shrink-0 mt-0.5"
+                  checked={checked}
+                  onChange={() => changeLimitAction(id)}
+                />
+                <span className="flex flex-col gap-1">
+                  <span className="font-medium flex items-center gap-1.5">
+                    <Icon size={16} className={checked ? 'text-primary' : 'opacity-60'} />
+                    {label}
+                  </span>
+                  <span className="text-sm text-base-content/70">{detail}</span>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+        {!settings.unlimitedStorage && settings.storageLimitAction === 'CleanUp' && (
+          <p className="mt-2 text-xs text-base-content/70">
+            {settings.excludeReplayBufferFromStorageLimit
+              ? 'Only older sessions'
+              : 'Older sessions and replays'}{' '}
+            can be removed at startup, after recording or if the drive runs low during capture.
+            Imports and protected videos are kept. Right-click a gallery card to protect it.
+          </p>
+        )}
+      </fieldset>
       <div className="mt-4">
         <StorageUsageMeter
           usage={appState.contentFolderUsage}

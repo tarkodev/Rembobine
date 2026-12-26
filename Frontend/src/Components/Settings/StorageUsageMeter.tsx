@@ -92,8 +92,8 @@ export default function StorageUsageMeter({
         <span className="flex items-center gap-2 text-sm tabular-nums text-base-content/60">
           <span>
             {unlimited
-              ? `${formatGb(usedGb)} GB used`
-              : `${formatGb(countedGb)} GB of ${formatGb(storageLimitGb)} GB limit`}
+              ? `${formatGb(usedGb)} GiB used`
+              : `${formatGb(countedGb)} GiB of ${formatGb(storageLimitGb)} GiB limit`}
           </span>
           <span aria-hidden="true">·</span>
           <span className={`font-semibold ${isOverLimit ? 'text-error' : 'text-base-content/80'}`}>
@@ -111,8 +111,8 @@ export default function StorageUsageMeter({
           role="img"
           aria-label={
             unlimited
-              ? `${formatGb(usedGb)} GB used, no storage limit`
-              : `${formatGb(countedGb)} GB used of a ${formatGb(storageLimitGb)} GB limit`
+              ? `${formatGb(usedGb)} GiB used, no storage limit`
+              : `${formatGb(countedGb)} GiB used of a ${formatGb(storageLimitGb)} GiB limit`
           }
         >
           {barSegments.map((s) => (
@@ -138,7 +138,7 @@ export default function StorageUsageMeter({
               />
               <span className="text-base-content/80">{s.label}</span>
               <span className="tabular-nums text-base-content/50">
-                {formatGb(s.gb)} GB{s.excluded ? ' (not counted)' : ''}
+                {formatGb(s.gb)} GiB{s.excluded ? ' (not counted)' : ''}
               </span>
             </span>
           ))}
@@ -149,7 +149,7 @@ export default function StorageUsageMeter({
             <span className="text-base-content/80">
               {unlimited ? 'Free on drive' : 'Free in limit'}
             </span>
-            <span className="tabular-nums text-base-content/50">{formatGb(freeGb)} GB</span>
+            <span className="tabular-nums text-base-content/50">{formatGb(freeGb)} GiB</span>
           </span>
         )}
       </div>
@@ -157,11 +157,11 @@ export default function StorageUsageMeter({
       <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-base-400/50 pt-3 text-xs tabular-nums text-base-content/50">
         <span>
           {hasDriveSpace && driveTotalGb !== null
-            ? `${driveLabel(contentFolder)} ${formatGb(driveUsedGb)} GB used of ${formatGb(driveTotalGb)} GB`
+            ? `${driveLabel(contentFolder)} ${formatGb(driveUsedGb)} GiB used of ${formatGb(driveTotalGb)} GiB`
             : 'Checking drive space...'}
         </span>
         {/* The legend already shows the free space without a limit */}
-        {hasDriveSpace && !unlimited && <span>{formatGb(driveFreeGb)} GB free</span>}
+        {hasDriveSpace && !unlimited && <span>{formatGb(driveFreeGb)} GiB free</span>}
       </div>
     </div>
   );

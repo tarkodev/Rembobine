@@ -178,46 +178,16 @@ namespace Segra.Backend.Windows.Storage
 
         private static async Task ApplyQuota()
         {
-            var settings = Settings.Instance;
-            if (settings.UnlimitedStorage || settings.StorageLimit < 1)
-                return;
-
-            Log.Information("Starting storage limit check");
-            long storageLimit = settings.StorageLimit; // This is in GB
-            string contentFolder = settings.ContentFolder;
-            bool excludeReplayBuffers = settings.ExcludeReplayBufferFromStorageLimit;
-            bool excludeClips = settings.ExcludeClipsFromStorageLimit;
-
-            if (string.IsNullOrEmpty(contentFolder) || !Directory.Exists(contentFolder))
-            {
-                Log.Information("Content folder does not exist, skipping storage limit check");
-                return;
-            }
-
-            long currentUsageBytes = ReadContentFolderUsage(contentFolder).CountedBytes(excludeReplayBuffers, excludeClips);
-            double currentUsageGB = (double)currentUsageBytes / BYTES_PER_GB;
-
-            Log.Information($"Current storage usage: {currentUsageGB:F2} GB, limit: {storageLimit} GB");
-
-            if (currentUsageBytes > storageLimit * BYTES_PER_GB)
-            {
-                double excessGB = (currentUsageBytes - (storageLimit * BYTES_PER_GB)) / (double)BYTES_PER_GB;
-                Log.Information($"Storage limit exceeded by {excessGB:F2} GB, starting cleanup");
-                var candidates = GetDeletionCandidates(contentFolder, includeReplayBuffers: !excludeReplayBuffers);
-                await DeleteOldestContent(
-                    candidates,
-                    currentUsageBytes - (storageLimit * BYTES_PER_GB),
-                    // Stop this pass if its quota settings change while files are being deleted.
-                    canContinue: () => !settings.UnlimitedStorage
-                        && settings.ContentFolder == contentFolder
-                        && settings.StorageLimit == storageLimit
-                        && settings.ExcludeReplayBufferFromStorageLimit == excludeReplayBuffers
-                        && settings.ExcludeClipsFromStorageLimit == excludeClips);
-            }
-            else
-            {
-                Log.Information("Storage usage is within limits, no cleanup needed");
-            }
+            var quota = StorageQuota.Current;
+            if (quota.Limit < 1 || !Directory.Exists(quota.Folder)) return;
+            long usage = quota.Measure();
+            if (quota != StorageQuota.Current) return;
+            Log.Information("Storage usage {Usage:F2} GiB of {Limit} GiB ({Action})",
+                (double)usage / BYTES_PER_GB, quota.Limit, quota.Action);
+            quota.Observe(usage);
+            if (!quota.CanClean || usage <= quota.Bytes) return;
+            var candidates = GetDeletionCandidates(quota.Folder, includeReplayBuffers: !quota.ExcludeReplays);
+            await DeleteOldestContent(candidates, usage - quota.Bytes, () => StorageQuota.Current == quota);
         }
 
         private static readonly SemaphoreSlim _autoDeleteLock = new(1, 1);
@@ -277,7 +247,7 @@ namespace Segra.Backend.Windows.Storage
                 settings.ExcludeReplayBufferFromStorageLimit, settings.ExcludeClipsFromStorageLimit);
         }
 
-        private static ContentFolderUsage ReadContentFolderUsage(string contentFolder)
+        internal static ContentFolderUsage ReadContentFolderUsage(string contentFolder)
         {
             if (string.IsNullOrEmpty(contentFolder) || !Directory.Exists(contentFolder))
                 return new(0, 0, 0, 0, 0);
@@ -294,13 +264,15 @@ namespace Segra.Backend.Windows.Storage
             {
                 try
                 {
-                    long bytes = new FileInfo(file).Length;
                     string relativePath = Path.GetRelativePath(contentFolder, file);
                     int separator = relativePath.IndexOf(Path.DirectorySeparatorChar);
                     ReadOnlySpan<char> folder = separator < 0 ? default : relativePath.AsSpan(0, separator);
 
                     // Trash still consumes physical drive space but must not evict other library items.
                     if (folder.Equals(MediaTrash.DirectoryName, pathComparison)) continue;
+                    // Directory enumeration can still report zero bytes on NTFS
+                    // until OBS closes the muxer. Stat the path directly.
+                    long bytes = new FileInfo(file).Length;
                     if (folder.Equals(FolderNames.Sessions, pathComparison))
                         sessionsBytes += bytes;
                     else if (folder.Equals(FolderNames.Buffers, pathComparison))
@@ -327,15 +299,17 @@ namespace Segra.Backend.Windows.Storage
         /// </summary>
         public static async Task<bool> TryFreeSpaceForRecording(long thresholdBytes, long targetFreeBytes, string? activeFilePath)
         {
-            var settings = Settings.Instance;
-            if (settings.UnlimitedStorage) return false;
+            var quota = StorageQuota.Current;
+            if (!quota.CanClean) return false;
+            var recording = AppState.Instance.Recording;
+            if (recording == null || recording.CurrentFile.Path != activeFilePath) return false;
             await _autoDeleteLock.WaitAsync();
             try
             {
-                string root = settings.ContentFolder;
-                bool includeReplays = !settings.ExcludeReplayBufferFromStorageLimit;
-                bool Enabled() => !settings.UnlimitedStorage && settings.ContentFolder == root
-                    && !settings.ExcludeReplayBufferFromStorageLimit == includeReplays;
+                string root = quota.Folder;
+                bool includeReplays = !quota.ExcludeReplays;
+                bool Enabled() => StorageQuota.Current == quota && ReferenceEquals(recording, AppState.Instance.Recording)
+                    && recording.EndTime == null;
                 long? available = GetContentDriveFreeBytes();
                 if (available == null || !Directory.Exists(root) || !Enabled()) return false;
                 if (available >= thresholdBytes) return true;

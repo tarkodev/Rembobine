@@ -1,6 +1,7 @@
 // Run after building Frontend. Requires Playwright and ffmpeg on PATH.
 // PW_ENTRY can point to a local playwright/index.mjs; BROWSER_PATH selects a Chromium executable.
 import assert from "node:assert/strict";
+import { checkStorageUi } from "./check-storage-ui.mjs";
 import { checkTrashUi } from "./check-trash-ui.mjs";
 import { checkLiveEditor } from "./check-live-editor.mjs";
 import { checkLibraryUi } from "./check-library-ui.mjs";
@@ -1392,6 +1393,7 @@ try {
   );
   await checkLibraryUi(page, session);
   await checkTrashUi(page);
+  await checkStorageUi(page);
   await checkLiveEditor(page, session);
   assert.deepEqual(errors, []);
   console.log(

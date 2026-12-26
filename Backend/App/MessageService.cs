@@ -934,6 +934,21 @@ namespace Segra.Backend.App
             }
         }
 
+        // A minimized or disconnected webview must not hide a capture warning.
+        // Never delay an OBS stop on the tray thread or a slow websocket.
+        internal static void RecordingWarning(string title, string description)
+        {
+            Log.Warning("{Title}. {Description}", title, description);
+            _ = Task.Run(async () =>
+            {
+#if WINDOWS
+                try { NotifyIconService.Warn(title, description); }
+                catch (Exception ex) { Log.Warning(ex, "Could not display the tray warning"); }
+#endif
+                await ShowModal(title, description, "warning");
+            });
+        }
+
         public static async Task ShowModal(string title, string description, string type = "info", string? subtitle = null)
         {
             if (type != "info" && type != "warning" && type != "error")

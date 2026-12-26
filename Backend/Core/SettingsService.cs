@@ -201,6 +201,10 @@ namespace Segra.Backend.Core
                     {
                         try
                         {
+                            // A missing value belongs to a legacy profile. A damaged or
+                            // unknown value must never opt this library into deletion.
+                            if (property.Name.Equals("storageLimitAction", StringComparison.OrdinalIgnoreCase))
+                                Settings.Instance.StorageLimitAction = StorageLimitAction.Warn;
                             if (property.Value.ValueKind == JsonValueKind.Array)
                             {
                                 var targetProperty = FindSettingsProperty(property.Name);
@@ -304,6 +308,9 @@ namespace Segra.Backend.Core
 
                 if (updatedSettings != null)
                 {
+                    if (!settingsElement.TryGetProperty("storageLimitAction", out _) ||
+                        !Enum.IsDefined(updatedSettings.StorageLimitAction))
+                        updatedSettings.StorageLimitAction = Settings.Instance.StorageLimitAction;
                     if (!settingsElement.TryGetProperty("manualDeleteMode", out _))
                         updatedSettings.ManualDeleteMode = Settings.Instance.ManualDeleteMode;
                     if (!settingsElement.TryGetProperty("trashRetentionDays", out _))
@@ -957,6 +964,13 @@ namespace Segra.Backend.Core
                     settings.UnavailableCodec = null;
                     hasChanges = true;
                 }
+            }
+
+            if (settings.StorageLimitAction != updatedSettings.StorageLimitAction)
+            {
+                Log.Information("Storage limit action changed to {Action}", updatedSettings.StorageLimitAction);
+                settings.StorageLimitAction = updatedSettings.StorageLimitAction;
+                hasChanges = true;
             }
 
             if (settings.StorageLimit != updatedSettings.StorageLimit)

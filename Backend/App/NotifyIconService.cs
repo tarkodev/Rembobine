@@ -19,6 +19,15 @@ internal static class NotifyIconService
         }
     }
 
+    // Reuse the existing tray identity. No second application shortcut or focus change.
+    public static void Warn(string title, string description)
+    {
+        lock (Lock)
+        {
+            _trayIcon?.ShowBalloonTip(10000, title, description, ToolTipIcon.Warning);
+        }
+    }
+
     public static void SetNotifyIconStatus(NotifyIconState state)
     {
         lock (Lock)

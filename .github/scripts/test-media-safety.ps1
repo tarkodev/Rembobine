@@ -188,6 +188,7 @@ try {
     & (Join-Path $PSScriptRoot 'check-media-trash.ps1')
     & (Join-Path $PSScriptRoot 'check-cut-review.ps1')
     & (Join-Path $PSScriptRoot 'check-library-moves.ps1')
+    & (Join-Path $PSScriptRoot 'check-storage-limits.ps1')
 } finally {
     [Environment]::CurrentDirectory = $cwd
     $resolved = (Resolve-Path -LiteralPath $fixture).Path

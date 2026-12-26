@@ -10,6 +10,13 @@ namespace Segra.Backend.Windows.Storage
     /// </summary>
     public static class StorageWarningService
     {
+        private static string LimitEffect => Settings.Instance.StorageLimitAction switch
+        {
+            StorageLimitAction.CleanUp => "Older eligible recordings may be permanently deleted to free space.",
+            StorageLimitAction.Stop => "Recording stops at the limit. Free space or raise the limit to record again. The limit will not delete files.",
+            _ => "Rembobine will warn you and continue recording. The limit will not delete files."
+        };
+
         // Store pending imports waiting for user confirmation
         private static readonly Dictionary<string, PendingImport> _pendingImports = new();
 
@@ -113,7 +120,7 @@ namespace Segra.Backend.Windows.Storage
                 double newFolderSizeGb = (double)newFolderSizeBytes / StorageService.BYTES_PER_GB;
                 int storageLimitGb = Settings.Instance.StorageLimit;
 
-                if (newFolderSizeGb > storageLimitGb)
+                if (newFolderSizeGb >= storageLimitGb)
                 {
                     // Store pending change and send warning to frontend
                     string warningId = Guid.NewGuid().ToString();
@@ -123,8 +130,8 @@ namespace Segra.Backend.Windows.Storage
                     {
                         warningId,
                         title = "Storage Limit Warning",
-                        description = $"The selected folder contains {newFolderSizeGb:F2} GB of content, which exceeds your storage limit of {storageLimitGb} GB.\n\n" +
-                                     $"Older recordings may be automatically deleted to stay within the limit.\n\n" +
+                        description = $"The selected folder contains {newFolderSizeGb:F2} GiB. Your storage limit is {storageLimitGb} GiB.\n\n" +
+                                     $"{LimitEffect}\n\n" +
                                      $"Do you want to use this folder anyway?",
                         confirmText = "Use Folder",
                         cancelText = "Cancel",
@@ -132,7 +139,7 @@ namespace Segra.Backend.Windows.Storage
                         actionData = new { warningId }
                     });
 
-                    Log.Information($"Storage warning sent for content folder change. Folder size: {newFolderSizeGb:F2} GB, Limit: {storageLimitGb} GB");
+                    Log.Information($"Storage warning sent for content folder change. Folder size: {newFolderSizeGb:F2} GiB, Limit: {storageLimitGb} GiB");
                     return false;
                 }
 
@@ -175,11 +182,11 @@ namespace Segra.Backend.Windows.Storage
                 string contentFolder = Settings.Instance.ContentFolder;
                 double currentFolderSizeGb = string.IsNullOrEmpty(contentFolder) || !Directory.Exists(contentFolder)
                     ? 0
-                    : Math.Round((double)StorageService.CalculateLimitedSize(contentFolder) / StorageService.BYTES_PER_GB, 2);
+                    : (double)StorageService.CalculateLimitedSize(contentFolder) / StorageService.BYTES_PER_GB;
                 double projectedSizeGb = currentFolderSizeGb + totalImportSizeGb;
                 int storageLimitGb = Settings.Instance.StorageLimit;
 
-                if (projectedSizeGb > storageLimitGb)
+                if (projectedSizeGb >= storageLimitGb)
                 {
                     // Store pending import and send warning to frontend
                     string warningId = Guid.NewGuid().ToString();
@@ -193,12 +200,12 @@ namespace Segra.Backend.Windows.Storage
                     {
                         warningId,
                         title = "Storage Limit Warning",
-                        description = $"Importing these files ({totalImportSizeGb:F2} GB) will exceed your storage limit.\n\n" +
-                                     $"Current folder size: {currentFolderSizeGb:F2} GB\n" +
-                                     $"Files to import: {totalImportSizeGb:F2} GB\n" +
-                                     $"Projected total: {projectedSizeGb:F2} GB\n" +
-                                     $"Storage limit: {storageLimitGb} GB\n\n" +
-                                     $"Older recordings may be automatically deleted to make room.\n\n" +
+                        description = $"Importing these files ({totalImportSizeGb:F2} GiB) will reach or exceed your storage limit.\n\n" +
+                                     $"Current folder size: {currentFolderSizeGb:F2} GiB\n" +
+                                     $"Files to import: {totalImportSizeGb:F2} GiB\n" +
+                                     $"Projected total: {projectedSizeGb:F2} GiB\n" +
+                                     $"Storage limit: {storageLimitGb} GiB\n\n" +
+                                     $"{LimitEffect}\n\n" +
                                      $"Do you want to continue with the import?",
                         confirmText = "Import Anyway",
                         cancelText = "Cancel",
@@ -206,7 +213,7 @@ namespace Segra.Backend.Windows.Storage
                         actionData = new { warningId }
                     });
 
-                    Log.Information($"Storage warning sent for import. Projected: {projectedSizeGb:F2} GB, Limit: {storageLimitGb} GB");
+                    Log.Information($"Storage warning sent for import. Projected: {projectedSizeGb:F2} GiB, Limit: {storageLimitGb} GiB");
                     return false;
                 }
 

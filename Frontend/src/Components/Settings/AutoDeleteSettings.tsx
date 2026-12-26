@@ -144,7 +144,7 @@ export function AutoDeleteField(props: AutoDeleteProps) {
       </div>
       <div className="mt-1 px-1 text-xs opacity-70 leading-snug">
         {!enabled
-          ? 'Videos are kept until you delete them or the storage limit is reached.'
+          ? 'No videos are deleted based on age.'
           : settings.autoDeleteClipsAndHighlights
             ? 'Videos older than this are deleted. Imported videos are kept.'
             : 'Sessions and replay buffers older than this are deleted.'}

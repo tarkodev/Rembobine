@@ -383,6 +383,9 @@ namespace Segra.Backend.Core.Models
             }
         }
 
+        [JsonPropertyName("storageLimitAction")]
+        public StorageLimitAction StorageLimitAction { get; set; } = StorageLimitAction.CleanUp;
+
         // Turns off the storage limit cleanup. The low drive space stop while recording still applies.
         [JsonPropertyName("unlimitedStorage")]
         public bool UnlimitedStorage
@@ -1922,6 +1925,14 @@ namespace Segra.Backend.Core.Models
         Session,
         Buffer,
         Hybrid
+    }
+
+    [JsonConverter(typeof(JsonStringEnumConverter<StorageLimitAction>))]
+    public enum StorageLimitAction
+    {
+        CleanUp,
+        Warn,
+        Stop
     }
 
     [JsonConverter(typeof(JsonStringEnumConverter<ManualDeleteMode>))]

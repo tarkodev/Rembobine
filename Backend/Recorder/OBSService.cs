@@ -379,6 +379,13 @@ namespace Segra.Backend.Recorder
                 var request = new ReplaySaveRequest();
                 try
                 {
+                    // This includes the always-on, memory-only buffer. Check
+                    // before asking OBS to write, never abandon a started mux.
+                    if (!StorageQuota.AllowsStart(replayOnly: true, requested: true))
+                    {
+                        _ = SendFrontendMessage("ReplayBufferSaveFailed", new { });
+                        return;
+                    }
                     if (!await WaitForPriorSaveResolutionAsync(GetReplaySaveExpectedTimeout()))
                         throw new IOException("An earlier replay is still being written. Try again once it finishes.");
 
@@ -457,6 +464,10 @@ namespace Segra.Backend.Recorder
                 });
                 Log.Information("Replay saved to {Path}, {Duration} after a {Delay:F2}s queue", savedPath, replay.Duration, delay);
                 await SettingsService.LoadContentFromFolderIntoState(true);
+                // An active game's monitor sees the new catalog revision.
+                // The always-on buffer has no monitor of its own.
+                if (ReferenceEquals(recording, _alwaysOnBuffer) && StorageQuota.Current.Monitor(replayOnly: true))
+                    StorageQuota.AllowsStart(replayOnly: true, requested: false);
                 await AddReplayBookmarks(recording, replay.Id, endedAt);
                 QueueVideoCaches(savedPath, Content.ContentType.Buffer, replay.Id);
             }
@@ -1498,6 +1509,12 @@ namespace Segra.Backend.Recorder
                 return false;
             }
 
+            if (!alwaysOn && !StorageQuota.AllowsStart(isReplayBufferMode, userInitiated || startManually))
+            {
+                AppState.Instance.PreRecording = null;
+                return false;
+            }
+
             // Reset the stopping flag when starting a new recording
             _isStoppingOrStopped = false;
             _unexpectedStopHandled = 0;
@@ -2256,7 +2273,7 @@ namespace Segra.Backend.Recorder
             active.ReplayUnavailable = Volatile.Read(ref _hybridReplayFailed) != 0;
             AppState.Instance.Recording = active;
             AppState.Instance.PreRecording = null;
-            StartDiskSpaceMonitor();
+            StartDiskSpaceMonitor(active);
             _ = MessageService.SendStateToFrontend("OBS Start recording");
 
             // A failed preference save or UI integration cannot invalidate a live muxer.
@@ -2675,7 +2692,7 @@ namespace Segra.Backend.Recorder
         internal static Task DiscardRecording(Recording recording) =>
             StopRecordingCore(null, true, recording);
 
-        private static async Task StopRecordingCore(int? expectedPid, bool userRequested, Recording? discard, Output? expectedOutput = null)
+        private static async Task StopRecordingCore(int? expectedPid, bool userRequested, Recording? discard, Output? expectedOutput = null, Func<bool>? storageStop = null)
         {
             if (userRequested && discard == null)
             {
@@ -2702,6 +2719,8 @@ namespace Segra.Backend.Recorder
                         Log.Information("StopRecording called but already stopping or stopped.");
                         return;
                     }
+
+                    if (storageStop != null && !storageStop()) return;
 
                     if (expectedPid.HasValue)
                     {
@@ -2743,7 +2762,7 @@ namespace Segra.Backend.Recorder
 
                     Recording? recording = AppState.Instance.Recording;
                     session = recording?.FilePath != null ? recording : null;
-                    discardSession = _activeEffectiveSettings?.DiscardSessionsWithoutBookmarks ?? Settings.Instance.DiscardSessionsWithoutBookmarks;
+                    discardSession = storageStop == null && (_activeEffectiveSettings?.DiscardSessionsWithoutBookmarks ?? Settings.Instance.DiscardSessionsWithoutBookmarks);
 
                     if (session != null)
                         AppState.Instance.BeginFinishingRecording();
@@ -4459,13 +4478,13 @@ namespace Segra.Backend.Recorder
             Interlocked.Exchange(ref _gameCaptureHookTimeoutTimer, null)?.Dispose();
         }
 
-        private static void StartDiskSpaceMonitor()
+        private static void StartDiskSpaceMonitor(Recording recording)
         {
             StopDiskSpaceMonitor();
-
+            _quotaTimer = new System.Threading.Timer(new QuotaMonitor(recording).Tick, null, 2000, 2000);
             _diskSpaceMonitorTimer = new System.Threading.Timer(
                 OnDiskSpaceCheck,
-                null,
+                recording,
                 DiskSpaceCheckIntervalMs,
                 DiskSpaceCheckIntervalMs
             );
@@ -4510,6 +4529,7 @@ namespace Segra.Backend.Recorder
 
         private static void StopDiskSpaceMonitor()
         {
+            Interlocked.Exchange(ref _quotaTimer, null)?.Dispose();
             if (_diskSpaceMonitorTimer != null)
             {
                 _diskSpaceMonitorTimer.Dispose();
@@ -4522,6 +4542,7 @@ namespace Segra.Backend.Recorder
         // cleanly. Runs on a thread pool thread (System.Threading.Timer).
         private static void OnDiskSpaceCheck(object? state)
         {
+            if (state is not Recording recording || !ReferenceEquals(recording, AppState.Instance.Recording)) return;
             try
             {
                 var driveSpace = StorageService.GetContentDriveSpaceGb();
@@ -4535,9 +4556,9 @@ namespace Segra.Backend.Recorder
                 if (freeBytes == null || freeBytes.Value >= GetRecordingFreeSpaceThresholdBytes())
                     return;
 
-                if (Settings.Instance.UnlimitedStorage)
+                if (!StorageQuota.Current.CanClean)
                 {
-                    StopForLowDiskSpace(freeBytes.Value);
+                    StopForLowDiskSpace(recording, freeBytes.Value);
                     return;
                 }
 
@@ -4545,7 +4566,7 @@ namespace Segra.Backend.Recorder
                 if (Interlocked.CompareExchange(ref _freeingDiskSpace, 1, 0) != 0)
                     return;
 
-                string? recordingPath = AppState.Instance.Recording?.FilePath;
+                string? recordingPath = recording.CurrentFile.Path;
                 _ = Task.Run(async () =>
                 {
                     try
@@ -4553,7 +4574,8 @@ namespace Segra.Backend.Recorder
                         long threshold = GetRecordingFreeSpaceThresholdBytes();
                         // Enough headroom that the next checks don't delete one file at a time
                         long target = threshold + EstimateRecordingBytesPerSecond() * 600;
-                        if (await StorageService.TryFreeSpaceForRecording(threshold, target, recordingPath))
+                        if (!ReferenceEquals(recording, AppState.Instance.Recording) ||
+                            await StorageService.TryFreeSpaceForRecording(threshold, target, recordingPath))
                             return;
                     }
                     catch (Exception ex)
@@ -4566,58 +4588,12 @@ namespace Segra.Backend.Recorder
                     }
 
                     // The cleanup can outlast the recording it was started for
-                    if (AppState.Instance.Recording?.FilePath != recordingPath)
+                    if (!ReferenceEquals(recording, AppState.Instance.Recording))
                         return;
 
                     long? currentFree = StorageService.GetContentDriveFreeBytes();
                     if (currentFree != null && currentFree.Value < GetRecordingFreeSpaceThresholdBytes())
-                        StopForLowDiskSpace(currentFree.Value);
-                });
-            }
-            catch (Exception ex)
-            {
-                Log.Warning($"Disk space monitor check failed: {ex.Message}");
-            }
-        }
-
-        private static void StopForLowDiskSpace(long freeBytes)
-        {
-            try
-            {
-                // Only act once, and not if a failure stop (e.g. OBS output stop) is already being handled.
-                if (Interlocked.CompareExchange(ref _unexpectedStopHandled, 1, 0) != 0)
-                    return;
-
-                // Stop the timer so we don't fire again while tearing down.
-                StopDiskSpaceMonitor();
-
-                // The game is still in the foreground and the drive is still low, so stop the detection
-                // loop from immediately retrying until the user switches foreground window.
-                GameDetectionService.PreventRetryRecording = true;
-
-                double freeMb = freeBytes / (1024.0 * 1024.0);
-                long thresholdMb = GetRecordingFreeSpaceThresholdBytes() / (1024 * 1024);
-                Log.Warning($"Recording drive low on space ({freeMb:F0} MB free, threshold {thresholdMb} MB). Stopping recording to finalize the file safely.");
-
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await ShowModal("Recording stopped: running low on disk space",
-                            $"The recording drive is running low on space ({freeMb:F0} MB free), so recording was stopped to save the file safely. Free up some space before recording again.",
-                            "error");
-                        _ = Task.Run(() => PlaySound("error"));
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error($"Error notifying frontend of low disk space stop: {ex.Message}");
-                    }
-                    finally
-                    {
-                        // Segra-initiated graceful stop: OBS finalizes the file, then Output.Stopped
-                        // fires with ObsOutputStopCode.Success and is ignored by OnOutputStopped.
-                        await StopRecording();
-                    }
+                        StopForLowDiskSpace(recording, currentFree.Value);
                 });
             }
             catch (Exception ex)

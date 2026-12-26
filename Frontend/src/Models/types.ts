@@ -429,6 +429,7 @@ export interface Settings {
   encoder: 'gpu' | 'cpu';
   codec: Codec | null;
   storageLimit: number;
+  storageLimitAction: 'CleanUp' | 'Warn' | 'Stop';
   unlimitedStorage: boolean; // Never deletes old recordings to stay under storageLimit
   excludeReplayBufferFromStorageLimit: boolean;
   excludeClipsFromStorageLimit: boolean;
@@ -565,6 +566,7 @@ export const initialSettings: Settings = {
   encoder: 'gpu',
   codec: null,
   storageLimit: 100,
+  storageLimitAction: 'CleanUp',
   unlimitedStorage: false,
   excludeReplayBufferFromStorageLimit: true,
   excludeClipsFromStorageLimit: false,

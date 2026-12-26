@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Diagnostics;
 using Segra.Backend.Shared;
+using Segra.Backend.Windows.Storage;
 using Segra.Backend.Recorder;
 using Segra.Backend.Core.Models;
 using System.Runtime.InteropServices;
@@ -629,6 +630,8 @@ namespace Segra.Backend.Games
 
         private static void StartGameRecording(int pid, string exePath, bool userInitiated = false)
         {
+            if (!userInitiated && StorageQuota.Current.Action == StorageLimitAction.Stop &&
+                StorageQuota.DeferAutoStart(GameSettingsService.Resolve(exePath).RecordingMode == RecordingMode.Buffer)) return;
             if (AppState.Instance.Recording != null || AppState.Instance.PreRecording != null)
             {
                 Log.Information("[StartGameRecording] Recording already in progress. Skipping...");

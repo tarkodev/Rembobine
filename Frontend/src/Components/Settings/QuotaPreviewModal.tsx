@@ -76,11 +76,18 @@ export default function QuotaPreviewModal({
         </p>
       ) : (
         <div className="mt-4 space-y-3 text-sm">
-          <p>
-            Over the limit by <strong>{size(plan.required)}</strong>. At the next cleanup, up to{' '}
-            <strong>{plan.affected.length} recordings</strong> ({size(plan.freed)}) in this list
-            could be permanently deleted.
-          </p>
+          {plan.required === 0 ? (
+            <p>
+              No recordings need to be removed right now. Future cleanups permanently delete
+              eligible recordings, bypassing Trash.
+            </p>
+          ) : (
+            <p>
+              Over the limit by <strong>{size(plan.required)}</strong>. At the next cleanup, up to{' '}
+              <strong>{plan.affected.length} recordings</strong> ({size(plan.freed)}) in this list
+              could be permanently deleted, bypassing Trash.
+            </p>
+          )}
           <ol className="max-h-[34vh] divide-y divide-base-300 overflow-y-auto">
             {plan.affected.map((file, i) => (
               <li key={file.id} className="py-2">
