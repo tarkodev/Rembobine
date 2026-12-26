@@ -182,10 +182,16 @@ function App() {
   return (
     <div className="flex h-screen w-screen">
       {needsUsername && <SetupProfileModal />}
-      <div className="h-full">
+      <div
+        className={
+          selectedVideo || linkedScreenshot || selectedScreenshot
+            ? 'h-full max-lg:hidden'
+            : 'h-full'
+        }
+      >
         <Menu selectedMenu={mediaMenu ?? selectedMenu} onSelectMenu={handleMenuSelection} />
       </div>
-      <div className="flex-1 max-h-full overflow-auto">{renderContent()}</div>
+      <div className="flex-1 min-w-0 max-h-full overflow-auto">{renderContent()}</div>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { getContentFileUrl } from '../Utils/FileUtils';
 import { timeStringToSeconds } from '../Utils/NumberUtils';
-import React, { useEffect, useState, useRef, useMemo, memo } from 'react';
+import React, { useEffect, useState, useRef, memo } from 'react';
 import { AiProgress } from '../Models/types';
 
 interface VideoBackgroundProps {
@@ -74,100 +74,71 @@ VideoBackground.displayName = 'VideoBackground';
 
 interface AiContentCardProps {
   progress: AiProgress;
+  preview: boolean;
 }
 
-const AiContentCard: React.FC<AiContentCardProps> = ({ progress }) => {
-  const [animatedProgress, setAnimatedProgress] = useState(progress.progress);
-  const [displayedPercentage, setDisplayedPercentage] = useState(progress.progress);
-  const animationFrameRef = useRef<number | null>(null);
-  const isFirstRender = useRef(true);
-
-  // Memoize video URL and kill bookmarks to prevent re-renders
-  const videoUrl = useMemo(() => {
-    return `${getContentFileUrl(progress.content.filePath)}&type=${progress.content.type.toLowerCase()}`;
-  }, [progress.content.filePath, progress.content.type]);
-
-  // Get all bookmarks
-  const bookmarks = useMemo(() => {
-    return progress.content.bookmarks;
-  }, [progress.content.bookmarks]);
-
+const AiContentCard: React.FC<AiContentCardProps> = ({ progress, preview }) => {
+  const { content } = progress;
+  const failed = progress.progress < 0;
+  const percent = Math.max(0, Math.min(100, Math.round(progress.progress)));
+  const videoUrl = `${getContentFileUrl(content.filePath)}&type=${content.type.toLowerCase()}`;
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
   useEffect(() => {
-    // Skip animation on first render
-    if (isFirstRender.current) {
-      isFirstRender.current = false;
-      setAnimatedProgress(progress.progress);
-      setDisplayedPercentage(progress.progress);
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      setAnimatedProgress(progress.progress);
-
-      const startValue = displayedPercentage;
-      const endValue = progress.progress;
-      const duration = 1200;
-      const startTime = performance.now();
-
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-      }
-
-      const animateCount = (timestamp: number) => {
-        const elapsed = timestamp - startTime;
-        const progress = Math.min(elapsed / duration, 1);
-
-        const easeOutQuad = (t: number) => t * (2 - t);
-        const easedProgress = easeOutQuad(progress);
-
-        const currentValue = startValue + (endValue - startValue) * easedProgress;
-        setDisplayedPercentage(Math.round(currentValue));
-
-        if (progress < 1) {
-          animationFrameRef.current = requestAnimationFrame(animateCount);
-        }
-      };
-
-      animationFrameRef.current = requestAnimationFrame(animateCount);
-    }, 10);
-
+    if (!preview || !ref.current) return;
+    let inView = false;
+    const update = () => setVisible(inView && !document.hidden);
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting;
+      update();
+    });
+    observer.observe(ref.current);
+    document.addEventListener('visibilitychange', update);
     return () => {
-      clearTimeout(timer);
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-      }
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', update);
     };
-  }, [progress.progress, displayedPercentage]);
+  }, [preview]);
 
   return (
-    <div className="card card-compact shadow-xl w-full relative highlight-card overflow-hidden">
-      <div className="absolute inset-0 rounded-lg highlight-border">
-        <div className="card absolute inset-px bg-base-300 z-2">
+    <div
+      ref={ref}
+      data-highlight-job={progress.id}
+      className="card card-compact shadow-xl w-full relative highlight-card overflow-hidden"
+    >
+      <div className="rounded-lg highlight-border p-px h-full">
+        <div className="card relative h-full bg-base-300 z-2">
           {/* Video Figure */}
           <figure className="relative aspect-video">
             {/* Video Background */}
-            <VideoBackground videoUrl={videoUrl} bookmarks={bookmarks} />
+            {preview && visible && (
+              <VideoBackground videoUrl={videoUrl} bookmarks={content.bookmarks} />
+            )}
 
             {/* Backdrop Blur Overlay */}
             <div className="absolute inset-0 backdrop-blur-[2px] bg-black/30" />
 
             {/* Centered Content */}
             <div className="absolute inset-0 flex flex-col items-center justify-center p-4">
-              <p className="text-base  text-white/90">Creating Highlight</p>
-              <div className="mt-3 w-2/3">
-                <div className="w-full h-1.5 bg-white/20 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-white/90 rounded-full"
-                    style={{
-                      width: `${animatedProgress}%`,
-                      transition: 'width 0.7s ease-out',
-                    }}
-                  ></div>
+              <p className="text-base  text-white/90">
+                {failed ? 'Highlight failed' : 'Creating Highlight'}
+              </p>
+              {!failed && (
+                <div className="mt-3 w-2/3">
+                  <div className="w-full h-1.5 bg-white/20 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-white/90 rounded-full"
+                      style={{
+                        width: `${percent}%`,
+                        transition: 'width 0.7s ease-out',
+                      }}
+                    ></div>
+                  </div>
+                  <p className="text-xs text-center mt-1.5 text-white/80">
+                    <span>{percent}%</span>
+                  </p>
                 </div>
-                <p className="text-xs text-center mt-1.5 text-white/80">
-                  <span>{displayedPercentage}%</span>
-                </p>
-              </div>
+              )}
             </div>
           </figure>
 
@@ -176,7 +147,12 @@ const AiContentCard: React.FC<AiContentCardProps> = ({ progress }) => {
             <div className="flex justify-between items-center">
               <h2 className="card-title truncate h-[36px]">{progress.content.game}</h2>
             </div>
-            <p className="text-sm">{progress.message}</p>
+            <p className="text-xs opacity-70 truncate" title={content.fileName}>
+              {content.title || content.fileName}
+            </p>
+            <p className="text-sm line-clamp-2" title={progress.message}>
+              {progress.message}
+            </p>
           </div>
         </div>
       </div>

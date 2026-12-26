@@ -15,6 +15,10 @@ export function AiHighlightsProvider({ children }: { children: ReactNode }) {
     const handleWebSocketMessage = (event: CustomEvent<{ method: string; content: any }>) => {
       const { method, content } = event.detail;
 
+      if (method === 'ActiveHighlights') {
+        setAiProgress(Object.fromEntries((content as AiProgress[]).map((job) => [job.id, job])));
+        return;
+      }
       if (method === 'AiProgress') {
         const progress = content as AiProgress;
         setAiProgress((prev) => ({
@@ -31,6 +35,7 @@ export function AiHighlightsProvider({ children }: { children: ReactNode }) {
           // This is an error, remove error after 5 seconds so user can see the message
           setTimeout(() => {
             setAiProgress((prev) => {
+              if (prev[progress.id] !== progress) return prev;
               const { [progress.id]: _, ...rest } = prev;
               return rest;
             });

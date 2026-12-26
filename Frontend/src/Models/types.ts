@@ -695,7 +695,7 @@ export interface SegmentCardProps {
 export interface AiProgress {
   id: string;
   progress: number;
-  status: 'processing' | 'done';
+  status: 'processing' | 'done' | 'error';
   message: string;
   content: Content;
 }

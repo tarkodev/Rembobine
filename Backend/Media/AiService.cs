@@ -7,6 +7,16 @@ namespace Segra.Backend.Media
 {
     internal class AiService
     {
+        private static readonly SemaphoreSlim progressLock = new(1, 1);
+        private static readonly Dictionary<string, HighlightProgressMessage> active = [];
+
+        internal static async Task SendPendingAsync()
+        {
+            await progressLock.WaitAsync();
+            try { await MessageService.SendFrontendMessage("ActiveHighlights", active.Values.ToArray()); }
+            finally { progressLock.Release(); }
+        }
+
         public static async Task CreateHighlight(string contentId)
         {
             using var work = BackgroundWork.Begin();
@@ -61,7 +71,14 @@ namespace Segra.Backend.Media
                 Content = content
             };
 
-            await MessageService.SendFrontendMessage("AiProgress", progressMessage);
+            await progressLock.WaitAsync();
+            try
+            {
+                if (status == "processing") active[id] = progressMessage;
+                else active.Remove(id);
+                await MessageService.SendFrontendMessage("AiProgress", progressMessage);
+            }
+            finally { progressLock.Release(); }
         }
     }
 

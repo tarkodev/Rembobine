@@ -62,7 +62,6 @@ export default function ContentPage({
   // view. The completed import message doesn't carry the stored filename, so we
   // snapshot the current items and diff once the reloaded content arrives.
   const handledImportIdsRef = useRef<Set<string>>(new Set());
-  const importSnapshotRef = useRef<Set<string> | null>(null);
 
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
   const [deleting, setDeleting] = useState(false);
@@ -261,30 +260,22 @@ export default function ContentPage({
     );
   };
 
-  // Detect a single-file import completing and remember the items that existed
-  // just before its reloaded content arrives.
+  // A state refresh may arrive before or after the import result.
   useEffect(() => {
-    for (const importItem of Object.values(imports)) {
-      if (
-        importItem.status === 'done' &&
-        importItem.totalFiles === 1 &&
-        !handledImportIdsRef.current.has(importItem.id)
-      ) {
-        handledImportIdsRef.current.add(importItem.id);
-        importSnapshotRef.current = new Set(contentItems.map((item) => item.id));
-      }
+    const active = Object.values(imports);
+    for (const id of handledImportIdsRef.current) {
+      if (!imports[id]) handledImportIdsRef.current.delete(id);
     }
-  }, [imports, contentItems]);
-
-  // Once the reloaded content includes the newly imported item, scroll to it.
-  useEffect(() => {
-    const snapshot = importSnapshotRef.current;
-    if (!snapshot) return;
-
-    const newItem = contentItems.find((item) => item.isImported && !snapshot.has(item.id));
-    if (!newItem) return; // Reloaded content hasn't arrived yet
-
-    importSnapshotRef.current = null;
+    const completed = active.find(
+      (job) =>
+        job.status === 'done' &&
+        job.contentId &&
+        !handledImportIdsRef.current.has(job.id) &&
+        contentItems.some((item) => item.id === job.contentId),
+    );
+    if (!completed) return;
+    handledImportIdsRef.current.add(completed.id);
+    const newItem = contentItems.find((item) => item.id === completed.contentId)!;
 
     // Pulse the card border twice to draw the eye to it (0.7s delay + 2x0.9s = 2.5s).
     setHighlightedContentId(newItem.id);
@@ -296,7 +287,7 @@ export default function ContentPage({
         ?.querySelector(`[data-content-id="${escapeAttrValue(newItem.id)}"]`)
         ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
-  }, [contentItems]);
+  }, [contentItems, imports]);
 
   useEffect(() => {
     return () => {

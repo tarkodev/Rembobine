@@ -34,7 +34,7 @@ export default function LosslessCutButton({ busy, hasSegments, onCut }: Props) {
           onClick={() => onCut(false)}
         >
           <Scissors size={20} />
-          <span>Lossless Cut</span>
+          <span className="@max-[35rem]:sr-only">Lossless Cut</span>
         </Button>
         <Button
           ref={trigger}

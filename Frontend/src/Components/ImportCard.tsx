@@ -14,7 +14,7 @@ export default function ImportCard({ importItem }: ImportCardProps) {
           ? 'Recovering'
           : `Importing ${importItem.currentFileIndex} of ${importItem.totalFiles}`;
       case 'done':
-        return isRecovery ? 'Recovery Complete' : 'Import Complete';
+        return isRecovery ? 'Recovery Complete' : importItem.message || 'Import Complete';
       case 'error':
         return importItem.message || 'Import Error';
       default:
@@ -60,7 +60,16 @@ export default function ImportCard({ importItem }: ImportCardProps) {
           {/* Import Details */}
           <div className="min-w-0 flex-1">
             <div className="text-gray-200 text-sm font-medium truncate">{getStatusText()}</div>
-            <div className="text-gray-400 text-xs truncate">{importItem.fileName}</div>
+            <div
+              title={importItem.fileName}
+              className={
+                importItem.status === 'error'
+                  ? 'text-gray-300 text-xs break-words line-clamp-4'
+                  : 'text-gray-400 text-xs truncate'
+              }
+            >
+              {importItem.fileName}
+            </div>
             {/* Progress Bar */}
             <div className="w-full bg-base-200 rounded-full h-1.5 mt-2">
               <div

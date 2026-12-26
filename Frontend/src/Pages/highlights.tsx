@@ -6,11 +6,11 @@ import AiContentCard from '../Components/AiContentCard';
 export default function Highlights() {
   const { aiProgress } = useAiHighlights();
 
-  // Pre-render the progress card element
-  const progressCardElement =
-    Object.keys(aiProgress).length > 0 ? (
-      <AiContentCard key="ai-highlight-progress" progress={Object.values(aiProgress)[0]} />
-    ) : null;
+  const jobs = Object.values(aiProgress);
+  const preview = jobs.find((job) => job.status === 'processing')?.id;
+  const progressCardElement = jobs.map((job) => (
+    <AiContentCard key={job.id} progress={job} preview={job.id === preview} />
+  ));
 
   return (
     <ContentPage
@@ -19,7 +19,7 @@ export default function Highlights() {
       title="Highlights"
       Icon={Crown}
       progressItems={aiProgress}
-      isProgressVisible={Object.keys(aiProgress).length > 0}
+      isProgressVisible={jobs.length > 0}
       progressCardElement={progressCardElement}
     />
   );

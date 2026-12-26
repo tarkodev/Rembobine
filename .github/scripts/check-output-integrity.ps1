@@ -115,6 +115,23 @@ foreach ($broken in $true,$false) {
     if ($broken -and ($items -or (Get-FileHash -LiteralPath $file).Hash -ne $original)) { throw 'Truncated match source was not preserved' }
     if (!$broken -and ($items.Count -ne 2 -or [IO.File]::Exists($file))) { throw 'Complete match fixture should produce two verified cuts' }
 }
+$importer = Get-BackendType 'Media.ImportService'
+$fake = Join-Path $fixture 'fake.mp4'
+[IO.File]::WriteAllText($fake,'This is not video.')
+$original = (Get-FileHash -LiteralPath $sample).Hash
+$beforeCount = @(Get-ChildItem -LiteralPath $root -File -Recurse -Filter *.mp4).Count
+try {
+    # Make the configured cache unwritable without changing OS permissions.
+    $settings.CacheFolder = $fake
+    [void]$importer::ExecuteImport([string[]]@($sample),$session).GetAwaiter().GetResult()
+} finally { $settings.CacheFolder = $cache }
+[void]$importer::ExecuteImport([string[]]@($fake,$sample),$session).GetAwaiter().GetResult()
+$afterCount = @(Get-ChildItem -LiteralPath $root -File -Recurse -Filter *.mp4).Count
+$imported = @($state.Content | Where-Object { $_.IsImported -and $_.FileName -like '*_base' })
+if ($afterCount -ne $beforeCount+1 -or $imported.Count -ne 1 -or !$imported[0].LibraryFileIdentity -or
+    $imported[0].Duration.TotalSeconds -le 0 -or (Get-FileHash -LiteralPath $sample).Hash -ne $original -or
+    $importer.GetField('active',$flags).GetValue($null).Count) { throw 'Incorrect import, lost source or stale progress' }
+Write-Output 'Mixed batch import, invalid video, missing cache and source preservation passed.'
 $work = Get-BackendType 'Shared.BackgroundWork'
 $until = [datetime]::UtcNow.AddSeconds(12)
 while ($work::IsBusy -and [datetime]::UtcNow -lt $until) { [Threading.Thread]::Sleep(50) }

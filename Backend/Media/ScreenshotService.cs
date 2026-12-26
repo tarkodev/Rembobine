@@ -319,7 +319,7 @@ namespace Segra.Backend.Media
                 for (int i = 0; i < files.Length; i++)
                 {
                     string file = files[i];
-                    await MessageService.SendFrontendMessage("ImportProgress", new
+                    await ImportService.SendProgress(importId, new
                     {
                         id = importId,
                         progress = 100d * i / files.Length,
@@ -342,15 +342,15 @@ namespace Segra.Backend.Media
                 if (imported > 0)
                     RefreshAfterFileChange();
 
-                await MessageService.SendFrontendMessage("ImportProgress", new
+                await ImportService.SendProgress(importId, new
                 {
                     id = importId,
                     progress = 100,
                     fileName = $"{imported} of {files.Length} screenshots",
                     totalFiles = files.Length,
                     currentFileIndex = files.Length,
-                    status = imported > 0 ? "done" : "error"
-                });
+                    status = imported == files.Length ? "done" : "error"
+                }, finished: true);
 
                 if (imported < files.Length)
                 {

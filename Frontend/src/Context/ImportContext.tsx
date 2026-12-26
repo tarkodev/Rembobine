@@ -3,6 +3,7 @@ import { createContext, useContext, ReactNode, useState, useEffect } from 'react
 export interface ImportProgress {
   id: string;
   action?: 'recover';
+  contentId?: string;
   fileName: string;
   progress: number;
   status: 'importing' | 'done' | 'error';
@@ -21,47 +22,45 @@ export function ImportProvider({ children }: { children: ReactNode }) {
   const [imports, setImports] = useState<Record<string, ImportProgress>>({});
 
   useEffect(() => {
+    const timers = new Set<ReturnType<typeof setTimeout>>();
     const handleWebSocketMessage = (event: CustomEvent<any>) => {
       const data = event.detail;
 
-      if (data.method === 'ImportProgress') {
-        const { id, action, fileName, progress, status, totalFiles, currentFileIndex, message } =
-          data.content;
+      if (data.method === 'ActiveImports') {
+        const active: ImportProgress[] = data.content;
         setImports((prev) => ({
-          ...prev,
-          [id]: {
-            id,
-            action,
-            fileName,
-            progress,
-            status,
-            totalFiles,
-            currentFileIndex,
-            message,
-          },
+          ...Object.fromEntries(
+            Object.entries(prev).filter(([, job]) => job.status !== 'importing'),
+          ),
+          ...Object.fromEntries(active.map((job) => [job.id, job])),
         }));
-
-        if (status === 'done' || status === 'error') {
-          setTimeout(() => {
+        return;
+      }
+      if (data.method !== 'ImportProgress') return;
+      const item: ImportProgress = data.content;
+      const { id, status } = item;
+      setImports((prev) => ({ ...prev, [id]: item }));
+      if (status === 'done' || status === 'error') {
+        const timer = setTimeout(
+          () => {
+            timers.delete(timer);
             setImports((prev) => {
-              if (
-                prev[id]?.currentFileIndex !== currentFileIndex ||
-                prev[id]?.status !== status ||
-                prev[id]?.fileName !== fileName
-              )
-                return prev;
-              const newImports = { ...prev };
-              delete newImports[id];
-              return newImports;
+              if (prev[id] !== item) return prev;
+              const next = { ...prev };
+              delete next[id];
+              return next;
             });
-          }, 3000); // Remove after 3 seconds
-        }
+          },
+          status === 'error' ? 10000 : 3000,
+        );
+        timers.add(timer);
       }
     };
 
     window.addEventListener('websocket-message', handleWebSocketMessage as EventListener);
 
     return () => {
+      timers.forEach(clearTimeout);
       window.removeEventListener('websocket-message', handleWebSocketMessage as EventListener);
     };
   }, []);

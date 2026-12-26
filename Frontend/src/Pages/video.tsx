@@ -48,6 +48,7 @@ import {
   SquarePlus,
   BookmarkPlus,
   Clapperboard,
+  ListVideo,
   Pause,
   Play,
   Upload,
@@ -235,6 +236,19 @@ export default function VideoComponent({ video }: { video: Content }) {
   // Refs
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const segmentPanel = useRef<HTMLDivElement>(null);
+  const segmentPanelId = React.useId();
+  const [compact, setCompact] = useState(() => window.matchMedia('(width < 800px)').matches);
+  useEffect(() => {
+    const media = window.matchMedia('(width < 800px)');
+    const update = () => {
+      if (!media.matches && segmentPanel.current?.matches(':popover-open'))
+        segmentPanel.current.hidePopover();
+      setCompact(media.matches);
+    };
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
   const playerContainerRef = useRef<HTMLDivElement>(null);
   const latestDraggedSegmentRef = useRef<Segment | null>(null);
   const pendingScrollRef = useRef<number | null>(null);
@@ -1307,7 +1321,8 @@ export default function VideoComponent({ video }: { video: Content }) {
         focused.blur();
         return;
       }
-      if (isFullscreen) exitFullscreen();
+      if (segmentPanel.current?.matches(':popover-open')) segmentPanel.current.hidePopover();
+      else if (isFullscreen) exitFullscreen();
       else goBack();
     };
     window.addEventListener('keydown', handleEscape);
@@ -2478,7 +2493,7 @@ export default function VideoComponent({ video }: { video: Content }) {
         />
       )}
       <div className="flex w-full h-full overflow-hidden bg-base-200" ref={containerRef}>
-        <div className="@container flex flex-col flex-1 w-full h-full p-4 pb-3 overflow-hidden lg:w-3/4">
+        <div className="@container flex flex-col flex-1 min-w-0 h-full p-4 pb-3 max-lg:p-2 overflow-x-hidden overflow-y-auto">
           <MediaInfoBar
             titleEditor={
               renaming ? (
@@ -2523,9 +2538,9 @@ export default function VideoComponent({ video }: { video: Content }) {
               </MediaViewerActions>
             )}
           </MediaInfoBar>
-          <div className="flex justify-center w-full mb-px aspect-video shrink min-h-0">
+          <div className="flex justify-center w-full mb-px aspect-video shrink min-h-36">
             <div
-              className={`${isFullscreen ? 'fixed inset-0 z-50 w-screen h-screen overflow-hidden bg-black' : 'relative h-full max-w-full aspect-video overflow-hidden rounded-lg'}`}
+              className={`${isFullscreen ? 'fixed inset-0 z-50 w-screen h-screen overflow-hidden bg-black' : 'relative h-full max-w-full aspect-video overflow-hidden rounded-lg max-[1200px]:w-full [@media(max-height:640px)]:w-full'}`}
               ref={playerContainerRef}
               data-bookmark-surface
               onMouseMove={handlePlayerMouseMove}
@@ -2641,7 +2656,7 @@ export default function VideoComponent({ video }: { video: Content }) {
               )}
 
               <div
-                className={`absolute inset-x-0 bottom-0 isolate flex flex-col px-3 pb-2 select-none transition-opacity duration-200 ${controlsVisible && !webcamDragging ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+                className={`@container/player absolute inset-x-0 bottom-0 isolate flex flex-col px-3 pb-2 select-none transition-opacity duration-200 ${controlsVisible && !webcamDragging ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
                 onMouseEnter={handleControlsMouseEnter}
                 onMouseLeave={handleControlsMouseLeave}
               >
@@ -2743,14 +2758,14 @@ export default function VideoComponent({ video }: { video: Content }) {
                         onPointerUp={(e) => (e.currentTarget as HTMLInputElement).blur()}
                         onMouseUp={(e) => (e.currentTarget as HTMLInputElement).blur()}
                         onTouchEnd={(e) => (e.currentTarget as HTMLInputElement).blur()}
-                        className="w-0 ml-0 opacity-0 group-hover:w-20 group-hover:ml-2 group-hover:opacity-100 group-focus-within:w-20 group-focus-within:ml-2 group-focus-within:opacity-100 h-1 rounded-lg appearance-none cursor-pointer transition-all duration-200 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-2 [&::-webkit-slider-thumb]:h-2 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-moz-range-thumb]:w-2 [&::-moz-range-thumb]:h-2 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-0"
+                        className="w-0 ml-0 opacity-0 @max-[32rem]/player:absolute @max-[32rem]/player:bottom-16 @max-[32rem]/player:left-0 group-hover:w-20 group-hover:ml-2 group-hover:opacity-100 group-focus-within:w-20 group-focus-within:ml-2 group-focus-within:opacity-100 h-1 rounded-lg appearance-none cursor-pointer transition-all duration-200 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-2 [&::-webkit-slider-thumb]:h-2 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-moz-range-thumb]:w-2 [&::-moz-range-thumb]:h-2 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-0"
                         style={{
                           backgroundImage: `linear-gradient(to right, var(--color-accent) ${(isMuted ? 0 : volume) * 100}%, #4b5563 ${(isMuted ? 0 : volume) * 100}%)`,
                         }}
                       />
                     </div>
 
-                    <span className="ml-2 text-xs tabular-nums text-white/90">
+                    <span className="ml-2 text-xs tabular-nums text-white/90 whitespace-nowrap @max-[36rem]/player:hidden">
                       {formatTime(currentTime)} / {formatTime(duration)}
                     </span>
                   </div>
@@ -2882,7 +2897,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                         <span>{formatPlaybackRateLabel(playbackRate)}</span>
                       </button>
                       <div
-                        className={`absolute right-0 bottom-full z-50 mb-2 p-1.5 rounded-xl border border-white/10 bg-black/80 backdrop-blur-md shadow-xl transition-all duration-200 ${showSpeedMenu ? 'opacity-100 translate-y-0 pointer-events-auto' : 'opacity-0 translate-y-2 pointer-events-none'}`}
+                        className={`absolute right-0 bottom-full z-50 mb-2 p-1.5 max-h-[min(14rem,25vh)] overflow-y-auto rounded-xl border border-white/10 bg-black/80 backdrop-blur-md shadow-xl transition-all duration-200 ${showSpeedMenu ? 'opacity-100 translate-y-0 pointer-events-auto' : 'opacity-0 translate-y-2 pointer-events-none'}`}
                       >
                         <div className="flex flex-col">
                           {PLAYBACK_SPEEDS.map((speed) => {
@@ -3318,8 +3333,8 @@ export default function VideoComponent({ video }: { video: Content }) {
             playhead={duration > 0 ? currentTime / duration : 0}
             onChange={changeTimelineWindow}
           />
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-1 shrink-0">
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 py-1 shrink-0">
+            <div className="flex flex-wrap items-center gap-3 @max-[42rem]:gap-1">
               {(video.type === 'Clip' || video.type === 'Highlight') &&
                 settings.enableAccountAndSharing && (
                   <Button
@@ -3343,10 +3358,11 @@ export default function VideoComponent({ video }: { video: Content }) {
                     variant="primary"
                     size="sm"
                     className={`h-10 hover:text-accent ${showNoSegmentsIndicator ? 'segment-hint-flash' : ''}`}
+                    title="Add Segment"
                     onClick={handleAddSegment}
                   >
                     <SquarePlus className="w-5 h-5" />
-                    <span>Add Segment</span>
+                    <span className="@max-[32rem]:sr-only">Add Segment</span>
                   </Button>
                   <Button
                     variant="primary"
@@ -3367,6 +3383,17 @@ export default function VideoComponent({ video }: { video: Content }) {
                       </span>
                     </span>
                   </Button>
+                  {compact && (
+                    <Button
+                      size="sm"
+                      className="h-10 gap-1 px-2"
+                      aria-label="Show segments"
+                      title="Show segments"
+                      popoverTarget={segmentPanelId}
+                    >
+                      <ListVideo size={19} /> {segments.length}
+                    </Button>
+                  )}
                   {video.type === 'Session' && !video.id.startsWith('live-') && (
                     <LosslessCutButton
                       key={video.id}
@@ -3379,9 +3406,9 @@ export default function VideoComponent({ video }: { video: Content }) {
               )}
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center min-w-0 gap-3 @max-[42rem]:gap-1">
               {availableBookmarkTypes.length > 0 && (
-                <div className="flex items-center h-10 gap-0 px-0 border rounded-lg bg-base-300 join border-base-400">
+                <div className="flex items-center h-10 gap-0 px-0 border rounded-lg bg-base-300 join border-base-400 min-w-0 overflow-x-auto [scrollbar-width:none]">
                   {availableBookmarkTypes.map((type) => (
                     <button
                       key={type}
@@ -3418,8 +3445,21 @@ export default function VideoComponent({ video }: { video: Content }) {
         </div>
         {/* Segments only matter where clips can be made */}
         {showClipTools && (
-          <div className="flex flex-col h-full border-l bg-base-300 text-neutral-content w-52 2xl:w-70.25 border-base-400">
-            <div className="flex-1 pt-4 pl-4 pr-0.5 overflow-y-scroll">
+          <div
+            ref={segmentPanel}
+            id={segmentPanelId}
+            popover={compact ? 'auto' : undefined}
+            className={`flex flex-col shrink-0 h-full border-l bg-base-300 text-neutral-content w-52 2xl:w-70.25 border-base-400 ${compact ? 'fixed left-auto right-0 inset-y-0 m-0 w-64 shadow-xl backdrop:bg-black/40 [&:not(:popover-open)]:hidden' : ''}`}
+          >
+            {compact && (
+              <div className="flex justify-between items-center px-4 pt-3">
+                <span>Segments ({segments.length})</span>
+                <Button size="sm" popoverTarget={segmentPanelId} popoverTargetAction="hide">
+                  Close
+                </Button>
+              </div>
+            )}
+            <div className="flex-1 min-h-0 pt-4 pl-4 pr-0.5 overflow-y-auto">
               {segments.map((seg, index) => (
                 <SegmentCard
                   key={seg.id}

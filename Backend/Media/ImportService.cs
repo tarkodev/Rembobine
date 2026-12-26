@@ -66,7 +66,7 @@ namespace Segra.Backend.Media
 
                 try
                 {
-                    await MessageService.SendFrontendMessage("ImportProgress", new
+                    await SendProgress(importId, new
                     {
                         id = importId,
                         progress = 0,
@@ -75,7 +75,7 @@ namespace Segra.Backend.Media
                         currentFileIndex = 0,
                         status = "error",
                         message = $"Import process failed: {ex.Message}"
-                    });
+                    }, finished: true);
                 }
                 catch (Exception msgEx)
                 {
@@ -86,76 +86,110 @@ namespace Segra.Backend.Media
             }
         }
 
-        /// <summary>
-        /// Executes the actual import of files
-        /// </summary>
+        private static readonly SemaphoreSlim progressLock = new(1, 1);
+        private static readonly Dictionary<int, object> active = [];
+
+        internal static async Task SendProgress(int id, object progress, bool finished = false)
+        {
+            await progressLock.WaitAsync();
+            try
+            {
+                if (finished) active.Remove(id);
+                else active[id] = progress;
+                await MessageService.SendFrontendMessage("ImportProgress", progress);
+            }
+            catch (Exception ex) { Log.Warning(ex, "Unable to send import progress"); }
+            finally { progressLock.Release(); }
+        }
+
+        internal static async Task SendPendingAsync()
+        {
+            await progressLock.WaitAsync();
+            try
+            {
+                await MessageService.SendFrontendMessage("ActiveImports", active.Values.ToArray());
+            }
+            finally { progressLock.Release(); }
+        }
+
+        // Probe before copying. The original stays untouched, so this avoids a full
+        // second pass decoding hours of video. A complete MP4 index and a decodable
+        // video frame are required even if the filename and duration look plausible.
+        private static async Task CopyVideo(string source, string destination, Func<double, Task> progress)
+        {
+            await using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 1,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            var expected = await PendingVideo.Validate(source, decode: false);
+            await FFmpegService.RunSimple(["-nostdin", "-v", "error", "-xerror", "-abort_on", "empty_output_stream",
+                "-threads", "2", "-i", source, "-map", "0:V:0", "-frames:v", "1", "-f", "null", "-"]);
+
+            using var pending = new PendingVideo(destination);
+            await using (var output = new FileStream(pending.TemporaryPath, FileMode.Truncate, FileAccess.Write, FileShare.None, 1, FileOptions.Asynchronous))
+            {
+                byte[] buffer = new byte[256 * 1024];
+                long next = Environment.TickCount64 + 500;
+                int read;
+                while ((read = await input.ReadAsync(buffer)) > 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, read));
+                    if (Environment.TickCount64 >= next)
+                    {
+                        await progress(80.0 * input.Position / input.Length);
+                        next = Environment.TickCount64 + 500;
+                    }
+                }
+                if (output.Length != input.Length) throw new IOException("Incomplete video copy.");
+            }
+            await PendingVideo.Validate(pending.TemporaryPath, expected, decode: false);
+            if (LibraryVideoIndex.ReadIdentity(source) != LibraryVideoIndex.ReadIdentity(pending.TemporaryPath))
+                throw new IOException("The source changed while it was being copied.");
+            pending.Publish(destination);
+        }
+
         public static async Task ExecuteImport(string[] selectedFiles, Content.ContentType contentType)
         {
             using var work = BackgroundWork.Begin();
             int importId = Guid.NewGuid().GetHashCode();
-
-            string contentFolder = Settings.Instance.ContentFolder;
-            string baseTypeFolder = PathUtils.Combine(contentFolder, FolderNames.GetVideoFolderName(contentType));
-
+            string baseTypeFolder = PathUtils.Combine(Settings.Instance.ContentFolder, FolderNames.GetVideoFolderName(contentType));
             int importedCount = 0;
-            int failedCount = 0;
+            string? firstError = null;
+            string? contentId = null;
+            int totalFiles = selectedFiles.Length;
 
-            for (int i = 0; i < selectedFiles.Length; i++)
+            for (int i = 0; i < totalFiles; i++)
             {
                 string sourceFile = selectedFiles[i];
                 string originalFileName = Path.GetFileNameWithoutExtension(sourceFile);
-                string fileExtension = Path.GetExtension(sourceFile);
-
-                if (!fileExtension.Equals(".mp4", StringComparison.OrdinalIgnoreCase))
+                string? published = null;
+                Task Report(double percent) => SendProgress(importId, new
                 {
-                    failedCount++;
-                    Log.Error($"Skipping {originalFileName}: Only MP4 files are allowed");
-                    continue;
-                }
-
+                    id = importId,
+                    progress = (100.0 * i + percent) / totalFiles,
+                    fileName = originalFileName,
+                    totalFiles,
+                    currentFileIndex = i + 1,
+                    status = "importing"
+                });
                 try
                 {
+                    await Report(0);
+                    if (!Path.GetExtension(sourceFile).Equals(".mp4", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Only MP4 files are supported.");
+                    using var lease = VideoAccess.TryRead(sourceFile) ?? throw new IOException("The source is changing.");
+                    Directory.CreateDirectory(FolderNames.GetMetadataFolderPath(contentType));
                     var embedded = await EmbeddedMetadataService.ReadAsync(sourceFile);
                     string game = !string.IsNullOrEmpty(embedded?.Game) ? embedded.Game : "Unknown";
                     string targetFolder = StorageService.GetOutputFolder(baseTypeFolder, game);
                     Directory.CreateDirectory(targetFolder);
-
-                    double progressPercent = (double)i / selectedFiles.Length * 100;
-                    try
-                    {
-                        await MessageService.SendFrontendMessage("ImportProgress", new
-                        {
-                            id = importId,
-                            progress = progressPercent,
-                            fileName = originalFileName,
-                            totalFiles = selectedFiles.Length,
-                            currentFileIndex = i + 1,
-                            status = "importing"
-                        });
-                    }
-                    catch (Exception msgEx)
-                    {
-                        Log.Warning($"Failed to send import progress message: {msgEx.Message}");
-                    }
-
-                    string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
-                    string targetFileName = $"{timestamp}_{originalFileName}{fileExtension}";
-                    string targetFilePath = PathUtils.Combine(targetFolder, targetFileName);
-
-                    int counter = 1;
-                    while (File.Exists(targetFilePath))
-                    {
-                        targetFileName = $"{timestamp}_{originalFileName}_{counter}{fileExtension}";
-                        targetFilePath = PathUtils.Combine(targetFolder, targetFileName);
-                        counter++;
-                    }
-
-                    Log.Information($"Importing {originalFileName} to {targetFilePath}");
-
-                    File.Copy(sourceFile, targetFilePath);
-
+                    string fileStem = $"{DateTime.Now:yyyy-MM-dd_HH-mm-ss}_{originalFileName}";
+                    string targetFilePath = PathUtils.Combine(targetFolder, $"{fileStem}.mp4");
+                    for (int counter = 1; File.Exists(targetFilePath); counter++)
+                        targetFilePath = PathUtils.Combine(targetFolder, $"{fileStem}_{counter}.mp4");
                     DateTime recordingDate = File.GetCreationTime(sourceFile);
-
+                    using var target = VideoAccess.TryRead(targetFilePath) ?? throw new IOException("Destination busy.");
+                    await CopyVideo(sourceFile, targetFilePath, Report);
+                    published = targetFilePath;
+                    await Report(82);
                     // Probe audio track layout so the multi-track player UI
                     // activates for imported recordings that carry more than
                     // one audio stream. Primary probe: walk the MP4 box tree
@@ -165,7 +199,7 @@ namespace Segra.Backend.Media
                     // non-generic `handler_name` tags on tracks the MP4 box
                     // walker didn't find a name for.
                     List<string>? audioTrackNames = null;
-                    var rawNames = await Mp4BoxReader.ReadAudioTrackNamesAsync(sourceFile);
+                    var rawNames = await Mp4BoxReader.ReadAudioTrackNamesAsync(targetFilePath);
                     if (rawNames != null)
                     {
                         bool anyUnnamed = rawNames.Exists(n => string.IsNullOrWhiteSpace(n));
@@ -173,7 +207,7 @@ namespace Segra.Backend.Media
                         {
                             try
                             {
-                                string probeOutput = await FFmpegService.GetMetadata(sourceFile);
+                                string probeOutput = await FFmpegService.GetMetadata(targetFilePath);
                                 var ffmpegNames = FFmpegService.ExtractAudioTrackNames(probeOutput);
                                 if (ffmpegNames != null)
                                 {
@@ -202,126 +236,55 @@ namespace Segra.Backend.Media
                         Log.Information($"Detected {audioTrackNames.Count} audio tracks in {originalFileName}: {string.Join(", ", audioTrackNames)}");
                     }
 
-                    try
-                    {
-                        await MessageService.SendFrontendMessage("ImportProgress", new
-                        {
-                            id = importId,
-                            progress = progressPercent + (25.0 / selectedFiles.Length),
-                            fileName = originalFileName,
-                            totalFiles = selectedFiles.Length,
-                            currentFileIndex = i + 1,
-                            status = "importing"
-                        });
-                    }
-                    catch (Exception msgEx)
-                    {
-                        Log.Warning($"Failed to send import progress message: {msgEx.Message}");
-                    }
-
-                    if (embedded != null)
-                    {
-                        Log.Information($"Restored embedded metadata from {originalFileName}: {game}, {embedded.Bookmarks.Count} bookmarks");
-                    }
-
                     string title = embedded != null ? embedded.Title ?? string.Empty : originalFileName.Replace("_", " ");
                     DateTime? createdAt = embedded?.CreatedAt ?? (recordingDate != DateTime.MinValue ? recordingDate : null);
                     string? importedId = await ContentService.CreateMetadataFile(targetFilePath, contentType, game, embedded?.Bookmarks, title, createdAt, embedded?.IgdbId, isImported: true,
                         audioTrackNames: embedded?.AudioTrackNames ?? audioTrackNames, audioTrackTypes: embedded?.AudioTrackTypes, compressed: embedded?.Compressed ?? false, gameExePath: embedded?.GameExePath, matches: embedded?.Matches,
                         recordingStartedAt: embedded?.RecordingStartedAt, exportedAt: embedded?.ExportedAt, sourceExcerpts: embedded?.SourceExcerpts);
 
-                    // Ensure file is fully written to disk/network before thumbnail generation
-                    await GeneralUtils.EnsureFileReady(targetFilePath);
 
-                    try
-                    {
-                        await MessageService.SendFrontendMessage("ImportProgress", new
-                        {
-                            id = importId,
-                            progress = progressPercent + (50.0 / selectedFiles.Length),
-                            fileName = originalFileName,
-                            totalFiles = selectedFiles.Length,
-                            currentFileIndex = i + 1,
-                            status = "importing"
-                        });
-                    }
-                    catch (Exception msgEx)
-                    {
-                        Log.Warning($"Failed to send import progress message: {msgEx.Message}");
-                    }
-
-                    await ContentService.CreateThumbnail(targetFilePath, contentType, importedId);
-
-                    try
-                    {
-                        await MessageService.SendFrontendMessage("ImportProgress", new
-                        {
-                            id = importId,
-                            progress = progressPercent + (75.0 / selectedFiles.Length),
-                            fileName = originalFileName,
-                            totalFiles = selectedFiles.Length,
-                            currentFileIndex = i + 1,
-                            status = "importing"
-                        });
-                    }
-                    catch (Exception msgEx)
-                    {
-                        Log.Warning($"Failed to send import progress message: {msgEx.Message}");
-                    }
-
-                    _ = Task.Run(async () => await ContentService.CreateWaveformFile(targetFilePath, contentType, importedId));
-
+                    _ = await PendingVideo.ReadPublished(targetFilePath, contentType, importedId);
+                    await Report(95);
+                    if (totalFiles == 1) contentId = importedId;
                     importedCount++;
-                    Log.Information($"Successfully imported {originalFileName}");
+                    var caching = BackgroundWork.Begin(writesLibrary: false);
+                    _ = Task.Run(async () =>
+                    {
+                        using (caching)
+                        {
+                            await ContentService.CreateThumbnail(targetFilePath, contentType, importedId);
+                            await ContentService.CreateWaveformFile(targetFilePath, contentType, importedId);
+                        }
+                    });
                 }
                 catch (Exception ex)
                 {
-                    failedCount++;
-                    Log.Error(ex, $"Failed to import {originalFileName}");
-
-                    double progressPercent = (double)i / selectedFiles.Length * 100;
-                    try
-                    {
-                        await MessageService.SendFrontendMessage("ImportProgress", new
-                        {
-                            id = importId,
-                            progress = progressPercent + (100.0 / selectedFiles.Length),
-                            fileName = originalFileName,
-                            totalFiles = selectedFiles.Length,
-                            currentFileIndex = i + 1,
-                            status = "error",
-                            message = $"Failed to import: {ex.Message}"
-                        });
-                    }
-                    catch (Exception msgEx)
-                    {
-                        Log.Warning($"Failed to send import error progress message: {msgEx.Message}");
-                    }
+                    firstError ??= published == null ? $"{originalFileName}: {ex.Message}"
+                        : $"{Path.GetFileName(published)} was copied but could not be indexed. Check your cache folder.";
+                    Log.Error(ex, "Failed to import {Name}", originalFileName);
                 }
             }
 
             try
             {
-                await MessageService.SendFrontendMessage("ImportProgress", new
-                {
-                    id = importId,
-                    progress = 100,
-                    fileName = importedCount > 0 ? "Finished" : "Failed",
-                    totalFiles = selectedFiles.Length,
-                    currentFileIndex = selectedFiles.Length,
-                    status = importedCount > 0 ? "done" : "error",
-                    message = $"Completed: {importedCount} successful, {failedCount} failed"
-                });
+                if (importedCount > 0) await SettingsService.LoadContentFromFolderIntoState();
             }
-            catch (Exception msgEx)
+            catch (Exception ex)
             {
-                Log.Warning($"Failed to send final import progress message: {msgEx.Message}");
+                firstError ??= "Could not reload the library. Your copies are still on disk.";
+                Log.Error(ex, "Failed to refresh the library after import");
             }
-
-            await SettingsService.LoadContentFromFolderIntoState();
-
-            // No need for completion modal since progress cards show completion status
-            Log.Information($"Import process completed: {importedCount} successful, {failedCount} failed");
+            await SendProgress(importId, new
+            {
+                id = importId,
+                contentId,
+                progress = 100,
+                fileName = firstError ?? "Finished",
+                totalFiles,
+                currentFileIndex = totalFiles,
+                status = firstError == null ? "done" : "error",
+                message = $"Imported {importedCount} of {totalFiles} videos"
+            }, finished: true);
         }
     }
 }

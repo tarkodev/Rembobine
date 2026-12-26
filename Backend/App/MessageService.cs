@@ -49,6 +49,10 @@ namespace Segra.Backend.App
             "RecordingPreviewState",
             "RecordingPreviewFrame",
             "LiveThumbnailReady",
+            "ImportProgress",
+            "ActiveImports",
+            "AiProgress",
+            "ActiveHighlights",
             "DeleteMultipleContentResult",
             "DeleteContentFailed",
             "BookmarkEditResult",
@@ -508,6 +512,8 @@ namespace Segra.Backend.App
                             await SendFrontendMessage("MigrationStatus", MigrationService.Status);
                             await FlushPendingModalsAsync();
                             await RecoveryService.SendPendingAsync();
+                            await ImportService.SendPendingAsync();
+                            await AiService.SendPendingAsync();
                             _ = Task.Run(() => UpdateService.GetReleaseNotes());
                             break;
                         case "SetVideoLocation":

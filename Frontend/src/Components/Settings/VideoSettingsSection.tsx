@@ -381,12 +381,12 @@ export default function VideoSettingsSection({
                 </div>
               )}
 
-              {/* VBR Min/Max Bitrate */}
+              {/* VBR target and ceiling */}
               {settings.rateControl === 'VBR' && (
                 <>
                   <div className="form-control">
                     <label className="label">
-                      <span className="label-text text-base-content">Minimum Bitrate</span>
+                      <span className="label-text text-base-content">Target Bitrate</span>
                     </label>
                     <BitrateInput
                       value={settings.minBitrate}
@@ -412,6 +412,10 @@ export default function VideoSettingsSection({
                       }
                     />
                   </div>
+                  <p className="col-span-full text-xs opacity-70">
+                    At the target, video uses about {(settings.minBitrate * 0.45).toFixed(1)} GB per
+                    hour, plus audio. Quiet scenes can use less. The maximum limits peaks.
+                  </p>
                 </>
               )}
 
@@ -607,8 +611,8 @@ export default function VideoSettingsSection({
               <div>
                 <div className="font-semibold">Realtime GPU Priority</div>
                 <div className="text-sm opacity-70 mt-0.5">
-                  Keeps recordings smooth in GPU-heavy games. When off, the game gets a few more FPS
-                  but recordings can stutter.
+                  Gives recording higher priority when the GPU is busy. This can reduce recording
+                  stutter, but may affect game performance.
                 </div>
               </div>
             </label>

@@ -2,6 +2,7 @@
 // PW_ENTRY can point to a local playwright/index.mjs; BROWSER_PATH selects a Chromium executable.
 import assert from "node:assert/strict";
 import { checkLiveEditor } from "./check-live-editor.mjs";
+import { checkLibraryUi } from "./check-library-ui.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1355,6 +1356,7 @@ try {
     ),
     [["X:/0.png", "X:/1.png"]],
   );
+  await checkLibraryUi(page, session);
   await checkLiveEditor(page, session);
   assert.deepEqual(errors, []);
   console.log(
