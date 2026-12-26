@@ -56,7 +56,7 @@ try {
         Write-Host "Testing $test"
         pwsh -NoLogo -NoProfile -File (Join-Path $PSScriptRoot "test-$test.ps1") -AssemblyPath $dll
     }
-    pwsh -NoLogo -NoProfile -File (Join-Path $PSScriptRoot 'test-local-update.ps1')
+    pwsh -NoLogo -NoProfile -File (Join-Path $PSScriptRoot 'test-local-update.ps1') -AssemblyPath $dll
     node .github/scripts/test-clip-editor.mjs
     # Local installation consumes a manifest only for a tested, committed tree.
     # An uncommitted integration can be tested but cannot replace a running build.

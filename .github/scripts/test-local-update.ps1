@@ -1,6 +1,11 @@
 #Requires -Version 7.6
-# All inputs are synthetic. The test checkout is separate so that neither
-# the real install nor the real repository can satisfy these paths.
+# The verified assembly is inspected without executing it. The installer
+# and all writable inputs use a separate, synthetic local installation.
+param([string]$AssemblyPath)
+. (Join-Path $PSScriptRoot 'local-quit.ps1')
+if ($AssemblyPath -and !(Test-RembobineQuit $AssemblyPath)) {
+    throw 'The verified Windows build cannot be detected as supporting --quit.'
+}
 $Source = Join-Path $PSScriptRoot 'install-local.ps1'
 $ErrorActionPreference='Stop'
 $root = Join-Path ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../artifacts/verify'))) ('installer-case-' + [guid]::NewGuid().ToString('N'))
@@ -33,6 +38,13 @@ function Invoke-Update($Expected, [string[]]$Switches=@()) {
 # in the fixture would fail if this ever tried to start it.
 $sourceText = [IO.File]::ReadAllText($Source).Replace('Get-Process -Name Rembobine','Get-Process -Name TestFixtureUnknown_5b8c0')
 Put-File $caseScript $sourceText
+Put-File (Join-Path $root '.github/scripts/local-quit.ps1') ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'local-quit.ps1')))
+$decoy = Join-Path $root 'artifacts/fake.dll'
+[IO.File]::WriteAllText($decoy, 'WindowsQuitCommand RequestAsync --quit', [Text.Encoding]::Unicode)
+if ((Test-RembobineQuit $decoy) -or (Test-RembobineQuit ([object].Assembly.Location))) {
+    throw 'Accepted a decoy or an unrelated assembly as a recorder.'
+}
+Write-Output 'Normal shutdown metadata checks passed.'
 Put-File (Join-Path $root '.gitignore') "artifacts/"
 Put-File (Join-Path $root '.gitattributes') 'Obs/*.zip filter=lfs diff=lfs merge=lfs -text'
 Put-File (Join-Path $install 'Rembobine.dll') 'old'

@@ -7,6 +7,7 @@ param([switch]$Plan)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (!$IsWindows) { throw 'Local installation requires Windows.' }
+. (Join-Path $PSScriptRoot 'local-quit.ps1')
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $profileRoot = Join-Path $env:APPDATA 'Rembobine'
 $changes = [Collections.Generic.List[object]]::new()
@@ -66,9 +67,8 @@ function Stop-InstalledApp {
     if (!(Test-Fork $install)) { throw 'This is not the selected Rembobine installation.' }
     $running = Get-InstalledProcess
     if (!$running) { return }
-    $program = [IO.File]::ReadAllBytes((Get-ChildPath $install 'Rembobine.dll'))
-    if (![Text.Encoding]::Unicode.GetString($program).Contains('--quit')) {
-        throw 'This build predates --quit. Use Quit Rembobine in the tray before installing.'
+    if (!(Test-RembobineQuit (Get-ChildPath $install 'Rembobine.dll'))) {
+        throw 'Could not verify --quit in the running build. Use Quit Rembobine in the tray before installing.'
     }
     Write-Host 'Waiting for Rembobine to finish recording and quit normally...'
     $quit = Start-Process -FilePath $exe -ArgumentList '--quit' -WorkingDirectory $install -WindowStyle Hidden -Wait -PassThru
@@ -214,6 +214,17 @@ Add-Replacement 'cache' 'obs.zip' $archive $archiveHash
 Add-Replacement 'cache' 'obs.hash' $hashFile (Get-FileDigest $hashFile)
 Write-Host "Target $install"
 Write-Host "Verified revision $head, OBS $($bundle.Version), $($changes.Count) changed files."
+# A running copy must support a normal exit, including if this update needs
+# to roll back after launching the new build. Preview enforces the same checks.
+if ($changes.Count -and (Get-InstalledProcess)) {
+    if (!(Test-RembobineQuit (Get-ChildPath $install 'Rembobine.dll'))) {
+        throw 'Could not verify --quit in the running build. Use Quit Rembobine in the tray before installing.'
+    }
+    if (!(Test-RembobineQuit (Get-ChildPath $build 'Rembobine.dll'))) {
+        throw 'Cannot confirm normal shutdown support in the new build. No files replaced.'
+    }
+    Write-Host 'Normal shutdown support verified for both builds.'
+}
 if ($Plan) { $changes | Select-Object Part,Name | Format-Table -AutoSize; return }
 if (!$changes.Count) { Write-Host 'Already installed.'; return }
 
