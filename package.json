@@ -6,6 +6,7 @@
   "scripts": {
     "prepare": "husky",
     "segra": "pwsh -NoLogo -NoProfile -File .github/scripts/sync-segra.ps1",
+    "install:local": "pwsh -NoLogo -NoProfile -File .github/scripts/install-local.ps1",
     "verify": "pwsh -NoLogo -NoProfile -File .github/scripts/test-integration.ps1",
     "precommit:lint-staged": "lint-staged"
   },

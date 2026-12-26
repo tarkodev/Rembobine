@@ -129,7 +129,9 @@ You can keep Segra installed with its existing settings, recordings and bookmark
 Run `npm run segra` in the repository to check the latest Segra tag, including betas.
 Use `npm run segra -- -Channel Stable` for final releases only. The command checks
 the merge without changing your checkout. It keeps Segra's tags separate from release tags
-used to publish Rembobine. The app updater still follows Rembobine releases.
+used to publish Rembobine. Packaged releases still update from Rembobine.
+Local builds show the fork revision, Segra base and live OBS version in
+**Settings → Advanced**. They never install a release over local changes.
 
 1. With a clean checkout, run `npm run segra -- -Prepare`. To pin a version, add
    `-Tag v2.1.0-beta.2` or the tag printed by the check. This creates a separate
@@ -142,6 +144,15 @@ used to publish Rembobine. The app updater still follows Rembobine releases.
    with the printed branch name. Use `git lfs push origin main` before `git push origin main`
    if new OBS bundles were added. Remove the clean worktree with
    `git worktree remove artifacts/segra-<tag>` once you are done.
+4. To update an existing Windows installation, run `npm run install:local` from the
+   clean, committed checkout. It runs verification if needed, compares the build
+   and OBS hashes, backs up changed binaries and the profile under
+   `%LOCALAPPDATA%\Rembobine\LocalUpdates`, and restarts a running recorder minimized.
+   To preview the files first, run `npm run verify` followed by
+   `npm run install:local -- -Plan`. Keep the backups private. They include settings
+   and catalog data. A failed replacement rolls back the program files and leaves
+   the profile and recordings in place. The command never updates standalone Segra
+   or installs a privileged hotkey broker.
 
 Use Git 2.43+, Git LFS and PowerShell 7.6. Verification also needs the .NET 10 SDK,
 Node.js 24 with npm, FFmpeg on PATH, and Edge or another Chromium executable

@@ -31,6 +31,25 @@ try {
         Write-Host "Testing $test"
         pwsh -NoLogo -NoProfile -File (Join-Path $PSScriptRoot "test-$test.ps1") -AssemblyPath $dll
     }
+    pwsh -NoLogo -NoProfile -File (Join-Path $PSScriptRoot 'test-local-update.ps1')
     node .github/scripts/test-clip-editor.mjs
+    # Local installation consumes a manifest only for a tested, committed tree.
+    # An uncommitted integration can be tested but cannot replace a running build.
+    if (!$revision.EndsWith('-preview') -and $env:GITHUB_ACTIONS -ne 'true' -and
+        (git rev-parse --verify HEAD) -eq $head -and !(git status --porcelain --untracked-files=normal)) {
+        $manifest = @{
+            commit = $head
+            directory = [IO.Path]::GetFileName($output)
+            files = [ordered]@{}
+        }
+        foreach ($file in Get-ChildItem -LiteralPath $output -Recurse -File) {
+            if ($file.Extension -eq '.pdb' -or $file.Name -eq 'createdump.exe') { continue }
+            $name = [IO.Path]::GetRelativePath($output,$file.FullName)
+            $manifest.files[$name] = (Get-FileHash -LiteralPath $file.FullName).Hash
+        }
+        $stamp = Join-Path $root "artifacts/verify/$head.json"
+        [IO.File]::WriteAllText("$output.json", ($manifest | ConvertTo-Json -Depth 4))
+        [IO.File]::Move("$output.json", $stamp, $true)
+    }
     Write-Host "Integration checks passed. Windows build in $output"
 } finally { Pop-Location }
