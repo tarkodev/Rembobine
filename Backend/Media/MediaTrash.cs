@@ -85,7 +85,7 @@ internal static partial class MediaTrash
             if (screenshot != (data.Image != null) || !VideoAccess.Same(root, Library))
                 throw new IOException("The current library changed.");
             string original = Resolve(root, data.Media.Relative);
-            if (!VideoAccess.TryBeginChange(original)) throw new IOException("This path is already in use.");
+            if (!VideoAccess.TryBeginChange(original, "Restoring from Trash")) throw new IOException("This path is already in use.");
             List<(FilePart File, string Slot, string Destination)> moved = [];
             string manifest = entry.Manifest;
             try

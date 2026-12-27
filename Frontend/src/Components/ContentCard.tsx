@@ -441,7 +441,7 @@ export default function ContentCard({
   }, []);
 
   const openContextMenu = (event: React.MouseEvent) => {
-    if (isBusy) return;
+    if (migrationStatus !== null) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -456,7 +456,7 @@ export default function ContentCard({
       (type === 'Clip' || type === 'Highlight' || type === 'Buffer' ? 1 : 0) +
       (type === 'Session' && enableAi ? 1 : 0) +
       ((type === 'Clip' || type === 'Highlight') && !content?.compressed ? 1 : 0);
-    const menuHeight = actionCount * 40 + 16;
+    const menuHeight = (isBeingCompressed ? 1 : actionCount) * 40 + 16;
     setContextMenuPosition({
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8)),
       y: Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8)),
@@ -465,7 +465,7 @@ export default function ContentCard({
 
   const uploadUrl = content?.uploadUrl;
 
-  const renderMenuItems = (closeMenu: () => void) => (
+  const otherActions = (closeMenu: () => void) => (
     <>
       {enableAccountAndSharing && (type === 'Clip' || type === 'Highlight') && (
         <li>
@@ -555,6 +555,12 @@ export default function ContentCard({
           <VideoProcessingAction video={content} onSelect={closeMenu} />
         </li>
       )}
+    </>
+  );
+
+  const renderMenuItems = (closeMenu: () => void) => (
+    <>
+      {!isBeingCompressed && otherActions(closeMenu)}
       <li>
         <Button
           variant="menuDanger"
@@ -787,7 +793,7 @@ export default function ContentCard({
           )}
           <div
             ref={dropdownRef}
-            className={`dropdown dropdown-end ${isBusy ? 'pointer-events-none opacity-50' : ''}`}
+            className={`dropdown dropdown-end ${migrationStatus !== null ? 'pointer-events-none opacity-50' : ''}`}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
@@ -815,7 +821,7 @@ export default function ContentCard({
             <label
               ref={dropdownTriggerRef}
               aria-label="Video actions"
-              tabIndex={isBusy ? -1 : 0}
+              tabIndex={migrationStatus !== null ? -1 : 0}
               className={`btn btn-ghost btn-sm btn-circle hover:bg-white/10 active:bg-white/10 ${isDropdownOpen ? OPEN_MENU_BUTTON_CLASS : ''}`}
             >
               <Ellipsis size={24} />

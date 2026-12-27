@@ -15,12 +15,14 @@ internal static class VideoAccess
     internal static string Key(string path) => PathUtils.Normalize(Path.GetFullPath(path));
     internal static bool Same(string a, string b) => Paths.Equals(Key(a), Key(b));
 
-    private static readonly HashSet<string> Changing = new(Paths);
-    private static readonly Dictionary<string, int> Readers = new(Paths);
+    private static readonly Dictionary<string, string> Changing = new(Paths);
+    private static readonly Dictionary<string, HashSet<ReadLease>> Readers = new(Paths);
+    private static readonly Dictionary<string, TaskCompletionSource> WorkChanges = new(Paths);
     private static readonly Dictionary<string, HashSet<CacheJob>> Caches = new(Paths);
 
-    internal sealed class ReadLease(string[] files) : IDisposable
+    internal sealed class ReadLease(string[] files, string purpose) : IDisposable
     {
+        internal string Purpose { get; } = purpose;
         private bool _disposed;
         internal bool Owns(string key) => !_disposed && files.Contains(key, Paths);
 
@@ -31,45 +33,84 @@ internal static class VideoAccess
                 if (_disposed) return;
                 _disposed = true;
                 foreach (var key in files)
-                    if (--Readers[key] == 0) Readers.Remove(key);
+                {
+                    if (Readers[key].Remove(this) && Readers[key].Count == 0) Readers.Remove(key);
+                    SignalChange(key);
+                }
             }
             if (files.Any(MatchSplitService.IsPendingDeletion))
                 _ = Task.Run(MatchSplitService.DeletePendingOriginal);
         }
     }
 
-    internal static ReadLease? TryRead(params IEnumerable<string> paths)
+    internal static ReadLease? TryRead(string purpose, params IEnumerable<string> paths)
     {
         var keys = paths.Select(Key).Distinct(Paths).ToArray();
         lock (Gate)
         {
-            if (keys.Any(Changing.Contains)) return null;
-            foreach (var key in keys) Readers[key] = Readers.GetValueOrDefault(key) + 1;
-            return new ReadLease(keys);
+            if (keys.Any(Changing.ContainsKey)) return null;
+            var lease = new ReadLease(keys, purpose);
+            foreach (var key in keys)
+            {
+                if (!Readers.TryGetValue(key, out var group)) Readers[key] = group = [];
+                group.Add(lease);
+                SignalChange(key);
+            }
+            return lease;
         }
     }
 
     internal static bool IsBusy(string path)
     {
         string key = Key(path);
-        lock (Gate) return Changing.Contains(key) || Readers.ContainsKey(key) || MessageService.IsViewing(key);
+        lock (Gate) return Changing.ContainsKey(key) || Readers.ContainsKey(key) || MessageService.IsViewing(key);
     }
 
-    internal static bool TryBeginChange(string path, bool allowPlayer = false, ReadLease? owner = null)
+    // Subscribe under the admission lock so even a job that finishes before
+    // the dialog opens cannot lose the notification. Cache jobs are cancellable.
+    internal static (string[] Tasks, Task Changed)? BlockingWork(string path)
+    {
+        string key = Key(path);
+        lock (Gate)
+        {
+            if (!Changing.ContainsKey(key) && !Readers.ContainsKey(key)) return null;
+            if (!WorkChanges.TryGetValue(key, out var signal))
+                WorkChanges[key] = signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tasks = new HashSet<string>();
+            if (Changing.TryGetValue(key, out var reason)) tasks.Add(reason);
+            if (Readers.TryGetValue(key, out var group))
+                foreach (var reader in group) tasks.Add(reader.Purpose);
+            return ([.. tasks], signal.Task);
+        }
+    }
+
+    private static void SignalChange(string key)
+    {
+        if (WorkChanges.Remove(key, out var signal)) signal.TrySetResult();
+    }
+
+    internal static bool TryBeginChange(string path, string purpose, bool allowPlayer = false, ReadLease? owner = null)
     {
         string key = Key(path);
         lock (Gate)
         {
             if (owner != null && !owner.Owns(key)) return false;
-            if (Readers.GetValueOrDefault(key) > (owner == null ? 0 : 1)) return false;
+            if (Readers.TryGetValue(key, out var readers) && readers.Count > (owner == null ? 0 : 1)) return false;
             if (!allowPlayer && MessageService.IsViewing(key)) return false;
-            return Changing.Add(key);
+            if (!Changing.TryAdd(key, purpose)) return false;
+            SignalChange(key);
+            return true;
         }
     }
 
     internal static void EndChange(string path)
     {
-        lock (Gate) Changing.Remove(Key(path));
+        string key = Key(path);
+        lock (Gate)
+        {
+            Changing.Remove(key);
+            SignalChange(key);
+        }
     }
 
     internal sealed class CacheJob(string key) : IDisposable
@@ -102,7 +143,7 @@ internal static class VideoAccess
         string key = Key(path);
         lock (Gate)
         {
-            if (Changing.Contains(key)) return null;
+            if (Changing.ContainsKey(key)) return null;
             if (!Caches.TryGetValue(key, out var jobs)) Caches[key] = jobs = [];
             var job = new CacheJob(key);
             jobs.Add(job);

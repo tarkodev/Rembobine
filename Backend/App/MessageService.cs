@@ -61,6 +61,8 @@ namespace Segra.Backend.App
             "TrashResult",
             "DeleteScreenshotFailed",
             "DeleteContentFailed",
+            "VideoDeletionResult",
+            "VideoDeletionWaiting",
             "BookmarkEditResult",
             "VideoFileRewritten",
             "WaveformCreated",
@@ -185,7 +187,7 @@ namespace Segra.Backend.App
                                 .Select(part => part.GetProperty("contentId").GetString()).ToHashSet();
                             var sources = AppState.Instance.Content.Where(c => sourceIds.Contains(c.Id)).Select(c => c.FilePath).ToList();
                             if (live != null && sourceIds.Contains(live.Id)) sources.Add(live.FilePath);
-                            if (!QueueSourceReads(sources, () => HandleCreateClip(clipParameterElement)))
+                            if (!QueueSourceReads("FFmpeg · exporting a clip", sources, () => HandleCreateClip(clipParameterElement)))
                                 await ShowModal("Source unavailable", "Recording is being discarded.", "error");
                             break;
                         case "OpenRecordingSnapshot":
@@ -202,7 +204,7 @@ namespace Segra.Backend.App
                                 await SendFrontendMessage("RecordingSnapshotFailed", new { requestId = snapshotRequestId, message = "The recording switched files. Retry after the previous part is saved." });
                                 break;
                             }
-                            if (!QueueSourceReads([snapshotPath, snapshotSource ?? expectedFile ?? snapshotPath], () =>
+                            if (!QueueSourceReads("Opening a recording preview", [snapshotPath, snapshotSource ?? expectedFile ?? snapshotPath], () =>
                                 HandleOpenRecordingSnapshot(snapshotPath, snapshotSource ?? expectedFile, snapshotRequestId, bookmarkTime)))
                                 await SendFrontendMessage("RecordingSnapshotFailed", new { requestId = snapshotRequestId, message = "Recording is being discarded." });
                             break;
@@ -217,7 +219,7 @@ namespace Segra.Backend.App
                             break;
                         case "MergeContent":
                             root.TryGetProperty("Parameters", out JsonElement mergeParameterElement);
-                            if (!QueueSourceReads(FindContents(ReadIds(mergeParameterElement)).Select(c => c.FilePath),
+                            if (!QueueSourceReads("FFmpeg · merging videos", FindContents(ReadIds(mergeParameterElement)).Select(c => c.FilePath),
                                 () => HandleMergeContent(mergeParameterElement)))
                                 await ShowModal("Source unavailable", "A selected video is being changed.", "error");
                             break;
@@ -257,6 +259,10 @@ namespace Segra.Backend.App
                         case "Trash":
                             var trashRequest = root.GetProperty("Parameters").Clone();
                             _ = Task.Run(() => MediaTrash.HandleAsync(trashRequest));
+                            break;
+                        case "VideoDeletionRetry":
+                            var retry = root.GetProperty("Parameters");
+                            _ = VideoDeletionRetry.Respond(retry.GetProperty("Token").GetGuid(), retry.GetProperty("Cancel").GetBoolean());
                             break;
                         case "DeleteContent":
                             root.TryGetProperty("Parameters", out JsonElement deleteContentParameterElement);
@@ -472,7 +478,7 @@ namespace Segra.Backend.App
                             var item = AppState.Instance.Content.FirstOrDefault(c => c.Id == protectId);
                             if (item != null)
                             {
-                                using var input = VideoAccess.TryRead(item.FilePath);
+                                using var input = VideoAccess.TryRead("Updating auto-delete protection", item.FilePath);
                                 var saved = input == null ? null : await ContentService.UpdateMetadataFile(FolderNames.GetMetadataFilePath(item.Type, item.Id), c =>
                                 {
                                     if (!VideoAccess.Same(c.FilePath, item.FilePath) || c.Id != item.Id) throw new IOException("Video has changed.");
@@ -696,10 +702,12 @@ namespace Segra.Backend.App
                 if (content != null && !string.IsNullOrEmpty(content.FilePath))
                 {
                     await using var deletion = ManualDeletion.Read(message);
-                    if (!await ContentService.DeleteContent(content.FilePath, content.Type, content.Id, deletion: deletion))
+                    var offer = VideoDeletionRetry.Offer(content, deletion);
+                    if (offer != null || !await ContentService.DeleteContent(content.FilePath, content.Type, content.Id, deletion: deletion))
                     {
-                        await SendFrontendMessage("DeleteContentFailed", new { id });
-                        await ShowModal("Could not delete video", $"“{content.FileName}” – {DeleteHelp}", "error");
+                        offer ??= VideoDeletionRetry.Offer(content, deletion);
+                        await SendFrontendMessage("DeleteContentFailed", new { id, blocked = offer == null ? [] : new[] { offer } });
+                        if (offer == null) await ShowModal("Could not delete video", $"“{content.FileName}” – {DeleteHelp}", "error");
                     }
                 }
                 else
@@ -728,18 +736,23 @@ namespace Segra.Backend.App
             var deleted = new List<string>();
             var failed = new List<string>();
             var names = new List<string>();
+            var blocked = new List<VideoDeletionRetry.Notice>();
             await using var deletion = ManualDeletion.Read(message);
             var library = AppState.Instance.Content.ToLookup(c => c.Id);
             foreach (string id in idsElement.EnumerateArray().Select(e => e.GetString()).OfType<string>().Distinct())
             {
                 var content = library[id].FirstOrDefault();
-                if (content != null && await ContentService.RemoveVideo(content.FilePath, content.Type, id, content.LibraryFileIdentity, deletion: deletion))
+                var offer = content == null ? null : VideoDeletionRetry.Offer(content, deletion);
+                if (content != null && offer == null && await ContentService.RemoveVideo(content.FilePath, content.Type, id, content.LibraryFileIdentity, deletion: deletion))
                 {
                     deleted.Add(id);
                     continue;
                 }
                 failed.Add(id);
-                if (content != null && names.Count < 4) names.Add(content.FileName);
+                if (content == null) continue;
+                offer ??= VideoDeletionRetry.Offer(content, deletion);
+                if (offer != null) blocked.Add(offer);
+                else if (names.Count < 4) names.Add(content.FileName);
             }
             try
             {
@@ -752,11 +765,11 @@ namespace Segra.Backend.App
             }
             finally
             {
-                await SendFrontendMessage("DeleteMultipleContentResult", new { deleted, failed });
+                await SendFrontendMessage("DeleteMultipleContentResult", new { deleted, failed, blocked });
             }
-            if (failed.Count > 0)
+            if (failed.Count > blocked.Count)
                 await ShowModal("Some videos were kept",
-                    $"Deleted {deleted.Count} of {failed.Count + deleted.Count}. {failed.Count} could not be deleted.\n\n{string.Join("\n", names)}\n\nCheck for a running export, a changed file or a lock in another app. Retry the remaining selection.", "warning");
+                    $"Deleted {deleted.Count} of {failed.Count + deleted.Count}. {failed.Count - blocked.Count} could not be deleted.\n\n{string.Join("\n", names)}\n\nCheck for a changed file or a lock in another app. Retry the remaining selection.", "warning");
         }
 
         public static async Task StartWebsocket()
@@ -843,6 +856,7 @@ namespace Segra.Backend.App
                 activeWebSocket = null;
                 connectedSignal = NewConnectedSignal();
             }
+            VideoDeletionRetry.Clear();
             RecordingPreviewService.SetVisible(false);
         }
 
@@ -1208,11 +1222,11 @@ namespace Segra.Backend.App
         private static readonly SemaphoreSlim SnapshotBuilder = new(1, 1);
 
         private static bool QueueSourceRead(string? path, Func<Task> read) =>
-            QueueSourceReads(string.IsNullOrEmpty(path) ? [] : [path], read);
+            QueueSourceReads("Uploading the video", string.IsNullOrEmpty(path) ? [] : [path], read);
 
-        private static bool QueueSourceReads(IEnumerable<string> paths, Func<Task> read)
+        private static bool QueueSourceReads(string purpose, IEnumerable<string> paths, Func<Task> read)
         {
-            var reservation = VideoAccess.TryRead(paths);
+            var reservation = VideoAccess.TryRead(purpose, paths);
             if (reservation == null) return false;
             _ = Task.Run(async () =>
             {
@@ -1225,7 +1239,7 @@ namespace Segra.Backend.App
             return true;
         }
 
-        internal static bool TryBeginDiscard(string path) => VideoAccess.TryBeginChange(path);
+        internal static bool TryBeginDiscard(string path) => VideoAccess.TryBeginChange(path, "Discarding a recording");
         internal static void EndDiscard(string path) => VideoAccess.EndChange(path);
 
         public static bool IsViewing(string filePath)

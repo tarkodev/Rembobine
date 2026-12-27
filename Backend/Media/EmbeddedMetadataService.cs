@@ -121,7 +121,7 @@ namespace Segra.Backend.Media
             VideoAccess.ReadLease? lease = null;
             try
             {
-                lease = VideoAccess.TryRead(filePath);
+                lease = VideoAccess.TryRead("Writing MP4 chapters and bookmarks", filePath);
                 if (lease == null) return false;
                 if (reload || content.PendingChapterRevision != null)
                 {

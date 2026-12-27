@@ -175,7 +175,7 @@ namespace Segra.Backend.Media
                     await Report(0);
                     if (!Path.GetExtension(sourceFile).Equals(".mp4", StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException("Only MP4 files are supported.");
-                    using var lease = VideoAccess.TryRead(sourceFile) ?? throw new IOException("The source is changing.");
+                    using var lease = VideoAccess.TryRead("Importing the video", sourceFile) ?? throw new IOException("The source is changing.");
                     Directory.CreateDirectory(FolderNames.GetMetadataFolderPath(contentType));
                     var embedded = await EmbeddedMetadataService.ReadAsync(sourceFile);
                     string game = !string.IsNullOrEmpty(embedded?.Game) ? embedded.Game : "Unknown";
@@ -186,7 +186,7 @@ namespace Segra.Backend.Media
                     for (int counter = 1; File.Exists(targetFilePath); counter++)
                         targetFilePath = PathUtils.Combine(targetFolder, $"{fileStem}_{counter}.mp4");
                     DateTime recordingDate = File.GetCreationTime(sourceFile);
-                    using var target = VideoAccess.TryRead(targetFilePath) ?? throw new IOException("Destination busy.");
+                    using var target = VideoAccess.TryRead("Saving the imported video", targetFilePath) ?? throw new IOException("Destination busy.");
                     await CopyVideo(sourceFile, targetFilePath, Report);
                     published = targetFilePath;
                     await Report(82);

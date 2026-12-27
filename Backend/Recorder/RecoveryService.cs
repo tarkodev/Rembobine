@@ -82,7 +82,7 @@ namespace Segra.Backend.Recorder
                 if (act.GetString() != "skip")
                 {
                     string path = file.FilePath;
-                    if (!VideoAccess.TryBeginChange(path)) throw new IOException("The recording is in use.");
+                    if (!VideoAccess.TryBeginChange(path, "Recovering an interrupted recording")) throw new IOException("The recording is in use.");
                     try
                     {
                         if (!await VideoAccess.DrainCaches(path) || !VideoFile.IsManaged(path, file.Type)

@@ -31,7 +31,7 @@ namespace Segra.Backend.Media
                     return;
                 }
 
-                using var input = VideoAccess.TryRead(content.FilePath);
+                using var input = VideoAccess.TryRead("FFmpeg · exporting highlights", content.FilePath);
                 if (input == null)
                 {
                     progressCallback?.Invoke(-1, "The video is being changed");

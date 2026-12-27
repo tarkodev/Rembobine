@@ -60,15 +60,21 @@ try {
     & $ffmpeg -nostdin -loglevel error -f lavfi -i 'testsrc2=s=160x90:r=15:d=3' -f lavfi -i 'sine=d=3' -c:v libx264 -preset ultrafast -threads:v 1 -g 15 -bf 0 -c:a aac $sample
     if ($LASTEXITCODE) { throw 'Sample creation failed' }
 
+    $retryType = Get-BackendType 'Media.VideoDeletionRetry'
+    $offers = $retryType.GetField('Offers',$flags).GetValue($null)
+    $infoProperty = $retryType.GetProperty('Info',[Reflection.BindingFlags]'Instance,NonPublic')
     $keep = New-TestVideo 'locked'
     $remove = New-TestVideo 'free'
     $handle = [IO.File]::Open($keep.Path, 'Open', 'Read', 'Read')
     try {
         $message = ConvertTo-Message @{Ids = @($keep.Id,$remove.Id)}
         [void]$messages::HandleDeleteMultipleContent($message).GetAwaiter().GetResult()
-        if (![IO.File]::Exists($keep.Path) -or [IO.File]::Exists($remove.Path) -or !$messages.GetField('pendingModals',$flags).GetValue($null).Count) {
-            throw 'The batch did not report partial failure'
+        $blocked = @($offers.Values | ForEach-Object { $infoProperty.GetValue($_) })
+        if (![IO.File]::Exists($keep.Path) -or [IO.File]::Exists($remove.Path) -or $blocked.Count -ne 1 -or
+            $blocked[0].Id -ne $keep.Id -or $blocked[0].Tasks -notcontains 'File locked by another process') {
+            throw 'The batch did not report the precise, retryable partial failure'
         }
+        [void]$retryType.GetMethod('Respond',$flags).Invoke($null,@($blocked[0].Token,$true)).GetAwaiter().GetResult()
         $list = [Collections.Generic.List[IO.FileInfo]]::new()
         $list.Add([IO.FileInfo]::new($keep.Path))
         $freed = $storage.GetMethod('DeleteOldestContent',$flags).Invoke($null,@($list,[long]1,$null)).GetAwaiter().GetResult()
@@ -148,6 +154,8 @@ try {
     while ([IO.File]::Exists($reservedPath) -and [datetime]::UtcNow -lt $timeout) { [Threading.Thread]::Sleep(20) }
     if ([IO.File]::Exists($reservedPath)) { throw 'Source not released after export' }
     Write-Output 'Partial deletion, stale identity, rename rollback, retention, view reconnect and export guards passed.'
+
+    & (Join-Path $PSScriptRoot 'check-video-deletion.ps1')
 
     # A very small video track and looped AAC exercise a real, long-running FFmpeg child.
     $loop = Join-Path $fixture 'tone.m4a'

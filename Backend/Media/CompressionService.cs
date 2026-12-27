@@ -15,7 +15,7 @@ namespace Segra.Backend.Media
             TimeSpan duration, VideoAccess.ReadLease lease)
         {
             string path = original.FilePath;
-            if (!VideoAccess.TryBeginChange(path, allowPlayer: true, owner: lease))
+            if (!VideoAccess.TryBeginChange(path, "FFmpeg · replacing the compressed video", allowPlayer: true, owner: lease))
                 throw new IOException("Another export is using this video. The original was kept.");
             try
             {
@@ -77,7 +77,7 @@ namespace Segra.Backend.Media
         {
             using var work = BackgroundWork.Begin();
             string filePath = originalContent.FilePath;
-            using var lease = VideoAccess.TryRead(filePath);
+            using var lease = VideoAccess.TryRead("FFmpeg · compressing video", filePath);
             bool replace = Settings.Instance.RemoveOriginalAfterCompression;
             try
             {

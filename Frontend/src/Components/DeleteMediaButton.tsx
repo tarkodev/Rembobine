@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { useSettings } from '../Context/SettingsContext';
 import { deletion } from '../Utils/Deletion';
-import { useCompression } from '../Context/CompressionContext';
 import { useContentMigration } from '../Context/ContentMigrationContext';
 import { useWebSocketContext } from '../Context/WebSocketContext';
 import type { Content, Screenshot } from '../Models/types';
@@ -15,14 +14,11 @@ export default function DeleteMediaButton({ media }: { media: Content | Screensh
   const removal = deletion(manualDeleteMode, trashRetentionDays);
   useEffect(() => setStage('idle'), [media.filePath, manualDeleteMode, trashRetentionDays]);
   const { isConnected } = useWebSocketContext();
-  const { isCompressing } = useCompression();
   const { getContentMigrationStatus } = useContentMigration();
   const videoId = 'id' in media ? media.id : undefined;
   const { filePath } = media;
   const available =
-    isConnected &&
-    (videoId === undefined ||
-      (!isCompressing(filePath) && getContentMigrationStatus(videoId) === null));
+    isConnected && (videoId === undefined || getContentMigrationStatus(videoId) === null);
 
   useEffect(() => {
     if (!available) setStage('idle');

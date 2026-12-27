@@ -17,9 +17,11 @@ internal sealed class ManualDeletion(ManualDeleteMode mode, int days) : IAsyncDi
     internal ManualDeleteMode Mode { get; } = mode;
     internal int Days { get; } = days;
     internal static ManualDeletion Current => new(Settings.Instance.ManualDeleteMode, Settings.Instance.TrashRetentionDays);
+    internal VideoDeletionRetry? Retry { get; init; }
+    internal string? LockedId { get; set; }
     internal bool IsPermanent => Mode == ManualDeleteMode.Permanent;
     internal bool IsCurrent => Mode == Settings.Instance.ManualDeleteMode && Days == Settings.Instance.TrashRetentionDays
-        && folder == Settings.Instance.ContentFolder;
+        && folder == Settings.Instance.ContentFolder && (Retry == null || Retry.Active);
 
     internal void Moved(Guid id, string fileName)
     {
@@ -207,6 +209,8 @@ internal static partial class MediaTrash
         var media = FilePart.Describe(root, video.FilePath, video.LibraryFileIdentity!);
         FilePart? webcam = ownWebcam && video.Webcam is { LibraryFileIdentity: { Length: > 0 } identity } camera
             ? FilePart.Describe(root, camera.FilePath, identity) : null;
+        if (policy.Retry is { } retry && (media.Stamp != retry.Stamp?.Contents || (webcam != null && webcam.Stamp != retry.CameraStamp?.Contents)))
+            throw new IOException("The video changed while waiting for removal.");
         Store(root, media, webcam, video, null, policy);
     }
 
@@ -249,7 +253,9 @@ internal static partial class MediaTrash
                 foreach (var (part, slot) in data.Parts())
                 {
                     var original = Resolve(root, part.Relative);
-                    VideoFile.MoveChecked(original, Path.Combine(folder, slot), part.Matches);
+                    var expected = slot == Primary ? policy.Retry?.Stamp : policy.Retry?.CameraStamp;
+                    VideoFile.MoveChecked(original, Path.Combine(folder, slot), file =>
+                        policy.IsCurrent && (expected == null || expected.SameFile(file)) && part.Matches(file));
                 }
                 if (policy.Mode == ManualDeleteMode.Rembobine)
                 {

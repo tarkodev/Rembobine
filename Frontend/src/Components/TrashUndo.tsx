@@ -4,6 +4,7 @@ import { useModal } from '../Context/ModalContext';
 import { useWebSocketContext } from '../Context/WebSocketContext';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
 import { useTrashModal } from './TrashModal';
+import VideoDeletionNotices from './VideoDeletionNotices';
 
 type Move = { folder: string; ids: string[]; name?: string };
 type Stage = 'ready' | 'pending' | 'restored' | 'error';
@@ -155,9 +156,10 @@ export default function TrashUndo() {
     return () => window.removeEventListener('websocket-message', receive);
   }, [isConnected]);
 
-  if (!moves.length || !isConnected) return null;
+  if (!isConnected) return null;
   return (
     <div className="pointer-events-none fixed inset-x-3 bottom-5 z-50 flex max-h-[45vh] flex-col items-center gap-2 overflow-y-auto py-1">
+      <VideoDeletionNotices />
       {moves.map((move) => (
         <Notice key={move.ids[0]} move={move} dismiss={dismiss} />
       ))}

@@ -83,7 +83,7 @@ internal static class ClipboardService
             string[] paths = request.TryGetProperty("FilePaths", out var files)
                 ? files.Deserialize<string[]>() ?? [] : [request.GetProperty("FilePath").GetString()!];
             if (paths.Length == 0 || !paths.All(File.Exists)) throw new IOException("The selected files are no longer available.");
-            using var lease = VideoAccess.TryRead(paths) ?? throw new IOException("One of the selected files is being changed.");
+            using var lease = VideoAccess.TryRead("Copying media to the clipboard", paths) ?? throw new IOException("One of the selected files is being changed.");
             if (paths.Length == 1 && Path.GetExtension(paths[0]).Equals(".mp4", StringComparison.OrdinalIgnoreCase))
             {
                 await CheckVideoAsync(paths[0], request.TryGetProperty("ContentId", out var id) ? id.GetString() : null);

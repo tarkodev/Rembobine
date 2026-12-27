@@ -79,7 +79,7 @@ internal static partial class SessionCutService
         {
             // Reserve every output during the commit so that cleanup cannot
             // remove a verified copy just before the original goes away.
-            using var lease = VideoAccess.TryRead(review.Outputs.Select(o => o.Path).Append(source.FilePath));
+            using var lease = VideoAccess.TryRead("Reviewing the original and exported cuts", review.Outputs.Select(o => o.Path).Append(source.FilePath));
             if (lease == null) throw new IOException("A video is being changed. The original was kept.");
             await ContentService.MetadataWriteLock.WaitAsync();
             try

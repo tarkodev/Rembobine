@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { checkStorageUi } from "./check-storage-ui.mjs";
 import { checkTrashUi } from "./check-trash-ui.mjs";
+import { checkDeferredDeletion } from "./check-deferred-deletion.mjs";
 import { checkLiveEditor } from "./check-live-editor.mjs";
 import { checkSegmentDrag, makeLongVideo } from "./check-segment-drag.mjs";
 import { checkLibraryUi } from "./check-library-ui.mjs";
@@ -1400,6 +1401,7 @@ try {
   );
   await checkLibraryUi(page, session);
   await checkTrashUi(page);
+  await checkDeferredDeletion(page, session);
   await checkStorageUi(page);
   await checkLiveEditor(page, session);
   await checkSegmentDrag(page, session);

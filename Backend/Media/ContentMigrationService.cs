@@ -324,7 +324,7 @@ namespace Segra.Backend.Media
 
             // Flat folders stay flat. If a namesake already owns the target,
             // keep both paths and just correct the label.
-            using var lease = VideoAccess.TryRead(source);
+            using var lease = VideoAccess.TryRead("Moving the library", source);
             if (lease == null || string.IsNullOrEmpty(item.LibraryFileIdentity) || LibraryFolderSync.IsRecordingPath(source)
                 || InterruptedRecording.IsPending(source)) return false;
             string metadata = FolderNames.GetMetadataFilePath(item.Type, item.Id);
@@ -364,7 +364,7 @@ namespace Segra.Backend.Media
             // A pending chapter writer needs a read lease. Let it finish before
             // claiming the path for the move, or the move will block its own flush.
             await EmbeddedMetadataService.FlushAsync(content.Id);
-            if (!VideoAccess.TryBeginChange(source)) return false;
+            if (!VideoAccess.TryBeginChange(source, "Moving the library")) return false;
             try
             {
                 string section = camera ? FolderNames.Webcam : FolderNames.GetVideoFolderName(content.Type);

@@ -69,9 +69,56 @@ internal static class VideoFile
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    internal static bool Remove(string path, string expectedIdentity) =>
+    // A copy in Explorer can retain all three sampled regions and the write
+    // time. Bind a delayed request to the original Windows file object too.
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly record struct FileKey(ulong Volume, Guid Id);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FileKey info, uint size);
+
+    private static FileKey? ReadKey(FileStream file)
+    {
+        if (!OperatingSystem.IsWindows()) return default(FileKey);
+        const int fileIdInfo = 18;
+        return GetFileInformationByHandleEx(file.SafeFileHandle, fileIdInfo, out var key, (uint)Marshal.SizeOf<FileKey>())
+            && key.Id != Guid.Empty ? key : null;
+    }
+
+    internal sealed record RetryStamp(Stamp Contents, FileKey Key)
+    {
+        internal bool SameFile(FileStream file) => ReadKey(file) == Key;
+    }
+
+    internal static RetryStamp? InspectForRetry(string path)
+    {
+        try
+        {
+            using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return ReadKey(file) is { } key ? new(Sample(file), key) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    internal static bool IsSharingViolation(Exception ex) =>
+        OperatingSystem.IsWindows() && (ex.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021)
+            || ex.InnerException is Win32Exception { NativeErrorCode: 32 or 33 });
+
+    internal static bool HasSharingLock(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            using var handle = Reserve(path);
+            return false;
+        }
+        catch (IOException ex) when (IsSharingViolation(ex)) { return true; }
+    }
+
+    internal static bool Remove(string path, string expectedIdentity, RetryStamp? expected = null) =>
         !string.IsNullOrEmpty(expectedIdentity) &&
-        RemoveChecked(path, file => EmbeddedMetadataService.ReadLibraryFileIdentity(file) == expectedIdentity);
+        RemoveChecked(path, file => (expected == null || (expected.SameFile(file) && Sample(file) == expected.Contents))
+            && EmbeddedMetadataService.ReadLibraryFileIdentity(file) == expectedIdentity);
 
     internal static bool RemoveUnindexed(string path, Stamp expected) =>
         RemoveChecked(path, file => Sample(file) == expected);

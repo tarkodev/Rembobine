@@ -450,7 +450,7 @@ namespace Segra.Backend.Media
             Original[] waiting;
             lock (Pending) waiting = Pending.Values.ToArray();
             foreach (var item in waiting)
-                if (VideoAccess.TryBeginChange(item.Path)) _ = CompleteRemoval(item);
+                if (VideoAccess.TryBeginChange(item.Path, "Finishing a match split")) _ = CompleteRemoval(item);
         }
 
         private static async Task CompleteRemoval(Original item)

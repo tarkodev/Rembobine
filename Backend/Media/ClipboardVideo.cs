@@ -63,7 +63,7 @@ internal static class ClipboardVideo
             });
         }
 
-        var lease = VideoAccess.TryRead([path]);
+        var lease = VideoAccess.TryRead("FFmpeg · compressing for the clipboard", [path]);
         if (lease == null)
         {
             await Send("error");

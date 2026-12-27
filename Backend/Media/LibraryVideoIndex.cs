@@ -247,7 +247,7 @@ internal sealed class LibraryVideoIndex
         string identity, string revision, CancellationToken token)
     {
         string path = item.FilePath;
-        if (LibraryFolderSync.IsRecordingPath(path) || !VideoAccess.TryBeginChange(path, allowPlayer: true)) return false;
+        if (LibraryFolderSync.IsRecordingPath(path) || !VideoAccess.TryBeginChange(path, "FFmpeg · checking video duration", allowPlayer: true)) return false;
         Content? current;
         bool retimed;
         try

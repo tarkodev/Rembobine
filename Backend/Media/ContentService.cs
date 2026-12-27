@@ -756,7 +756,7 @@ namespace Segra.Backend.Media
             Func<bool>? stillEligible = null, VideoAccess.ReadLease? owner = null, bool metadataLockHeld = false, bool replacingOriginal = false, ManualDeletion? deletion = null)
         {
             if (string.IsNullOrWhiteSpace(id) || id != Path.GetFileName(id) || !VideoFile.IsManaged(filePath, type)
-                || !VideoAccess.TryBeginChange(filePath, allowPlayer: stillEligible == null, owner: owner)) return false;
+                || !VideoAccess.TryBeginChange(filePath, "Removing the video", allowPlayer: stillEligible == null, owner: owner)) return false;
             bool removed = false;
             try
             {
@@ -787,13 +787,13 @@ namespace Segra.Backend.Media
                             || (stillEligible != null && (!stillEligible() || MessageService.IsViewing(filePath)))) return false;
                         try
                         {
-                            if (deletion is { } policy && !policy.IsCurrent) return false;
+                            if (deletion is { } policy && (!policy.IsCurrent || policy.Retry?.Matches(current) == false)) return false;
                             if (deletion is { IsPermanent: false } trash)
                             {
                                 MediaTrash.StoreVideo(current, ownWebcam, trash);
                                 removed = true;
                             }
-                            else removed = VideoFile.Remove(filePath, current.LibraryFileIdentity);
+                            else removed = VideoFile.Remove(filePath, current.LibraryFileIdentity, deletion?.Retry?.Stamp);
                             break;
                         }
                         catch (IOException) when (attempt < 2 && stillEligible == null && deletion?.Mode != ManualDeleteMode.Windows)
@@ -810,7 +810,7 @@ namespace Segra.Backend.Media
                     if (!replacingOriginal && deletion is not { IsPermanent: false })
                     {
                         ForgetLinks(type, id);
-                        if (ownWebcam) DeleteWebcamFile(current.Webcam!);
+                        if (ownWebcam) DeleteWebcamFile(current.Webcam!, deletion?.Retry?.CameraStamp);
                     }
                     File.Delete(sidecar);
                     RemoveTemp(FolderNames.GetThumbnailFilePath(type, id));
@@ -828,18 +828,19 @@ namespace Segra.Backend.Media
             }
             catch (Exception ex)
             {
+                if (!removed && deletion != null && VideoFile.IsSharingViolation(ex)) deletion.LockedId = id;
                 Log.Warning(ex, "Removal of video {Id} failed. Video already removed: {Removed}", id, removed);
             }
             finally { VideoAccess.EndChange(filePath); }
             return removed;
         }
 
-        private static void DeleteWebcamFile(WebcamLayer camera)
+        private static void DeleteWebcamFile(WebcamLayer camera, VideoFile.RetryStamp? expected = null)
         {
             try
             {
                 if (camera.LibraryFileIdentity == null || !VideoFile.IsInFolder(camera.FilePath, FolderNames.Webcam)
-                    || !VideoFile.Remove(camera.FilePath, camera.LibraryFileIdentity))
+                    || !VideoFile.Remove(camera.FilePath, camera.LibraryFileIdentity, expected))
                     Log.Warning("Keeping the unverified webcam file at {Path}", camera.FilePath);
             }
             catch (Exception ex) { Log.Warning(ex, "Unable to remove the webcam file at {Path}", camera.FilePath); }
@@ -987,7 +988,7 @@ namespace Segra.Backend.Media
                 else target = AppState.Instance.Content.FirstOrDefault(c => c.Id == contentId);
                 if (target == null) throw new IOException("Session is no longer available.");
 
-                using var lease = VideoAccess.TryRead(target.FilePath);
+                using var lease = VideoAccess.TryRead("Saving a bookmark", target.FilePath);
                 if (lease == null) throw new IOException("The video is being changed.");
                 var result = await UpdateMetadataFile(FolderNames.GetMetadataFilePath(target.Type, target.Id), current =>
                 {
@@ -1020,7 +1021,7 @@ namespace Segra.Backend.Media
             if (!message.TryGetProperty("Id", out var key) || key.GetString() is not string id ||
                 !message.TryGetProperty("Title", out var title) || title.GetString() is not string newTitle) return;
             Content? item = AppState.Instance.Content.FirstOrDefault(c => c.Id == id);
-            if (item == null || !VideoAccess.TryBeginChange(item.FilePath, allowPlayer: true))
+            if (item == null || !VideoAccess.TryBeginChange(item.FilePath, "Renaming the video", allowPlayer: true))
             {
                 await MessageService.ShowModal("Could not rename video", "The video is missing or still being used by an export.", "warning");
                 return;
