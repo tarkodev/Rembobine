@@ -1,5 +1,6 @@
 import { useWaveformView } from '../Hooks/useWaveformView';
 import TimelineNavigator from '../Components/TimelineNavigator';
+import { useSegmentDrag } from '../Hooks/useSegmentDrag';
 import React, {
   useRef,
   useState,
@@ -218,7 +219,6 @@ export default function VideoComponent({ video }: { video: Content }) {
     return () => media.removeEventListener('change', update);
   }, []);
   const playerContainerRef = useRef<HTMLDivElement>(null);
-  const latestDraggedSegmentRef = useRef<Segment | null>(null);
   const pendingScrollRef = useRef<number | null>(null);
   const [timelineScroll, setTimelineScroll] = useState(0);
   const speedButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -551,23 +551,6 @@ export default function VideoComponent({ video }: { video: Content }) {
   const [isInteracting, setIsInteracting] = useState(false);
   const [hoveredSegmentId, setHoveredSegmentId] = useState<number | null>(null);
   const segmentHover = useHoverIntent<number>(setHoveredSegmentId);
-  const [dragState, setDragState] = useState<{ id: number | null; offset: number }>({
-    id: null,
-    offset: 0,
-  });
-  const dragCandidateRef = useRef<{ id: number; startClientX: number; offset: number } | null>(
-    null,
-  );
-  const [resizingSegmentId, setResizingSegmentId] = useState<number | null>(null);
-  const [resizeDirection, setResizeDirection] = useState<'start' | 'end' | null>(null);
-  // Read at resize-end (the mouseup handler's effect doesn't depend on the state).
-  const resizeDirectionRef = useRef<'start' | 'end' | null>(null);
-  const resizeCandidateRef = useRef<{
-    id: number;
-    direction: 'start' | 'end';
-    startClientX: number;
-  } | null>(null);
-  const resizePlaybackRef = useRef<{ wasPlaying: boolean; cursorTime: number } | null>(null);
 
   const videoWrapperClassName = [
     'block relative w-full',
@@ -595,14 +578,6 @@ export default function VideoComponent({ video }: { video: Content }) {
   // Make sure bookmarks are only shown when we have valid duration and zoom
   // Prevents weird positioning on initial load
   const bookmarksReady = duration > 0 && pixelsPerSecond > 0;
-  const sortedSegments = useMemo(
-    () => [...segments].sort((a, b) => a.startTime - b.startTime),
-    [segments],
-  );
-  const totalSegmentsDuration = useMemo(
-    () => segments.reduce((sum, s) => sum + Math.max(0, s.endTime - s.startTime), 0),
-    [segments],
-  );
   const segmentsRef = useRef(segments);
   useEffect(() => {
     segmentsRef.current = segments;
@@ -632,6 +607,70 @@ export default function VideoComponent({ video }: { video: Content }) {
       }
     }
   };
+
+  const changeTimelineWindow = (start: number, scale: number) => {
+    const container = scrollContainerRef.current;
+    if (!container || !containerWidth || duration <= 0) return;
+    const nextZoom = Math.max(1, Math.min(maxTimelineZoom, scale));
+    const offset = start * containerWidth * nextZoom;
+    wheelZoomRef.current = nextZoom;
+    if (nextZoom === zoom) {
+      pendingScrollRef.current = null;
+      container.scrollLeft = offset;
+      // Paint the pinned bookmarks at the same offset as the moving ruler.
+      // Waiting for the scroll event exposes their old positions for a frame.
+      flushSync(() => setTimelineScroll(container.scrollLeft));
+      return;
+    }
+    pendingScrollRef.current = offset;
+    setZoom(nextZoom);
+  };
+
+  const { gesture, preview, begin, handlers } = useSegmentDrag({
+    player: videoRef,
+    scroller: scrollContainerRef,
+    duration,
+    zoom,
+    maxZoom: maxTimelineZoom,
+    onWindow: changeTimelineWindow,
+    onTime: setCurrentTime,
+    onSelect: (id) => {
+      segmentHover.commit();
+      setActiveSegmentId(id);
+    },
+    onCommit: (original, bounds) => {
+      const current = segments.find((s) => s.id === original.id);
+      if (
+        !current ||
+        current.contentId !== original.contentId ||
+        current.startTime !== original.startTime ||
+        current.endTime !== original.endTime
+      )
+        return;
+      const next = { ...current, ...bounds };
+      updateSegment(next);
+      if (next.startTime !== current.startTime) void refreshSegmentThumbnail(next);
+    },
+  });
+  const visibleSegments = useMemo(
+    () =>
+      preview
+        ? segments.map((s) =>
+            s.id === preview.id
+              ? { ...s, startTime: preview.startTime, endTime: preview.endTime }
+              : s,
+          )
+        : segments,
+    [segments, preview],
+  );
+  const sortedSegments = useMemo(
+    () => [...visibleSegments].sort((a, b) => a.startTime - b.startTime),
+    [visibleSegments],
+  );
+  const totalSegmentsDuration = useMemo(
+    () => visibleSegments.reduce((sum, s) => sum + Math.max(0, s.endTime - s.startTime), 0),
+    [visibleSegments],
+  );
 
   useEffect(() => {
     if (
@@ -883,7 +922,7 @@ export default function VideoComponent({ video }: { video: Content }) {
       checkSegmentEnd(vid);
       // While resizing a segment the video previews the dragged edge; the
       // playhead must not follow it.
-      if (resizeDirectionRef.current == null && (!resumePlayback || initialSeekStarted.current)) {
+      if (!gesture.current?.playback && (!resumePlayback || initialSeekStarted.current)) {
         setCurrentTime(vid.currentTime);
       }
 
@@ -1107,6 +1146,10 @@ export default function VideoComponent({ video }: { video: Content }) {
     if (!container) return;
 
     const handleWheel = (e: WheelEvent) => {
+      if (gesture.current) {
+        e.preventDefault();
+        return;
+      }
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
       e.preventDefault();
       if (duration <= 0 || containerWidth <= 0 || e.deltaY === 0) return;
@@ -1151,24 +1194,6 @@ export default function VideoComponent({ video }: { video: Content }) {
       container.removeEventListener('wheel', handleWheel, wheelEventOptions);
     };
   }, [duration, containerWidth]);
-
-  const changeTimelineWindow = (start: number, scale: number) => {
-    const container = scrollContainerRef.current;
-    if (!container || !containerWidth || duration <= 0) return;
-    const nextZoom = Math.max(1, Math.min(maxTimelineZoom, scale));
-    const offset = start * containerWidth * nextZoom;
-    wheelZoomRef.current = nextZoom;
-    if (nextZoom === zoom) {
-      pendingScrollRef.current = null;
-      container.scrollLeft = offset;
-      // Paint the pinned bookmarks at the same offset as the moving ruler.
-      // Waiting for the scroll event exposes their old positions for a frame.
-      flushSync(() => setTimelineScroll(container.scrollLeft));
-      return;
-    }
-    pendingScrollRef.current = offset;
-    setZoom(nextZoom);
-  };
 
   // Apply pending scroll synchronously before browser paint
   useLayoutEffect(() => {
@@ -1586,92 +1611,10 @@ export default function VideoComponent({ video }: { video: Content }) {
     });
   };
 
-  const handleSegmentDrag = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!scrollContainerRef.current) return;
-    // Grabbing a resize handle bubbles into the segment body and arms the drag
-    // candidate too; don't let a resize turn into a drag.
-    if (resizingSegmentId != null || resizeCandidateRef.current != null) return;
-    if ((e.buttons & 1) !== 1 && dragState.id == null) return;
-    const rect = scrollContainerRef.current.getBoundingClientRect();
-    const dragPos = e.clientX - rect.left + scrollContainerRef.current.scrollLeft;
-    const cursorTime = dragPos / pixelsPerSecond;
-
-    // If no active drag, see if we should start due to threshold
-    if (dragState.id == null) {
-      const cand = dragCandidateRef.current;
-      if (!cand) return;
-      const delta = Math.abs(e.clientX - cand.startClientX);
-      if (delta <= 3) return; // not enough movement yet
-      setDragState({ id: cand.id, offset: cand.offset });
-      setIsInteracting(true);
-    }
-
-    const activeId = dragState.id ?? dragCandidateRef.current?.id;
-    const activeOffset =
-      dragState.id != null ? dragState.offset : (dragCandidateRef.current?.offset ?? 0);
-    if (activeId == null) return;
-    const seg = segments.find((s) => s.id === activeId);
-    if (seg) {
-      const segLength = seg.endTime - seg.startTime;
-      let newStart = cursorTime - activeOffset;
-      newStart = Math.max(0, Math.min(newStart, duration - segLength));
-      const updatedSegment = { ...seg, startTime: newStart, endTime: newStart + segLength };
-      updateSegment(updatedSegment);
-      latestDraggedSegmentRef.current = updatedSegment;
-    }
-  };
-
-  const handleSegmentDragEnd = () => {
-    const draggedId = dragState.id;
-    setDragState({ id: null, offset: 0 });
-    dragCandidateRef.current = null;
-    setTimeout(() => setIsInteracting(false), 0);
-    if (draggedId != null && latestDraggedSegmentRef.current) {
-      const seg = latestDraggedSegmentRef.current;
-      latestDraggedSegmentRef.current = null;
-      void refreshSegmentThumbnail(seg);
-    }
-  };
-
-  // Handle global mouse up events for drag operations
   useEffect(() => {
-    const handleGlobalMouseUp = () => {
-      handleMarkerDragEnd();
-      if (dragState.id !== null) {
-        handleSegmentDragEnd();
-      }
-      if (
-        resizingSegmentId !== null ||
-        resizeDirectionRef.current != null ||
-        resizePlaybackRef.current != null
-      ) {
-        handleSegmentResizeEnd();
-      }
-      dragCandidateRef.current = null;
-      resizeCandidateRef.current = null;
-    };
-    window.addEventListener('mouseup', handleGlobalMouseUp);
-    return () => {
-      window.removeEventListener('mouseup', handleGlobalMouseUp);
-    };
-  }, [dragState.id, resizingSegmentId]);
-
-  // Start a potential drag on mousedown without blocking click-through
-  const handleSegmentMouseDown = (e: React.MouseEvent<HTMLDivElement>, id: number) => {
-    if (!scrollContainerRef.current) return;
-    const rect = scrollContainerRef.current.getBoundingClientRect();
-    const dragPos = e.clientX - rect.left + scrollContainerRef.current.scrollLeft;
-    const cursorTime = dragPos / pixelsPerSecond;
-    const seg = segments.find((s) => s.id === id);
-    if (seg) {
-      setActiveSegmentId(id);
-      dragCandidateRef.current = {
-        id,
-        startClientX: e.clientX,
-        offset: cursorTime - seg.startTime,
-      };
-    }
-  };
+    window.addEventListener('mouseup', handleMarkerDragEnd);
+    return () => window.removeEventListener('mouseup', handleMarkerDragEnd);
+  }, []);
 
   useEffect(() => {
     const handleMessage = (event: CustomEvent) => {
@@ -1694,97 +1637,6 @@ export default function VideoComponent({ video }: { video: Content }) {
     sendMessageToBackend('GetWaveformProgress');
     return () => window.removeEventListener('websocket-message', handleMessage as EventListener);
   }, [video.id, video.type]);
-
-  // Prepare to resize on drag (click-through on simple click)
-  const handleResizeMouseDown = (
-    e: React.MouseEvent<HTMLDivElement>,
-    id: number,
-    direction: 'start' | 'end',
-  ) => {
-    // Do not stop propagation so timeline click can still happen
-    resizeCandidateRef.current = { id, direction, startClientX: e.clientX };
-    // Freeze playback at the grab point so the cursor restore isn't drifted
-    // by playback continuing before the drag threshold is crossed
-    if (!resizePlaybackRef.current && videoRef.current) {
-      const wasPlaying = !videoRef.current.paused;
-      resizePlaybackRef.current = { wasPlaying, cursorTime: videoRef.current.currentTime };
-      if (wasPlaying) videoRef.current.pause();
-    }
-  };
-
-  const handleSegmentResize = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!scrollContainerRef.current) return;
-    if ((e.buttons & 1) !== 1 && resizingSegmentId == null) return;
-    const rect = scrollContainerRef.current.getBoundingClientRect();
-    const pos = e.clientX - rect.left + scrollContainerRef.current.scrollLeft;
-    const t = pos / pixelsPerSecond;
-    // If no active resize yet, check if we should start (threshold)
-    if (resizingSegmentId == null || !resizeDirection) {
-      const cand = resizeCandidateRef.current;
-      if (!cand) return;
-      const delta = Math.abs(e.clientX - cand.startClientX);
-      if (delta <= 3) return; // not enough movement
-      setResizingSegmentId(cand.id);
-      setResizeDirection(cand.direction);
-      resizeDirectionRef.current = cand.direction;
-      setIsInteracting(true);
-    }
-
-    const activeId = resizingSegmentId ?? resizeCandidateRef.current?.id ?? null;
-    const activeDir = resizeDirection ?? resizeCandidateRef.current?.direction ?? null;
-    if (activeId == null || !activeDir) return;
-    const seg = segments.find((s) => s.id === activeId);
-    if (!seg) return;
-
-    let updatedSegment;
-    if (activeDir === 'start') {
-      const newStart = Math.max(0, Math.min(t, seg.endTime - 0.1));
-      updatedSegment = { ...seg, startTime: newStart };
-    } else {
-      const newEnd = Math.min(duration, Math.max(t, seg.startTime + 0.1));
-      updatedSegment = { ...seg, endTime: newEnd };
-    }
-    latestDraggedSegmentRef.current = updatedSegment;
-    updateSegment(updatedSegment);
-
-    // While resizing, preview the frame at the active edge; the playhead stays put
-    const edgeTime = activeDir === 'start' ? updatedSegment.startTime : updatedSegment.endTime;
-    if (videoRef.current) {
-      videoRef.current.currentTime = Math.max(0, Math.min(edgeTime, duration));
-    }
-  };
-
-  const handleSegmentResizeEnd = () => {
-    const direction = resizeDirectionRef.current;
-    resizeDirectionRef.current = null;
-    setResizingSegmentId(null);
-    setResizeDirection(null);
-    resizeCandidateRef.current = null;
-    setTimeout(() => setIsInteracting(false), 0);
-    const seg = latestDraggedSegmentRef.current;
-    latestDraggedSegmentRef.current = null;
-    const playback = resizePlaybackRef.current;
-    resizePlaybackRef.current = null;
-    if (playback && videoRef.current) {
-      if (direction === 'start' && seg) {
-        // Moving the start edge lands the playhead on the new start
-        const t = Math.max(0, Math.min(seg.startTime, duration));
-        videoRef.current.currentTime = t;
-        setCurrentTime(t);
-      } else if (direction != null) {
-        // Moving the end edge leaves the playhead where it was
-        videoRef.current.currentTime = playback.cursorTime;
-      }
-      // No direction: simple click on a handle; the click-through seek decides
-      if (playback.wasPlaying) {
-        void videoRef.current.play();
-      }
-    }
-    // Thumbnail is the start frame, so only refresh when the start edge moved.
-    if (seg && direction === 'start') {
-      void refreshSegmentThumbnail(seg);
-    }
-  };
 
   // Move segment card in the sidebar
   const moveCard = (dragIndex: number, hoverIndex: number) => {
@@ -2303,7 +2155,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                   onPlay={(e) => videoUndecodable && e.currentTarget.pause()}
                   onSeeked={(e) => {
                     revealResumeFrame(e.currentTarget);
-                    if (e.currentTarget.paused && resizeDirectionRef.current == null) {
+                    if (e.currentTarget.paused && !gesture.current?.playback) {
                       setCurrentTime(e.currentTarget.currentTime);
                     }
                   }}
@@ -2691,8 +2543,6 @@ export default function VideoComponent({ video }: { video: Content }) {
               if (left !== timelineScroll) flushSync(() => setTimelineScroll(left));
             }}
             onMouseMove={(e) => {
-              handleSegmentDrag(e);
-              handleSegmentResize(e);
               handleScrubCandidateMove(e);
               handleMarkerDrag(e);
             }}
@@ -2720,7 +2570,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                   label={bookmarkLabel}
                   screenshotPreviewUrl={screenshotPreviewUrl}
                   onSelect={selectBookmark}
-                  onJump={isFullscreen || isInteracting ? undefined : seekToTime}
+                  onJump={isFullscreen || isInteracting || preview ? undefined : seekToTime}
                   onDelete={handleDeleteBookmark}
                 />
               )}
@@ -2766,13 +2616,23 @@ export default function VideoComponent({ video }: { video: Content }) {
               <div
                 className={`pointer-events-none absolute inset-x-0 z-30 ${bookmarksReady && filteredBookmarks.length ? 'bottom-[12px]' : 'bottom-[10px]'}`}
               >
-                <span
-                  aria-label="Timeline timecode"
-                  className="sticky left-0 block px-[7px] font-[Roboto,sans-serif] text-[16px] leading-[22px] font-medium tabular-nums text-[#2d8ceb]"
-                  style={{ width: timecodeWidth }}
-                >
-                  {formatFrameTimecode(currentTime, timelineFrameRate)}
-                </span>
+                {preview ? (
+                  <span
+                    className="sticky left-0 inline-block rounded bg-base-100/95 px-2 text-sm text-base-content tabular-nums"
+                    aria-label="Segment preview"
+                  >
+                    {formatFrameTimecode(preview.startTime, timelineFrameRate)} –{' '}
+                    {formatFrameTimecode(preview.endTime, timelineFrameRate)}
+                  </span>
+                ) : (
+                  <span
+                    aria-label="Timeline timecode"
+                    className="sticky left-0 block px-[7px] font-[Roboto,sans-serif] text-[16px] leading-[22px] font-medium tabular-nums text-[#2d8ceb]"
+                    style={{ width: timecodeWidth }}
+                  >
+                    {formatFrameTimecode(currentTime, timelineFrameRate)}
+                  </span>
+                )}
               </div>
             </div>
             <div
@@ -2811,16 +2671,14 @@ export default function VideoComponent({ video }: { video: Content }) {
                   return (
                     <div
                       key={seg.id}
-                      className={`absolute top-0 left-0 h-full cursor-move ${hidden ? 'hidden' : ''} transition-colors rounded-r-sm rounded-l-sm shadow-md
+                      className={`absolute top-0 left-0 h-full touch-none cursor-move ${hidden ? 'hidden' : ''} transition-colors rounded-r-sm rounded-l-sm shadow-md
                                                 bg-primary/20 border border-primary/20`}
                       style={{ left: `${left}px`, width: `${width}px` }}
                       onMouseEnter={(e) => segmentHover.enter(seg.id, e)}
                       onMouseMove={segmentHover.move}
                       onMouseLeave={segmentHover.leave}
-                      onMouseDown={(e) => {
-                        segmentHover.commit();
-                        handleSegmentMouseDown(e, seg.id);
-                      }}
+                      onPointerDown={(e) => begin(e, seg)}
+                      {...handlers}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         handleDeleteSegment(seg.id);
@@ -2906,12 +2764,12 @@ export default function VideoComponent({ video }: { video: Content }) {
                         return (
                           <div
                             key={edge}
-                            data-segment-grip
+                            data-segment-grip={edge}
+                            title="Drag to trim • Shift-drag to keep the current zoom • Esc to cancel"
                             className={`group/edge absolute z-20 w-5 cursor-col-resize hover:z-30 has-focus-visible:outline ${vertical} ${side}`}
-                            onMouseDown={(e) => handleResizeMouseDown(e, seg.id, edge)}
                             aria-label={`Resize segment ${edge}`}
                           >
-                            {!isInteracting && (
+                            {!isInteracting && !preview && (
                               <TimelineJumpButton
                                 label={`Go to segment ${edge}`}
                                 viewportX={viewportX}
@@ -3191,7 +3049,7 @@ export default function VideoComponent({ video }: { video: Content }) {
               </div>
             )}
             <div className="flex-1 min-h-0 pt-4 pl-4 pr-0.5 overflow-y-auto">
-              {segments.map((seg, index) => (
+              {visibleSegments.map((seg, index) => (
                 <SegmentCard
                   key={seg.id}
                   segment={seg}

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { checkStorageUi } from "./check-storage-ui.mjs";
 import { checkTrashUi } from "./check-trash-ui.mjs";
 import { checkLiveEditor } from "./check-live-editor.mjs";
+import { checkSegmentDrag, makeLongVideo } from "./check-segment-drag.mjs";
 import { checkLibraryUi } from "./check-library-ui.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -39,7 +40,8 @@ try {
     "+faststart",
     fixture,
   ]);
-  const mp4 = await readFile(fixture);
+  const shortVideo = await readFile(fixture);
+  const longVideo = await makeLongVideo(directory);
   browser = await chromium.launch({
     executablePath: process.env.BROWSER_PATH,
     headless: true,
@@ -154,6 +156,7 @@ try {
         body: "[]",
       });
     }
+    const mp4 = url.searchParams.get("input")?.endsWith("/long.mp4") ? longVideo : shortVideo;
     const range = /bytes=(\d+)-(\d*)/.exec(
       route.request().headers().range ?? "",
     );
@@ -718,6 +721,9 @@ try {
     ),
   );
   await screenshotTools.click();
+  // Native popovers deliver "toggle" asynchronously. Let the menu receive
+  // keyboard focus before testing Escape, or it can close the viewer itself.
+  await screenshotMenu.locator(":focus").waitFor();
   await page.keyboard.press("Escape");
   await screenshotMenu.waitFor({ state: "hidden" });
   await screenshotTools.click();
@@ -887,7 +893,8 @@ try {
     for (const [id, seconds, name] of [
       [31, 5.5, "Kill"], [26, 7, "Replay Saved"], [28, 9, "Clip Saved"], [33, 3.125, "Manual"],
     ]) {
-      const icon = page.locator(`[data-bookmark-control="${id}"]`).first();
+      // During the fullscreen transition the old, hidden SVG has no relative lengths.
+      const icon = page.locator(`[data-bookmark-control="${id}"]:visible`).first();
       const point = await icon.evaluate((el) => {
         const line = el.querySelector("line");
         const tip = new DOMPoint(line.x2.baseVal.value, line.y2.baseVal.value).matrixTransform(line.getScreenCTM());
@@ -1395,6 +1402,7 @@ try {
   await checkTrashUi(page);
   await checkStorageUi(page);
   await checkLiveEditor(page, session);
+  await checkSegmentDrag(page, session);
   assert.deepEqual(errors, []);
   console.log(
     "Clip editor, bookmarks, playback, screenshot navigation and batch selection passed.",
