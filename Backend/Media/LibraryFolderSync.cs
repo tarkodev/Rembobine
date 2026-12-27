@@ -13,11 +13,11 @@ internal sealed class LibraryFolderSync : IDisposable
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     private static readonly Content.ContentType[] Types = Enum.GetValues<Content.ContentType>();
     private readonly record struct Stamp(long Length, DateTime Modified);
-    private sealed record Observation(Stamp Stamp, DateTime CheckAfter, bool Indexed = false, int RetrySeconds = 2);
+    private sealed record Observation(Stamp Stamp, DateTime CheckAfter, bool Indexed = false, bool Edited = false, int RetrySeconds = 2);
     // Exact spelling matters here: a case-only rename should reach the gallery on Windows too.
     private readonly Dictionary<string, Observation> observations = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<RenamedEventArgs> renames = new();
-    private readonly ConcurrentDictionary<string, byte> changedNames = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> changedFiles = new(StringComparer.Ordinal);
     private FileSystemWatcher? watcher;
     private string? root, cache;
     private int videoChanged, screenshotsChanged, restartWatcher;
@@ -69,7 +69,7 @@ internal sealed class LibraryFolderSync : IDisposable
     {
         Dispose();
         observations.Clear();
-        changedNames.Clear();
+        changedFiles.Clear();
         renames.Clear();
         root = contentRoot;
         cache = cacheRoot;
@@ -117,7 +117,7 @@ internal sealed class LibraryFolderSync : IDisposable
         else if (Types.Any(t => PathComparer.Equals(section, FolderNames.GetVideoFolderName(t))))
         {
             if ((!IsMp4(path) && !nameChanged) || IsRecordingPath(path)) return;
-            if (nameChanged && IsMp4(path)) changedNames.TryAdd(PathUtils.Normalize(path), 0);
+            if (IsMp4(path)) changedFiles.TryAdd(PathUtils.Normalize(path), 0);
             Interlocked.Exchange(ref videoChanged, 1);
         }
     }
@@ -150,8 +150,10 @@ internal sealed class LibraryFolderSync : IDisposable
             if (from.HasValue && to.HasValue && File.Exists(move.FullPath) && !IsRecordingPath(move.FullPath))
                 refresh |= await Catalog().MoveAsync(move.OldFullPath, move.FullPath, from.Value, to.Value);
         }
-        foreach (string path in changedNames.Keys)
-            if (changedNames.TryRemove(path, out _)) observations.Remove(path);
+        // A replace can preserve both the file size and the last-write timestamp.
+        foreach (string path in changedFiles.Keys)
+            if (changedFiles.TryRemove(path, out _) && observations.TryGetValue(path, out var previous))
+                observations[path] = new(previous.Stamp, now.AddSeconds(1), Edited: true);
 
         var present = new HashSet<string>(StringComparer.Ordinal);
         var visible = AppState.Instance.Content.Select(c => c.FilePath).ToHashSet(StringComparer.Ordinal);
@@ -172,7 +174,7 @@ internal sealed class LibraryFolderSync : IDisposable
                 var stamp = new Stamp(file.Length, file.LastWriteTimeUtc);
                 if (!observations.TryGetValue(path, out var seen) || seen.Stamp != stamp)
                 {
-                    observations[path] = new(stamp, now.AddSeconds(1));
+                    observations[path] = new(stamp, now.AddSeconds(1), Edited: seen != null);
                     RecheckAt(now.AddSeconds(1));
                     continue;
                 }
@@ -191,7 +193,7 @@ internal sealed class LibraryFolderSync : IDisposable
                     RecheckAt(now.AddSeconds(1));
                     continue;
                 }
-                if (Catalog().Contains(path))
+                if (Catalog().Contains(path, seen.Edited))
                 {
                     observations[path] = seen with { Indexed = true };
                     refresh |= !visible.Contains(path);

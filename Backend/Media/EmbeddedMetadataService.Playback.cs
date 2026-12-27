@@ -54,6 +54,23 @@ internal static partial class EmbeddedMetadataService
         }
     }
 
+    // Version 1 uses a 64-bit duration. Read just the header, never the full
+    // movie index (which can be hundreds of MB on a multi-day recording).
+    private static double MovieSeconds(FileStream fs, TopBox header)
+    {
+        if (header.PayloadLength < 32) return 0;
+        Span<byte> data = stackalloc byte[32];
+        fs.Position = header.PayloadStart;
+        fs.ReadExactly(data);
+        if (data[0] > 1) return 0;
+        bool v1 = data[0] == 1;
+        uint rate = BinaryPrimitives.ReadUInt32BigEndian(data[(v1 ? 20 : 12)..]);
+        ulong ticks = v1 ? BinaryPrimitives.ReadUInt64BigEndian(data[24..])
+            : BinaryPrimitives.ReadUInt32BigEndian(data[16..]);
+        if (rate == 0 || ticks == (v1 ? ulong.MaxValue : uint.MaxValue)) return 0;
+        return (double)ticks / rate;
+    }
+
     // Only read box headers and the short AAC timing table. The other tables
     // in the same index can be hundreds of megabytes for a long session.
     private static ClockBytes[] LocateAudioClocks(FileStream fs)
@@ -80,13 +97,8 @@ internal static partial class EmbeddedMetadataService
         var top = ReadDirectory(fs, 0, fs.Length, 256);
         if (top == null || top.Any(b => b.Type == "moof") || !top.Any(b => b.Type == "mdat")) return [];
         var movie = Children(One(top, "moov"));
-        var mvhd = Read(One(movie, "mvhd"), 32);
-        if (mvhd[0] > 1) return [];
-        int offset = mvhd[0] == 1 ? 20 : 12;
-        uint rate = BinaryPrimitives.ReadUInt32BigEndian(mvhd.AsSpan(offset));
-        double duration = mvhd[0] == 1 ? BinaryPrimitives.ReadUInt64BigEndian(mvhd.AsSpan(24))
-            : BinaryPrimitives.ReadUInt32BigEndian(mvhd.AsSpan(16));
-        if (rate == 0 || duration / rate < 6 * 3600) return [];
+        double duration = MovieSeconds(fs, One(movie, "mvhd"));
+        if (duration < 6 * 3600) return [];
 
         var clocks = new List<ClockBytes>();
         foreach (var track in movie.Where(b => b.Type == "trak"))
@@ -100,7 +112,7 @@ internal static partial class EmbeddedMetadataService
             var timing = One(tables, "stts");
             if (timing.PayloadLength > 65536) continue;
             uint samples = BinaryPrimitives.ReadUInt32BigEndian(Read(One(tables, "stsz"), 12).AsSpan(8));
-            var fixedHeader = ReconcileAudioDuration(Read(header, 36), Read(timing, (int)timing.PayloadLength), samples, duration / rate);
+            var fixedHeader = ReconcileAudioDuration(Read(header, 36), Read(timing, (int)timing.PayloadLength), samples, duration);
             // The low word already matches by construction.
             if (fixedHeader != null) clocks.Add(new(header.PayloadStart + 24, fixedHeader[24..28]));
         }

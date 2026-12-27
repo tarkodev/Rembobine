@@ -685,9 +685,22 @@ namespace Segra.Backend.Media
 
         // Sample the encoded media itself. Adding chapters, moving the moov index, or editing
         // embedded bookmarks changes container bytes but leaves these samples untouched.
-        internal static string? ReadLibraryFileIdentity(FileStream stream)
+        internal static string? ReadLibraryFileIdentity(FileStream stream) =>
+            MediaIdentity(stream, ScanTopLevel(stream));
+
+        internal static (string? Identity, double MovieSeconds) ReadLibraryVersion(FileStream stream)
         {
             var boxes = ScanTopLevel(stream);
+            string? identity = MediaIdentity(stream, boxes);
+            if (identity == null) return (null, 0);
+            var movie = boxes!.First(b => b.Type == "moov");
+            var children = ReadDirectory(stream, movie.PayloadStart, movie.Offset + movie.Size, 128);
+            var header = children?.FirstOrDefault(b => b.Type == "mvhd") ?? default;
+            return (identity, MovieSeconds(stream, header));
+        }
+
+        private static string? MediaIdentity(FileStream stream, List<TopBox>? boxes)
+        {
             if (boxes == null || boxes.Count(b => b.Type == "moov") != 1)
                 return null;
 

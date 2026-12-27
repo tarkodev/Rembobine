@@ -53,7 +53,7 @@ export default function MergeModal({ items, slow, onMerge, onClose }: MergeModal
 
   const thumbnailUrl = (item: Content) => {
     const thumbnailPath = `${cacheFolder}/thumbnails/${contentTypeToFolderName(item.type)}/${item.id}.jpeg`;
-    return getThumbnailUrl(thumbnailPath);
+    return getThumbnailUrl(thumbnailPath, item.libraryRevision);
   };
 
   return (

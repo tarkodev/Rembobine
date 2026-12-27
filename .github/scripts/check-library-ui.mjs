@@ -6,6 +6,15 @@ export async function checkLibraryUi(page, session) {
   }, [method, content]);
   const button = (name) => page.getByRole("button", { name, exact: true });
   await page.goto("http://editor.test/");
+  const originalCard = page.locator('[data-content-id="session"]');
+  await originalCard.getByText("00:12", {exact:true}).waitFor();
+  await receive("State",{content:[{...session, duration:"2.06:00:00", libraryRevision:"retimed"}]});
+  await originalCard.getByText("54:00:00", {exact:true}).waitFor();
+  const thumb = await originalCard.locator('img[alt="thumbnail"]').getAttribute("src");
+  assert.equal(new URL(thumb).searchParams.get("revision"), "retimed");
+  assert.equal(await originalCard.count(), 1);
+  await receive("State",{content:[session]});
+  await originalCard.getByText("00:12", {exact:true}).waitFor();
   await receive("State",{installedOBSVersion:"33.0.3-segra",availableOBSVersions:[{version:"33.0.0"}]});
   await receive("AppVersion",{canSelfUpdate:false,localBuild:true,revision:"0123456789",segraVersion:"v2.1.0-beta.2"});
   await button("Settings").click();

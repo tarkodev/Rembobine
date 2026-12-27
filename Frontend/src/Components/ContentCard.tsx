@@ -283,7 +283,7 @@ export default function ContentCard({
 
   const getThumbnailPath = (): string => {
     const thumbnailPath = `${cacheFolder}/thumbnails/${contentTypeToFolderName(type)}/${content?.id}.jpeg`;
-    return getThumbnailUrl(thumbnailPath);
+    return getThumbnailUrl(thumbnailPath, content?.libraryRevision);
   };
 
   const thumbnailPath = getThumbnailPath();

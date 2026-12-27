@@ -477,6 +477,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     const { method, content } = (event as CustomEvent).detail;
     const player = videoRef.current;
     if (method !== 'VideoFileRewritten' || content.id !== video.id || !player) return;
+    if (content.retimed) setWaveformVersion((version) => version + 1);
     pendingReload.current ??= {
       time: player.readyState ? player.currentTime : currentTime,
       paused: player.readyState ? player.paused : !isPlaying,

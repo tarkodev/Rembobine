@@ -1681,6 +1681,11 @@ namespace Segra.Backend.Core.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? LibraryFileIdentity { get; set; }
 
+        // The encoded frames can stay identical while an external remux changes
+        // their timing. Keep the last probe separate from the stable media ID.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? LibraryRevision { get; set; }
+
         // This revision is part of the same sidecar transaction as the edit.
         // An older scheduled MP4 write must not acknowledge a newer revision.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

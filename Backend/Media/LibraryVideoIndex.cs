@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Segra.Backend.App;
 using Segra.Backend.Core.Models;
 using Segra.Backend.Games;
 using Segra.Backend.Shared;
@@ -75,12 +76,29 @@ internal sealed class LibraryVideoIndex
         return _paths.TryGetValue(path, out var item) && item.FilePath == path;
     }
 
-    public bool Contains(string path)
+    private static string Revision(long length, DateTime modified, double seconds) =>
+        $"{length:x}-{modified.Ticks:x}-{BitConverter.DoubleToInt64Bits(seconds):x}";
+
+    public bool Contains(string path, bool edited = false)
     {
         path = PathUtils.Normalize(path);
         if (!_paths.TryGetValue(path, out var item) || item.FilePath != path) return false;
-        string? identity = ReadIdentity(path);
-        return identity != null && (item.LibraryFileIdentity == null || item.LibraryFileIdentity == identity);
+        try
+        {
+            using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var (identity, seconds) = EmbeddedMetadataService.ReadLibraryVersion(file);
+            if (identity == null || (item.LibraryFileIdentity != null && item.LibraryFileIdentity != identity)) return false;
+            if (item.LibraryRevision != null)
+                return item.LibraryRevision == Revision(file.Length, File.GetLastWriteTimeUtc(file.SafeFileHandle), seconds);
+
+            // Older sidecars predate chapter writes, so their size and timestamp
+            // are unreliable. Check the movie clock without launching FFmpeg for
+            // the entire collection. Allow for frame and audio padding plus
+            // FFmpeg centisecond rounding only on this legacy startup path.
+            return !edited && item.Duration > TimeSpan.Zero &&
+                (seconds == 0 || Math.Abs(seconds - item.Duration.TotalSeconds) < 0.05);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     internal static string? ReadIdentity(string path)
@@ -148,8 +166,9 @@ internal sealed class LibraryVideoIndex
             using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             var length = file.Length;
             var modified = File.GetLastWriteTimeUtc(path);
-            string? identity = EmbeddedMetadataService.ReadLibraryFileIdentity(file);
+            var (identity, seconds) = EmbeddedMetadataService.ReadLibraryVersion(file);
             if (identity == null || EmbeddedMetadataService.IsUnfinishedFragmented(path) || InterruptedRecording.IsPending(path)) return false;
+            string revision = Revision(length, modified, seconds);
 
             Content? match;
             await ContentService.MetadataWriteLock.WaitAsync(cancellationToken);
@@ -160,7 +179,6 @@ internal sealed class LibraryVideoIndex
                 if (_paths.TryGetValue(path, out var existing) &&
                     (existing.LibraryFileIdentity == null || existing.LibraryFileIdentity == identity))
                 {
-                    if (existing.FilePath == path && existing.Type == type) return false;
                     match = existing;
                 }
                 else
@@ -170,7 +188,8 @@ internal sealed class LibraryVideoIndex
                         .DistinctBy(c => c.Id).Take(2).ToList();
                     match = missing.Count == 1 ? missing[0] : null;
                 }
-                added = match == null ? null : await RelocateAsync(match, path, type, identity);
+                added = match == null || (match.FilePath == path && match.Type == type)
+                    ? null : await RelocateAsync(match, path, type, identity);
             }
             finally
             {
@@ -178,11 +197,20 @@ internal sealed class LibraryVideoIndex
             }
 
             if (match != null)
-                return await EnsureAssetsAsync(added);
+            {
+                if (match.FilePath != path || match.Type != type)
+                {
+                    if (added == null) return false;
+                    if (Contains(path)) return await EnsureAssetsAsync(added);
+                    match = added;
+                }
+                return await RefreshAsync(match, file, length, modified, identity, revision, cancellationToken);
+            }
 
             added = await ReadVideoAsync(path, type, length, identity);
             if (added == null || file.Length != length || File.GetLastWriteTimeUtc(path) != modified)
                 return false;
+            added.LibraryRevision = revision;
 
             await ContentService.MetadataWriteLock.WaitAsync(cancellationToken);
             try
@@ -213,6 +241,59 @@ internal sealed class LibraryVideoIndex
         return await EnsureAssetsAsync(added);
     }
 
+    // Same frames, same path, different container. Probe outside the sidecar
+    // lock and merge only derived fields into the latest user-edited record.
+    private async Task<bool> RefreshAsync(Content item, FileStream file, long length, DateTime modified,
+        string identity, string revision, CancellationToken token)
+    {
+        string path = item.FilePath;
+        if (LibraryFolderSync.IsRecordingPath(path) || !VideoAccess.TryBeginChange(path, allowPlayer: true)) return false;
+        Content? current;
+        bool retimed;
+        try
+        {
+            var (duration, _) = await ProbeAsync(path);
+            if (duration <= TimeSpan.Zero) return false;
+            if (duration != item.Duration && !await VideoAccess.DrainCaches(path)) return false;
+
+            await ContentService.MetadataWriteLock.WaitAsync(token);
+            try
+            {
+                if (!HasCurrentRoots || LibraryFolderSync.IsRecordingPath(path) ||
+                    file.Length != length || File.GetLastWriteTimeUtc(path) != modified) return false;
+                string sidecar = MetadataPath(item);
+                current = JsonSerializer.Deserialize<Content>(await File.ReadAllTextAsync(sidecar, token));
+                if (current == null || current.Id != item.Id || current.Type != item.Type || current.FilePath != path ||
+                    current.Duration != item.Duration || current.LibraryRevision != item.LibraryRevision ||
+                    (current.LibraryFileIdentity != null && current.LibraryFileIdentity != identity)) return false;
+
+                retimed = duration != current.Duration;
+                if (retimed)
+                {
+                    string waveform = FolderNames.GetWaveformFilePath(item.Type, item.Id);
+                    WaveformView.Release(waveform);
+                    File.Delete(waveform);
+                    File.Delete(FolderNames.GetThumbnailFilePath(item.Type, item.Id));
+                }
+                current.LibraryFileIdentity = identity;
+                current.LibraryRevision = revision;
+                current.Duration = duration;
+                current.FileSize = ContentService.FormatFileSize(length);
+                current.FileSizeKb = length / 1024;
+                await ContentService.WriteMetadataAtomically(sidecar, current);
+                _entries.Remove(item);
+                Remember(current);
+                _creationVersion = ContentService.NotifyCatalogChanged();
+            }
+            finally { ContentService.MetadataWriteLock.Release(); }
+        }
+        finally { VideoAccess.EndChange(path); }
+
+        if (!retimed) return true;
+        await MessageService.SendFrontendMessage("VideoFileRewritten", new { id = item.Id, retimed = true });
+        return await EnsureAssetsAsync(current);
+    }
+
     private async Task<bool> EnsureAssetsAsync(Content? item)
     {
         if (item == null || !HasCurrentRoots) return false;
@@ -237,13 +318,18 @@ internal sealed class LibraryVideoIndex
         }
     }
 
-    private static async Task<Content?> ReadVideoAsync(string path, Content.ContentType type, long length, string identity)
+    private static async Task<(TimeSpan Duration, string Metadata)> ProbeAsync(string path)
     {
         string probe = await FFmpegService.GetMetadata(path, timeoutSeconds: 10);
-        TimeSpan duration = FFmpegService.ExtractDuration(probe);
-        if (duration <= TimeSpan.Zero || !probe.Split('\n').Any(line =>
-                line.TrimStart().StartsWith("Stream #", StringComparison.Ordinal) && line.Contains("Video: ")))
-            return null;
+        bool hasVideo = probe.Split('\n').Any(line =>
+            line.TrimStart().StartsWith("Stream #", StringComparison.Ordinal) && line.Contains("Video: "));
+        return (hasVideo ? FFmpegService.ExtractDuration(probe) : TimeSpan.Zero, probe);
+    }
+
+    private static async Task<Content?> ReadVideoAsync(string path, Content.ContentType type, long length, string identity)
+    {
+        var (duration, probe) = await ProbeAsync(path);
+        if (duration <= TimeSpan.Zero) return null;
         var embedded = await EmbeddedMetadataService.ReadAsync(path);
         string? canonicalGame = embedded?.IgdbId is int id
             ? GameUtils.GetIgdbIdToNameMap().GetValueOrDefault(id) : null;

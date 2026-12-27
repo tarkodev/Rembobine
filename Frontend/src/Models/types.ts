@@ -24,6 +24,7 @@ export interface Content {
   filePath: string;
   fileSize: string;
   fileSizeKb: number;
+  libraryRevision?: string;
   duration: string;
   createdAt: string;
   recordingStartedAt?: string;
