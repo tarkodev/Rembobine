@@ -1,5 +1,37 @@
 import assert from "node:assert/strict";
 
+// Serve a different MP4 at the same path while the original player is paused.
+export async function checkRetimedPlayer(page, session, useLongFile) {
+  await page.goto("http://editor.test/");
+  await page.locator('[data-content-id="session"]').click();
+  const player = page.locator("video").first();
+  const ready = (duration, time) => page.waitForFunction(([d, t]) => {
+    const v = document.querySelector("video");
+    return v?.duration === d && v.paused && !v.seeking && Math.abs(v.currentTime - t) < 0.02;
+  }, [duration, time]);
+  async function replace(long, time) {
+    useLongFile(long);
+    await page.evaluate(([item, long]) => {
+      const notify = (method, content) =>
+        window.dispatchEvent(new CustomEvent("websocket-message", {detail: {method, content}}));
+      notify("VideoFileRewritten", {id: item.id, retimed: true});
+      notify("State", {content: [long ? {...item, duration: "2.06:00:00", libraryRevision: "long"} : item]});
+    }, [session, long]);
+    await ready(long ? 194400 : 12, time);
+  }
+  await page.waitForFunction(() => document.querySelector("video")?.duration === 12);
+  await player.evaluate(v => { v.pause(); v.currentTime = 5; });
+  await ready(12, 5);
+  await replace(true, 5);
+  await page.getByText("00:05 / 54:00:00", {exact: true}).waitFor();
+  await player.evaluate(v => { v.currentTime = 97975.82; });
+  await ready(194400, 97975.82);
+  await replace(false, 12);
+  await page.getByText("00:12 / 00:12", {exact: true}).waitFor();
+  assert.equal(await page.locator("video").count(), 1);
+  console.log("The open player kept its position on extension and clamped it on shortening.");
+}
+
 export async function checkLibraryUi(page, session) {
   const receive = (method, content) => page.evaluate(([method, content]) => {
     window.dispatchEvent(new CustomEvent("websocket-message", { detail: { method, content } }));

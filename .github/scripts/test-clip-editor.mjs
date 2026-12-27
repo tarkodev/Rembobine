@@ -6,7 +6,7 @@ import { checkTrashUi } from "./check-trash-ui.mjs";
 import { checkDeferredDeletion } from "./check-deferred-deletion.mjs";
 import { checkLiveEditor } from "./check-live-editor.mjs";
 import { checkSegmentDrag, makeLongVideo } from "./check-segment-drag.mjs";
-import { checkLibraryUi } from "./check-library-ui.mjs";
+import { checkLibraryUi, checkRetimedPlayer } from "./check-library-ui.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -43,6 +43,7 @@ try {
   ]);
   const shortVideo = await readFile(fixture);
   const longVideo = await makeLongVideo(directory);
+  let extendedSession = false;
   browser = await chromium.launch({
     executablePath: process.env.BROWSER_PATH,
     headless: true,
@@ -157,7 +158,9 @@ try {
         body: "[]",
       });
     }
-    const mp4 = url.searchParams.get("input")?.endsWith("/long.mp4") ? longVideo : shortVideo;
+    const input = url.searchParams.get("input");
+    const mp4 = input.endsWith("/long.mp4") || (extendedSession && input === session.filePath)
+      ? longVideo : shortVideo;
     const range = /bytes=(\d+)-(\d*)/.exec(
       route.request().headers().range ?? "",
     );
@@ -1399,6 +1402,7 @@ try {
     ),
     [["00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000001"]],
   );
+  await checkRetimedPlayer(page, session, long => { extendedSession = long; });
   await checkLibraryUi(page, session);
   await checkTrashUi(page);
   await checkDeferredDeletion(page, session);

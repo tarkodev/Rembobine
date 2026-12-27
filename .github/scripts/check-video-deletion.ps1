@@ -126,18 +126,25 @@ try {
     } finally { [void]$gate.Release() }
     [void]$work.WaitAsync([TimeSpan]::FromSeconds(60)).GetAwaiter().GetResult()
     $clips = @($state.Content | Where-Object { $_.Id -notin $existing -and $_.Type -eq 'Clip' })
-    $trashEntries = $trash.GetMethod('List',$flags).Invoke($null,@()).Items
+    $snapshot = $trash.GetMethod('List',$flags).Invoke($null,@())
+    $trashEntries = $snapshot.Items
     if ($clips.Count -ne 1 -or $trashEntries.Count -ne 1 -or [IO.File]::Exists($source.Path) -or
         ![IO.File]::Exists($clips[0].FilePath) -or [math]::Abs($clips[0].Duration.TotalSeconds-2) -gt 0.1) {
         throw "Expected one intact clip and only the source in Trash. Found $($clips.Count) clip, $($trashEntries.Count) in Trash."
     }
+    # Undo can immediately resume the pending chapter write. Check the original bytes before it runs.
+    $stored = Join-Path $snapshot.Folder $trashEntries[0].Id.ToString('N') 'media.bin'
+    if ((Get-FileHash -LiteralPath $stored).Hash -ne $sourceHash) { throw 'Trash received different source data' }
     & $ffmpeg -nostdin -loglevel error -xerror -i $clips[0].FilePath -f null -
     if ($LASTEXITCODE) { throw 'The exported clip is not decodable after source removal' }
     $undo = ConvertTo-Message @{RequestId='fixture';Action='undo';Folder=$settings.ContentFolder;Ids=@($trashEntries[0].Id)}
     [void]$trash.GetMethod('HandleAsync',$flags).Invoke($null,@($undo)).GetAwaiter().GetResult()
     $restored = $state.Content | Where-Object Id -eq $source.Id
-    if (!$restored -or $restored.GetBookmarks().MediaId -notcontains $clips[0].Id -or
-        (Get-FileHash -LiteralPath $source.Path).Hash -ne $sourceHash) { throw 'Restored source lost its clip link or its original data' }
+    if (!$restored -or $restored.GetBookmarks().MediaId -notcontains $clips[0].Id) { throw 'Restored source lost its clip link' }
+    $embed = Get-BackendType 'Media.EmbeddedMetadataService'
+    [void]$embed::FlushAsync($source.Id).GetAwaiter().GetResult()
+    $saved = $embed::ReadAsync($source.Path).GetAwaiter().GetResult()
+    if (!$saved -or $saved.Bookmarks.MediaId -notcontains $clips[0].Id) { throw 'Missing embedded clip link after Undo' }
     Write-Output 'Real FFmpeg export during deletion, independent clip decode and restored source link passed.'
 } finally {
     [void]$retryType.GetMethod('Clear',$flags).Invoke($null,@())

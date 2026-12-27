@@ -33,7 +33,8 @@ try {
     $success = $true
     try { [void]$prepare.Invoke($null,@($source.PSObject.BaseObject)).GetAwaiter().GetResult() }
     catch { $success = $false }
-    if ($success -or !(Read-Details).PendingChapterRevision -or $embed.GetField('_pending',$flags).GetValue($null).Count) {
+    # PrepareShareAsync drains this video's writes only. Other videos can still be editing their chapters.
+    if ($success -or !(Read-Details).PendingChapterRevision -or $embed.GetField('_pending',$flags).GetValue($null).ContainsKey($item.Id)) {
         throw 'A stale copy was allowed or the pending revision was lost'
     }
 } finally { $locked.Dispose() }
