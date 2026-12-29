@@ -146,9 +146,7 @@ namespace Segra.Backend.Recorder
 
         private static int _freeingDiskSpace;
         private static volatile bool _isStoppingOrStopped = false;
-        private static ObsBoundsType _captureBoundsType = ObsBoundsType.ScaleInner;
-        private static uint _currentBaseWidth;
-        private static uint _currentBaseHeight;
+        private static CaptureLayout _captureLayout;
         private static uint _currentOutputWidth;
         private static uint _currentOutputHeight;
         private static int _screenshotInProgress;
@@ -1225,59 +1223,18 @@ namespace Segra.Backend.Recorder
             Log.Information($"Downscaling to {outputWidth}x{outputHeight}, the widest {encoderId} can encode");
         }
 
-        /// <summary>
-        /// Configures OBS video settings based on the provided dimensions.
-        /// </summary>
-        /// <param name="is4by3">True if the content was detected as 4:3 and stretched to 16:9.</param>
-        private static void ResetVideoSettings(out bool is4by3, uint? customFps = null, uint? customOutputWidth = null, uint? customOutputHeight = null, string? customResolution = null, string? encoderId = null)
+        private static void ResetVideoSettings(EffectiveRecordingSettings eff, uint sourceWidth = 0, uint sourceHeight = 0)
         {
-            SettingsService.GetPrimaryMonitorResolution(out uint baseWidth, out uint baseHeight);
+            if (eff.CanvasMode == CanvasMode.Native && (sourceWidth == 0 || sourceHeight == 0))
+                SettingsService.GetPrimaryMonitorResolution(out sourceWidth, out sourceHeight);
 
-            // Use custom values if provided, otherwise use defaults
-            baseWidth = customOutputWidth ?? baseWidth;
-            baseHeight = customOutputHeight ?? baseHeight;
-
-            // Get the maximum height from resolution setting (per-game override may substitute the resolution)
-            SettingsService.GetResolution(customResolution ?? Settings.Instance.Resolution, out uint maxWidth, out uint maxHeight);
-
-            // Calculate output dimensions respecting the max height cap while preserving aspect ratio
-            uint outputWidth = baseWidth;
-            uint outputHeight = baseHeight;
-
-            // Check if the input aspect ratio is close to 4:3 (1.33)
-            double aspectRatio = (double)baseWidth / baseHeight;
-            is4by3 = Math.Abs(aspectRatio - 4.0 / 3.0) < 0.1 && Settings.Instance.Stretch4By3;
-
-            // If the content is 4:3 and stretching is enabled, stretch it to 16:9 while preserving height
-            // Only modify output dimensions, not base dimensions (base = actual capture size)
-            if (is4by3)
-            {
-                // Calculate 16:9 width based on the current height for output only
-                outputWidth = (uint)(baseHeight * (16.0 / 9.0));
-                Log.Information($"Stretching 4:3 content to 16:9: {baseWidth}x{baseHeight} -> {outputWidth}x{outputHeight}");
-            }
-
-            // If content height exceeds max height setting, downscale proportionally
-            if (outputHeight > maxHeight)
-            {
-                double scale = (double)maxHeight / outputHeight;
-                outputWidth = (uint)(outputWidth * scale);
-                outputHeight = maxHeight;
-
-                // Round to nearest multiple of 4 (required by video encoders)
-                // Example: 1279 → 1280 instead of OBS rounding down to 1276
-                outputWidth = (uint)(Math.Round(outputWidth / 4.0) * 4);
-                outputHeight = (uint)(Math.Round(outputHeight / 4.0) * 4);
-
-                Log.Information($"Downscaling from {baseWidth}x{baseHeight} to {outputWidth}x{outputHeight} (max height: {maxHeight})");
-            }
-
-            CapHardwareH264Width(ref outputWidth, ref outputHeight, encoderId);
-
-            _currentBaseWidth = baseWidth;
-            _currentBaseHeight = baseHeight;
-            _currentOutputWidth = outputWidth;
-            _currentOutputHeight = outputHeight;
+            var layout = CaptureLayout.Resolve(eff, sourceWidth, sourceHeight);
+            _captureLayout = layout;
+            _currentOutputWidth = layout.OutputWidth;
+            _currentOutputHeight = layout.OutputHeight;
+            CapHardwareH264Width(ref _currentOutputWidth, ref _currentOutputHeight, GetActiveEncoderId(eff));
+            Log.Information("Video canvas {Mode} {Framing}: {Width}x{Height}, output {OutputWidth}x{OutputHeight}",
+                eff.CanvasMode, eff.VideoFraming, layout.Width, layout.Height, _currentOutputWidth, _currentOutputHeight);
 
             // Coming from a clean idle canvas there is nothing to flush, and the flush would wait out an idle frame
             if (!_videoIdle)
@@ -1288,9 +1245,9 @@ namespace Segra.Backend.Recorder
             // recording would otherwise leave the next SDR one in P010/PQ.
             Obs.SetVideo(v =>
             {
-                v.BaseResolution(baseWidth, baseHeight)
-                 .OutputResolution(outputWidth, outputHeight)
-                 .Fps(customFps ?? 60);
+                v.BaseResolution(layout.Width, layout.Height)
+                 .OutputResolution(_currentOutputWidth, _currentOutputHeight)
+                 .Fps((uint)eff.FrameRate);
 
                 if (_isHdrRecording)
                     v.Hdr();
@@ -1582,9 +1539,8 @@ namespace Segra.Backend.Recorder
             DisposeEncoders();
 
             // Configure video settings specifically for this recording/buffer
-            var displaySize = startManually ? GetSelectedDisplaySize() : null;
-            ResetVideoSettings(out _, customFps: (uint)eff.FrameRate, customOutputWidth: displaySize?.Width, customOutputHeight: displaySize?.Height,
-                customResolution: eff.Resolution, encoderId: GetActiveEncoderId(eff));
+            var displaySize = startManually && eff.CanvasMode == CanvasMode.Native ? GetSelectedDisplaySize() : null;
+            ResetVideoSettings(eff, displaySize?.Width ?? 0, displaySize?.Height ?? 0);
 
             _mainScene = new Scene("Recording Scene");
             Log.Information("Created recording scene");
@@ -1595,8 +1551,7 @@ namespace Segra.Backend.Recorder
                 Log.Information("Manual recording started - using display capture");
                 // The always-on buffer restarts often; a missing display shouldn't raise a modal each time
                 AddMonitorCapture(warnIfNotFound: !alwaysOn);
-                // Use base dimensions for bounds - scene canvas is at base resolution
-                _displayItem?.SetBounds(ObsBoundsType.ScaleInner, _currentBaseWidth, _currentBaseHeight).SetPosition(0, 0);
+                _captureLayout.Apply(_displayItem);
             }
 #if WINDOWS
             else
@@ -1619,24 +1574,16 @@ namespace Segra.Backend.Recorder
                     AddGameCapture(_captureWindowSpec, withHookTimeout: true);
 
                 // Try to get the window dimensions for the game
-                if (WindowUtils.GetWindowDimensionsByPreRecordingExeOrPid(out uint windowWidth, out uint windowHeight, cancel, waitForWindow: userInitiated))
+                if (WindowUtils.GetWindowDimensionsByPreRecordingExeOrPid(out uint windowWidth, out uint windowHeight,
+                        cancel, eff.CanvasMode, waitForWindow: userInitiated))
                 {
-                    ResetVideoSettings(
-                        out bool is4by3,
-                        customFps: (uint)eff.FrameRate,
-                        customOutputWidth: windowWidth,
-                        customOutputHeight: windowHeight,
-                        customResolution: eff.Resolution,
-                        encoderId: GetActiveEncoderId(eff)
-                    );
+                    if (eff.CanvasMode == CanvasMode.Native &&
+                        (windowWidth != _captureLayout.Width || windowHeight != _captureLayout.Height))
+                        ResetVideoSettings(eff, windowWidth, windowHeight);
 
-                    // Scene item bounds must use BASE dimensions (not output) because the scene canvas is at base resolution.
-                    // For 4:3 content: base is 4:3, output is 16:9 - OBS handles the stretch at the output level.
-                    // For non-4:3: base == output, ScaleInner ensures content scales with black bars if window shrinks.
-                    _captureBoundsType = is4by3 ? ObsBoundsType.Stretch : ObsBoundsType.ScaleInner;
-                    ApplyCaptureBounds(_gameCaptureItem);
-                    ApplyCaptureBounds(_windowCaptureItem);
-                    ApplyCaptureBounds(_displayItem);
+                    _captureLayout.Apply(_gameCaptureItem);
+                    _captureLayout.Apply(_windowCaptureItem);
+                    _captureLayout.Apply(_displayItem);
 
                     FollowGameMonitor(WindowUtils.TryGetPreRecordingWindowHandle());
                     WindowUtils.SetWaitingStatus("Starting encoder");
@@ -1660,7 +1607,7 @@ namespace Segra.Backend.Recorder
                 // Linux: graphics-hook game_capture does not exist; record the desktop via PipeWire.
                 Log.Information("Linux game recording - using desktop (PipeWire) capture");
                 AddMonitorCapture();
-                _displayItem?.SetBounds(ObsBoundsType.ScaleInner, _currentBaseWidth, _currentBaseHeight).SetPosition(0, 0);
+                _captureLayout.Apply(_displayItem);
             }
 
             if (!FitCanvasToPortalScreen(eff, cancel))
@@ -1692,25 +1639,6 @@ namespace Segra.Backend.Recorder
                 DisposeRecording();
                 return false;
             }
-
-#if WINDOWS
-            // The hook can report its real size after the window size was used, so redo the 4:3 check
-            if (Settings.Instance.Stretch4By3 && _captureBoundsType != ObsBoundsType.Stretch && GameCaptureSource?.IsHooked == true
-                && CapturedWindowWidth is uint hookedWidth && CapturedWindowHeight is uint hookedHeight && hookedHeight > 0
-                && Math.Abs((double)hookedWidth / hookedHeight - 4.0 / 3.0) < 0.1)
-            {
-                ResetVideoSettings(
-                    out bool hookedIs4by3,
-                    customFps: (uint)eff.FrameRate,
-                    customOutputWidth: hookedWidth,
-                    customOutputHeight: hookedHeight,
-                    customResolution: eff.Resolution,
-                    encoderId: GetActiveEncoderId(eff)
-                );
-                _captureBoundsType = hookedIs4by3 ? ObsBoundsType.Stretch : ObsBoundsType.ScaleInner;
-                ApplyCaptureBounds(_gameCaptureItem);
-            }
-#endif
 
             string encoderId = GetActiveEncoderId(eff)!;
             Log.Information($"Using encoder: {encoderId}{(_isHdrRecording ? " (HDR)" : "")}");
@@ -1797,7 +1725,7 @@ namespace Segra.Backend.Recorder
 
                 CapHardwareH264Width(ref _currentOutputWidth, ref _currentOutputHeight, GetActiveEncoderId(eff));
                 Obs.SetVideo(v => v
-                    .BaseResolution(_currentBaseWidth, _currentBaseHeight)
+                    .BaseResolution(_captureLayout.Width, _captureLayout.Height)
                     .OutputResolution(_currentOutputWidth, _currentOutputHeight)
                     .Fps((uint)eff.FrameRate)
                     .Sdr());
@@ -2386,7 +2314,7 @@ namespace Segra.Backend.Recorder
 #endif
 
 #if !WINDOWS
-        // The portal, not xrandr, decides which screen is shared, so size the canvas from the stream.
+        // The portal decides which screen is shared. Only Native takes the canvas size from the stream.
         // It has a size once a screen is picked (right away with a restore token), before any output starts.
         // Returns false when a stop or exit cancelled the start during the wait.
         private static bool FitCanvasToPortalScreen(EffectiveRecordingSettings eff, CancellationToken cancel)
@@ -2410,16 +2338,16 @@ namespace Segra.Backend.Recorder
             {
                 Log.Information(_portalFailed
                     ? "Screen sharing was declined or failed; recording without video"
-                    : $"No screen picked in the share dialog yet; recording at {_currentBaseWidth}x{_currentBaseHeight}");
+                    : $"No screen picked in the share dialog yet; recording at {_captureLayout.Width}x{_captureLayout.Height}");
                 return true;
             }
 
             // Saved now so a crash during the recording can't lose the pick
             SavePortalRestoreToken(source);
-            if (width == _currentBaseWidth && height == _currentBaseHeight) return true;
+            if (eff.CanvasMode != CanvasMode.Native || (width == _captureLayout.Width && height == _captureLayout.Height)) return true;
 
-            ResetVideoSettings(out _, customFps: (uint)eff.FrameRate, customOutputWidth: width, customOutputHeight: height, customResolution: eff.Resolution, encoderId: GetActiveEncoderId(eff));
-            _displayItem?.SetBounds(ObsBoundsType.ScaleInner, _currentBaseWidth, _currentBaseHeight).SetPosition(0, 0);
+            ResetVideoSettings(eff, width, height);
+            _captureLayout.Apply(_displayItem);
             Log.Information($"Canvas set to the shared screen's {width}x{height}");
             return true;
         }
@@ -3162,7 +3090,7 @@ namespace Segra.Backend.Recorder
             return System.Text.Json.JsonSerializer.Serialize(new object?[]
             {
                 s.Resolution, s.FrameRate, s.RateControl, s.Bitrate, s.MinBitrate, s.MaxBitrate, s.CrfValue, s.CqLevel,
-                s.Codec?.InternalEncoderId, s.EnableHdr, s.Stretch4By3, s.ReplayBufferDuration, s.ReplayBufferMaxSize,
+                s.Codec?.InternalEncoderId, s.EnableHdr, s.CanvasMode, s.VideoFraming, s.ReplayBufferDuration, s.ReplayBufferMaxSize,
                 s.InputDevices, s.OutputDevices, s.EnableSeparateAudioTracks, s.AudioOutputMode, s.AllowDesktopAudioFallback,
                 s.SelectedDisplay?.DeviceId, s.ContentFolder, AppState.Instance.Displays,
                 s.WebcamEnabled, s.WebcamDeviceId
@@ -3282,9 +3210,6 @@ namespace Segra.Backend.Recorder
                     AppState.Instance.Recording.IsUsingGameHook = true;
                     AppState.Instance.Recording.IsUsingWindowCapture = false;
                     _ = MessageService.SendStateToFrontend("Updated game hook");
-#if WINDOWS
-                    UpdateBoundsForLateHook();
-#endif
                 }
             }
             catch (Exception ex)
@@ -3878,28 +3803,6 @@ namespace Segra.Backend.Recorder
             }
         }
 
-        private static void ApplyCaptureBounds(SceneItem? item) =>
-            item?.SetBounds(_captureBoundsType, _currentBaseWidth, _currentBaseHeight).SetPosition(0, 0);
-
-#if WINDOWS
-        // The canvas can't be resized while recording, so a 4:3 hook on a 16:9 canvas is stretched by its bounds instead
-        private static void UpdateBoundsForLateHook()
-        {
-            if (!Settings.Instance.Stretch4By3 || _currentBaseHeight == 0
-                || Math.Abs((double)_currentBaseWidth / _currentBaseHeight - 16.0 / 9.0) > 0.1
-                || CapturedWindowWidth is not uint width || CapturedWindowHeight is not uint height || height == 0)
-                return;
-
-            var boundsType = Math.Abs((double)width / height - 4.0 / 3.0) < 0.1 ? ObsBoundsType.Stretch : ObsBoundsType.ScaleInner;
-            if (boundsType == _captureBoundsType)
-                return;
-
-            _captureBoundsType = boundsType;
-            ApplyCaptureBounds(_gameCaptureItem);
-            Log.Information($"Game hooked at {width}x{height} while recording, capture bounds set to {boundsType}");
-        }
-#endif
-
 #if WINDOWS
         private static void AddGameCapture(string windowSpec, bool withHookTimeout)
         {
@@ -4010,13 +3913,13 @@ namespace Segra.Backend.Recorder
             if (_displayItem == null)
             {
                 AddMonitorCapture(warnIfNotFound: false);
-                ApplyCaptureBounds(_displayItem);
+                _captureLayout.Apply(_displayItem);
                 FollowGameMonitor(gameWindow);
             }
             if (_windowCaptureItem == null)
             {
                 AddWindowCapture(_captureWindowSpec!);
-                ApplyCaptureBounds(_windowCaptureItem);
+                _captureLayout.Apply(_windowCaptureItem);
                 for (int i = 0; i < HookWaitMs / 50 && !_isWindowCaptureHooked && !_isWindowCaptureBlocked; i++)
                     Thread.Sleep(50);
             }
@@ -4035,7 +3938,7 @@ namespace Segra.Backend.Recorder
 
             // If the hook times out again, the next tab-in tries again
             AddGameCapture(_captureWindowSpec!, withHookTimeout: true);
-            ApplyCaptureBounds(_gameCaptureItem);
+            _captureLayout.Apply(_gameCaptureItem);
         }
 #endif
 

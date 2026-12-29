@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import DropdownSelect from '../DropdownSelect';
 import BitrateFields from './BitrateInput';
 import ReplayBufferFields from './ReplayBufferFields';
+import CaptureFramingFields from './CaptureFramingFields';
 import EncoderVendorIcon, { getEncoderVendor } from '../EncoderVendorIcon';
 import MonitorBrandIcon from '../MonitorBrandIcon';
 import { Settings as SettingsType, VideoQualityPreset, GpuVendor } from '../../Models/types';
@@ -442,20 +443,11 @@ export default function VideoSettingsSection({
       )}
 
       <div className="flex flex-col gap-3 mt-3">
-        <label className="flex items-center gap-3 cursor-pointer p-3 bg-base-200 rounded-lg border border-base-400">
-          <input
-            type="checkbox"
-            checked={settings.stretch4By3}
-            onChange={(e) => updateSettings({ stretch4By3: e.target.checked })}
-            className="checkbox checkbox-primary checkbox-sm"
-          />
-          <div>
-            <div className="font-semibold">Stretch 4:3 to 16:9</div>
-            <div className="text-sm opacity-70 mt-0.5">
-              Games running at a 4:3 resolution fill the whole video instead of getting black bars.
-            </div>
-          </div>
-        </label>
+        <CaptureFramingFields
+          settings={settings}
+          onCanvasChange={(canvasMode) => updateSettings({ canvasMode })}
+          onFramingChange={(videoFraming) => updateSettings({ videoFraming })}
+        />
 
         {/* Only shown when at least one display is in HDR mode */}
         {hasHdrDisplay && (

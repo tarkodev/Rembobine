@@ -866,10 +866,17 @@ namespace Segra.Backend.Core
                 hasChanges = true;
             }
 
-            if (settings.Stretch4By3 != updatedSettings.Stretch4By3)
+            if (settings.CanvasMode != updatedSettings.CanvasMode)
             {
-                Log.Information($"Stretch4By3 changed from '{settings.Stretch4By3}' to '{updatedSettings.Stretch4By3}'");
-                settings.Stretch4By3 = updatedSettings.Stretch4By3;
+                Log.Information("Canvas mode changed to {Mode}", updatedSettings.CanvasMode);
+                settings.CanvasMode = updatedSettings.CanvasMode;
+                hasChanges = true;
+            }
+
+            if (settings.VideoFraming != updatedSettings.VideoFraming)
+            {
+                Log.Information("Video framing changed to {Framing}", updatedSettings.VideoFraming);
+                settings.VideoFraming = updatedSettings.VideoFraming;
                 hasChanges = true;
             }
 

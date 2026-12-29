@@ -344,7 +344,7 @@ namespace Segra.Backend.App
                 lines.Add($"Codec: {s.Codec.FriendlyName} (id={s.Codec.InternalEncoderId}, hw={s.Codec.IsHardwareEncoder})");
             else
                 lines.Add("Codec: <null>");
-            lines.Add($"Resolution: {s.Resolution} @ {s.FrameRate} fps (stretch4By3={s.Stretch4By3})");
+            lines.Add($"Resolution: {s.Resolution} @ {s.FrameRate} fps (canvas={s.CanvasMode}, framing={s.VideoFraming})");
             lines.Add($"Bitrate: {s.Bitrate} Mbps (min={s.MinBitrate}, max={s.MaxBitrate})");
             lines.Add($"Rate control: {s.RateControl} (CRF={s.CrfValue}, CQ={s.CqLevel})");
             lines.Add($"Video quality preset: {s.VideoQualityPreset}");

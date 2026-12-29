@@ -3,6 +3,8 @@ import type { HoverIntentHandlers } from '../Hooks/useHoverIntent';
 export type ContentType = 'Session' | 'Buffer' | 'Clip' | 'Highlight';
 
 export type RecordingMode = 'Session' | 'Buffer' | 'Hybrid';
+export type CanvasMode = 'Dynamic' | 'Native';
+export type VideoFraming = 'Fit' | 'Fill' | 'Stretch';
 export type RecordingSoundMode = 'Off' | 'ManualOnly' | 'ManualAndAutomatic';
 
 export type AudioOutputMode = 'All' | 'GameOnly' | 'GameAndDiscord';
@@ -305,6 +307,8 @@ export interface GameSetting {
   customIcon: string | null; // base64 PNG extracted from the exe (custom games)
   record: boolean | null; // null follows autoRecordGames
   qualityOverride: GameQualityOverride | null;
+  canvasModeOverride: CanvasMode | null;
+  videoFramingOverride: VideoFraming | null;
   recordingModeOverride: GameRecordingModeOverride | null;
   discardSessionsWithoutBookmarksOverride: boolean | null;
   enableHdrOverride: boolean | null;
@@ -419,7 +423,8 @@ export interface RunningApp {
 export interface Settings {
   resolution: '720p' | '1080p' | '1440p' | '4K';
   frameRate: number;
-  stretch4By3: boolean;
+  canvasMode: CanvasMode;
+  videoFraming: VideoFraming;
   enableHdr: boolean; // When false, recordings are always SDR even on an HDR display
   gpuPriority: GpuPriority;
   rateControl: string;
@@ -556,7 +561,8 @@ export const initialState: State = {
 export const initialSettings: Settings = {
   resolution: '720p',
   frameRate: 30,
-  stretch4By3: true,
+  canvasMode: 'Dynamic',
+  videoFraming: 'Fit',
   enableHdr: true,
   gpuPriority: 'Realtime',
   rateControl: 'VBR',

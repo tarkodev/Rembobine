@@ -18,6 +18,7 @@ import DropdownSelect from '../DropdownSelect';
 import RangeSlider from '../RangeSlider';
 import BitrateFields from './BitrateInput';
 import ReplayBufferFields from './ReplayBufferFields';
+import CaptureFramingFields from './CaptureFramingFields';
 import { useDeleteConfirmation } from '../../Hooks/useDeleteConfirmation';
 
 import GameIcon from '../GameIcon';
@@ -49,8 +50,9 @@ const DEFAULT_SUMMARY = 'Default settings';
 
 // Short line listing what a game overrides, shown on its card
 function overridesSummary(g: GameSetting, maxDisplayHeight: number): string {
-  if (g.record === false) return 'Not recorded';
-  const parts: string[] = g.record === true ? ['Always'] : [];
+  const parts: string[] = g.record === false ? ['Manual'] : g.record === true ? ['Always'] : [];
+  if (g.canvasModeOverride) parts.push(g.canvasModeOverride);
+  if (g.videoFramingOverride) parts.push(g.videoFramingOverride);
   const q = g.qualityOverride;
   if (q) {
     parts.push(
@@ -307,6 +309,8 @@ export default function GameDetectionSection() {
       customIcon: null,
       record: true,
       qualityOverride: null,
+      canvasModeOverride: null,
+      videoFramingOverride: null,
       recordingModeOverride: null,
       discardSessionsWithoutBookmarksOverride: null,
       enableHdrOverride: null,
@@ -330,6 +334,8 @@ export default function GameDetectionSection() {
             customIcon: game.customIcon,
             record: true,
             qualityOverride: null,
+            canvasModeOverride: null,
+            videoFramingOverride: null,
             recordingModeOverride: null,
             discardSessionsWithoutBookmarksOverride: null,
             enableHdrOverride: null,
@@ -361,6 +367,9 @@ export default function GameDetectionSection() {
   return (
     <div className="p-4 bg-base-300 rounded-lg shadow-md border border-base-400">
       <h2 className="text-xl font-semibold mb-2">Game Recording &amp; Overrides</h2>
+      {appState.recording && (
+        <p className="text-xs text-warning mb-2">Changes apply to the next recording.</p>
+      )}
       <p className="text-sm opacity-70 mb-4">
         Games you record show up here automatically. Pick one to change its recording settings or
         whether it gets recorded. Add a game below only if Rembobine doesn&apos;t record it on its
@@ -592,6 +601,15 @@ function GamePanel({
           ))}
         </div>
       </div>
+
+      <CaptureFramingFields
+        settings={settings}
+        game={game}
+        onCanvasChange={(canvasModeOverride) => onUpdate({ canvasModeOverride })}
+        onFramingChange={(videoFramingOverride) => onUpdate({ videoFramingOverride })}
+        onResetCanvas={() => onUpdate({ canvasModeOverride: null })}
+        onResetFraming={() => onUpdate({ videoFramingOverride: null })}
+      />
 
       {/* Recording quality override */}
       <OverrideSection

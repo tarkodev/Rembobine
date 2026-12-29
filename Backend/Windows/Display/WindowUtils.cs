@@ -176,19 +176,11 @@ namespace Segra.Backend.Windows.Display
             return apps.Values.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         }
 
-        public static bool GetWindowDimensionsByPreRecordingExeOrPid(out uint width, out uint height, CancellationToken cancel, bool waitForWindow = true)
+        public static bool GetWindowDimensionsByPreRecordingExeOrPid(out uint width, out uint height,
+            CancellationToken cancel, CanvasMode canvasMode, bool waitForWindow = true)
         {
             width = 0;
             height = 0;
-
-            // Check for captured dimensions first - these are the most accurate and don't require window handle lookup
-            if (OBSService.CapturedWindowWidth.HasValue && OBSService.CapturedWindowHeight.HasValue)
-            {
-                width = OBSService.CapturedWindowWidth.Value;
-                height = OBSService.CapturedWindowHeight.Value;
-                Log.Information($"Using captured window dimensions from OBS logs: {width}x{height}");
-                return true;
-            }
 
             // An auto-start already had a window. If it disappeared between
             // discovery and setup, return to the process scan without holding OBS.
@@ -211,11 +203,12 @@ namespace Segra.Backend.Windows.Display
                 string? executableFileName = preRecording.Exe;
                 if (attempt == 1) Log.Information("Waiting for a game window for {Exe}", executableFileName);
 
-                // Check for captured dimensions on each attempt
-                if (OBSService.CapturedWindowWidth.HasValue && OBSService.CapturedWindowHeight.HasValue)
+                // Dynamic needs a current, usable window, not dimensions from an earlier hook.
+                if (canvasMode == CanvasMode.Native && OBSService.CapturedWindowWidth is uint capturedWidth &&
+                    OBSService.CapturedWindowHeight is uint capturedHeight)
                 {
-                    width = OBSService.CapturedWindowWidth.Value;
-                    height = OBSService.CapturedWindowHeight.Value;
+                    width = capturedWidth;
+                    height = capturedHeight;
                     Log.Information($"Using captured window dimensions from OBS logs: {width}x{height}");
                     return true;
                 }
@@ -226,7 +219,8 @@ namespace Segra.Backend.Windows.Display
                 {
                     TrackPreRecordingWindowPid(targetWindow);
                     SetWaitingStatus("Checking window");
-                    return GetWindowDimensionsByWindowHandle(targetWindow, executableFileName, attempt, cancel, waitForWindow, out width, out height);
+                    return GetWindowDimensionsByWindowHandle(targetWindow, executableFileName, attempt, cancel,
+                        canvasMode, waitForWindow, out width, out height);
                 }
 
                 if (attempt < maxAttempts)
@@ -730,7 +724,24 @@ namespace Segra.Backend.Windows.Display
             return changedCells >= grid * grid / 4;
         }
 
-        private static bool GetWindowDimensionsByWindowHandle(IntPtr windowHandle, string? executableFileName, int windowHandleAttempts, CancellationToken cancel, bool waitForWindow, out uint width, out uint height)
+        // Give a newly launched splash a short chance to hand off to the game.
+        // Resizing never restarts this grace period. A normal window can start immediately.
+        internal static int DynamicStartupDelayMs(string? exePath, uint height, bool processStartedLongAgo)
+        {
+            if (processStartedLongAgo) return 0;
+            string name = Path.GetFileNameWithoutExtension(exePath) ?? "";
+            if (name.EndsWith("Launcher", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith("_EAC_EOS", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith("_EAC", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith("_BE", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("start_protected_game", StringComparison.OrdinalIgnoreCase))
+                return 15000;
+            return height <= 480 ? 2000 : 0;
+        }
+
+        private static bool GetWindowDimensionsByWindowHandle(IntPtr windowHandle, string? executableFileName,
+            int windowHandleAttempts, CancellationToken cancel, CanvasMode canvasMode, bool waitForWindow,
+            out uint width, out uint height)
         {
             width = 0;
             height = 0;
@@ -748,6 +759,7 @@ namespace Segra.Backend.Windows.Display
             // resizing (loading splashes, intro cinematics, etc) so we can confirm with far fewer
             // stability ticks instead of waiting the full 30s.
             bool processStartedLongAgo = ProcessStartedLongAgo(windowHandle);
+            long windowFoundAt = Environment.TickCount64;
 
             while (stableWindowDimensionsAttempt < maxStableWindowDimensionsAttempts)
             {
@@ -758,7 +770,8 @@ namespace Segra.Backend.Windows.Display
 
                 // A launcher (e.g. BattlEye) can hand off to the real game exe mid-wait,
                 // so re-resolve the window when the pre-recording exe changes
-                string? latestExe = AppState.Instance.PreRecording?.Exe;
+                if (AppState.Instance.PreRecording is not { } pending) return false;
+                string? latestExe = pending.Exe;
                 if (!string.IsNullOrEmpty(latestExe) && !string.IsNullOrEmpty(executableFileName)
                     && !string.Equals(Path.GetFileName(latestExe), Path.GetFileName(executableFileName), StringComparison.OrdinalIgnoreCase))
                 {
@@ -773,11 +786,9 @@ namespace Segra.Backend.Windows.Display
                 }
 
                 // Check if OBS captured dimensions are available and match display size
-                if (OBSService.CapturedWindowWidth.HasValue && OBSService.CapturedWindowHeight.HasValue)
+                if (canvasMode == CanvasMode.Native && OBSService.CapturedWindowWidth is uint capturedWidth &&
+                    OBSService.CapturedWindowHeight is uint capturedHeight)
                 {
-                    uint capturedWidth = OBSService.CapturedWindowWidth.Value;
-                    uint capturedHeight = OBSService.CapturedWindowHeight.Value;
-
                     SettingsService.GetPrimaryMonitorResolution(out uint displayWidth, out uint displayHeight);
 
                     if (capturedWidth == displayWidth && capturedHeight == displayHeight)
@@ -800,9 +811,16 @@ namespace Segra.Backend.Windows.Display
                     }
                     TrackPreRecordingWindowPid(windowHandle);
                     processStartedLongAgo = ProcessStartedLongAgo(windowHandle);
+                    windowFoundAt = Environment.TickCount64;
                 }
 
-                if (!waitForWindow && !IsUsableGameWindow(windowHandle)) return false;
+                if ((canvasMode == CanvasMode.Dynamic || !waitForWindow) && !IsUsableGameWindow(windowHandle))
+                {
+                    if (!waitForWindow) return false;
+                    windowHandle = IntPtr.Zero;
+                    cancel.WaitHandle.WaitOne(1000);
+                    continue;
+                }
                 if (!GetClientRect(windowHandle, out RECT rect))
                 {
                     Log.Warning($"Failed to get client rect for window handle {windowHandle}");
@@ -826,6 +844,20 @@ namespace Segra.Backend.Windows.Display
                 // Segra is per-monitor DPI aware, so this is already the window's size in physical pixels
                 width = (uint)rect.Width;
                 height = (uint)rect.Height;
+
+                if (canvasMode == CanvasMode.Dynamic)
+                {
+                    int graceMs = DynamicStartupDelayMs(executableFileName, height, processStartedLongAgo);
+                    long remainingMs = windowFoundAt + graceMs - Environment.TickCount64;
+                    if (remainingMs > 0)
+                    {
+                        cancel.WaitHandle.WaitOne((int)Math.Min(remainingMs, 500));
+                        continue;
+                    }
+                    if (cancel.IsCancellationRequested || width <= 100 || height <= 100) return false;
+                    Log.Information("Dynamic canvas ready for game window {Width}x{Height}", width, height);
+                    return true;
+                }
 
                 // Check if dimensions match a display (fullscreen) - needs fewer stability checks.
                 // Allow a small pixel tolerance so off-by-one dimensions (e.g. 2560x1441 vs 2560x1440) still count.

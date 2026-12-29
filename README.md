@@ -99,6 +99,12 @@ focused on gameplay screenshots and more control over recording and playback.
 
 ### Recording, storage, and online settings
 
+- [x] Set **Video size** and **Framing** in **Settings → Recording → Video Settings**. Each game in
+  **Settings → Games** can inherit or override either choice independently. Changes apply at the next recording.
+  **Dynamic** starts when the game window is ready and adapts to resizing inside a fixed 16:9 video.
+  **Native** waits for the initial window size and limits the output height to the selected resolution.
+  **Fit** keeps the entire image with bars if needed, **Fill** crops the edges, and **Stretch** changes the proportions.
+  New and upgraded profiles start with **Dynamic + Fit**. For stretched 4:3 recordings, select **Dynamic + Stretch** for that game.
 - [x] Offer **Display Game** above **Display Capture** when an eligible game is running and the recorder is idle.
   After a manual stop, automatic recording stays paused until the game exits. **Display Game** can restart it sooner.
 - [x] Create recording folders when media is first written.

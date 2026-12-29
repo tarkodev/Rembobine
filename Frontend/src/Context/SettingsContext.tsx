@@ -37,6 +37,7 @@ export function SettingsProvider({ children }: SettingsProviderProps) {
       const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (!raw) return null;
       const { airplaneMode, ...cached } = JSON.parse(raw);
+      delete cached.stretch4By3;
       return {
         ...initialSettings,
         loadGameArtwork: airplaneMode !== true,

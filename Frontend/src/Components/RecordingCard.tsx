@@ -108,6 +108,8 @@ const RecordingCard: React.FC<RecordingCardProps> = ({ recording, preRecording }
             customIcon: null,
             record: false,
             qualityOverride: null,
+            canvasModeOverride: null,
+            videoFramingOverride: null,
             recordingModeOverride: null,
             discardSessionsWithoutBookmarksOverride: null,
             enableHdrOverride: null,

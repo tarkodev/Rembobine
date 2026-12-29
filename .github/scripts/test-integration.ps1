@@ -52,7 +52,7 @@ try {
     dotnet build Segra.csproj --no-restore -c Release -f net10.0 -v:q
     dotnet publish Segra.csproj --no-restore -c Release -f net10.0-windows10.0.19041.0 -r win-x64 --self-contained -o $output -p:RembobineRevision=$revision -v:q
     $dll = Join-Path $output 'Rembobine.dll'
-    foreach ($test in 'long-session','clip-recording-time','media-safety','legacy-rembobine-profile','library-sync') {
+    foreach ($test in 'capture-framing','long-session','clip-recording-time','media-safety','legacy-rembobine-profile','library-sync') {
         Write-Host "Testing $test"
         pwsh -NoLogo -NoProfile -File (Join-Path $PSScriptRoot "test-$test.ps1") -AssemblyPath $dll
     }

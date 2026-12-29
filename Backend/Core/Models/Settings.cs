@@ -60,7 +60,6 @@ namespace Segra.Backend.Core.Models
         private string _cacheFolder = Shared.FolderNames.AppDataFolder;
         private string _resolution = "1440p";
         private int _frameRate = 60;
-        private bool _stretch4By3 = true;
         private bool _enableHdr = true;
         private GpuPriority _gpuPriority = GpuPriority.Realtime;
         private int _bitrate = 50;
@@ -256,15 +255,13 @@ namespace Segra.Backend.Core.Models
             }
         }
 
-        [JsonPropertyName("stretch4By3")]
-        public bool Stretch4By3
-        {
-            get => _stretch4By3;
-            set
-            {
-                _stretch4By3 = value;
-            }
-        }
+        // The old stretch4By3 flag applied only to 4:3 and defaulted to true.
+        // Never translate it into stretching every recording on upgrade.
+        [JsonPropertyName("canvasMode")]
+        public CanvasMode CanvasMode { get; set; } = CanvasMode.Dynamic;
+
+        [JsonPropertyName("videoFraming")]
+        public VideoFraming VideoFraming { get; set; } = VideoFraming.Fit;
 
         // When false, recordings are always SDR even if the captured display is in HDR mode
         [JsonPropertyName("enableHdr")]
@@ -1927,6 +1924,21 @@ namespace Segra.Backend.Core.Models
         }
     }
 
+    [JsonConverter(typeof(JsonStringEnumConverter<CanvasMode>))]
+    public enum CanvasMode
+    {
+        Dynamic,
+        Native
+    }
+
+    [JsonConverter(typeof(JsonStringEnumConverter<VideoFraming>))]
+    public enum VideoFraming
+    {
+        Fit,
+        Fill,
+        Stretch
+    }
+
     [JsonConverter(typeof(JsonStringEnumConverter<RecordingMode>))]
     public enum RecordingMode
     {
@@ -2053,6 +2065,12 @@ namespace Segra.Backend.Core.Models
 
         [JsonPropertyName("qualityOverride")]
         public GameQualityOverride? QualityOverride { get; set; }
+
+        [JsonPropertyName("canvasModeOverride")]
+        public CanvasMode? CanvasModeOverride { get; set; }
+
+        [JsonPropertyName("videoFramingOverride")]
+        public VideoFraming? VideoFramingOverride { get; set; }
 
         [JsonPropertyName("recordingModeOverride")]
         public GameRecordingModeOverride? RecordingModeOverride { get; set; }

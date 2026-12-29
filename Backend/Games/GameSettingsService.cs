@@ -9,6 +9,8 @@ namespace Segra.Backend.Games
     public class EffectiveRecordingSettings
     {
         public string Resolution { get; set; } = "1080p";
+        public CanvasMode CanvasMode { get; set; } = CanvasMode.Dynamic;
+        public VideoFraming VideoFraming { get; set; } = VideoFraming.Fit;
         public int FrameRate { get; set; } = 60;
         public string RateControl { get; set; } = "VBR";
         public int CrfValue { get; set; } = 23;
@@ -115,6 +117,8 @@ namespace Segra.Backend.Games
             var eff = new EffectiveRecordingSettings
             {
                 Resolution = s.Resolution,
+                CanvasMode = s.CanvasMode,
+                VideoFraming = s.VideoFraming,
                 FrameRate = s.FrameRate,
                 RateControl = s.RateControl,
                 CrfValue = s.CrfValue,
@@ -135,6 +139,8 @@ namespace Segra.Backend.Games
             if (match == null) return eff;
 
             ApplyQualityOverride(eff, match.QualityOverride);
+            eff.CanvasMode = match.CanvasModeOverride ?? eff.CanvasMode;
+            eff.VideoFraming = match.VideoFramingOverride ?? eff.VideoFraming;
 
             if (match.RecordingModeOverride != null)
             {
