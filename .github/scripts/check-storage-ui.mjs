@@ -21,11 +21,21 @@ export async function checkStorageUi(page) {
   const limit = page.getByRole("spinbutton", { name: "Storage limit in GiB" });
   await auto.waitFor();
   assert.equal(await auto.isChecked(),true);
+  const sessions = bytes => receive("State", { contentFolderUsage: {
+    sessionsBytes:bytes, replayBuffersBytes:0, clipsBytes:0, highlightsBytes:0, otherBytes:0
+  }});
+  await page.getByText("20% over limit",{exact:true}).waitFor();
+  await sessions(100*1024**3);
+  await page.getByText("100%",{exact:true}).waitFor();
+  await sessions(100*1024**3+1);
+  await page.getByText("<1% over limit",{exact:true}).waitFor();
+  await sessions(120*1024**3);
   await warn.check();
   await limit.fill("90");
   await limit.press("Tab");
   await page.waitForFunction(() => window.testMessages.some(m => m.Method === "UpdateSettings" && m.Parameters.storageLimit === 90 && m.Parameters.storageLimitAction === "Warn"));
   await stop.check();
+  await page.getByText("33% over limit",{exact:true}).waitFor();
   assert.equal((await calls("PreviewQuota")).length,0);
   assert.equal((await calls("UpdateSettings")).at(-1).storageLimitAction, "Stop");
   const unlimited = page.locator('input[name="unlimitedStorage"]');
@@ -40,7 +50,17 @@ export async function checkStorageUi(page) {
   assert.equal(preview.limitGb,90);
   assert.equal(await button("Apply Limit").isDisabled(),true);
   await receive("QuotaPreview",{requestId:preview.requestId,plan});
-  await dialog.getByText(/could be permanently deleted/).waitFor();
+  await dialog.getByText(/No recordings are eligible/).waitFor();
+  await dialog.getByText(/No recordings will be deleted/).waitFor();
+  assert.equal(await dialog.getByText(/permanently delete/).count(),0);
+  assert.equal(await button("Apply Limit").isDisabled(),true);
+  await button("Retry").click();
+  await dialog.getByText("Checking eligible recordings…").waitFor();
+  const retry = (await calls("PreviewQuota")).at(-1);
+  const partial = {id:"partial",name:"Would not help",game:"Game",createdAt:"2026-01-01",size:10*1024**3,total:10*1024**3,bookmarks:1};
+  await receive("QuotaPreview",{requestId:retry.requestId,plan:{...plan,freed:partial.size,affected:[partial]}});
+  await dialog.getByText(/still be 20\.00 GiB over/).waitFor();
+  assert.equal(await dialog.getByRole("listitem").count(),0);
   assert.equal(await button("Apply Limit").isDisabled(),true);
   await button("Cancel").click();
   await dialog.waitFor({state:"hidden"});
@@ -59,6 +79,8 @@ export async function checkStorageUi(page) {
   const possible = {...plan, freed:plan.required, affected};
   await receive("QuotaPreview",{requestId:third.requestId,plan:possible});
   await dialog.getByText(/affected recordings changed/).waitFor();
+  await dialog.getByText("1 recording",{exact:true}).waitFor();
+  await dialog.getByText(/bypassing Trash/).waitFor();
   assert.equal(await stop.isChecked(),true);
   await button("Apply Limit").click();
   await dialog.getByText("Checking eligible recordings…").waitFor();

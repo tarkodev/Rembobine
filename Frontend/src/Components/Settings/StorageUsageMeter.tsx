@@ -69,6 +69,7 @@ export default function StorageUsageMeter({
 
   const isOverLimit = !unlimited && storageLimitGb > 0 && countedGb > storageLimitGb;
   const usedPercent = storageLimitGb > 0 ? (countedGb / storageLimitGb) * 100 : 0;
+  const excessPercent = Math.round(usedPercent - 100);
 
   // Without a limit, recordings can grow into whatever is free on the drive
   const freeGb = unlimited ? driveFreeGb : Math.max(0, storageLimitGb - countedGb);
@@ -101,7 +102,9 @@ export default function StorageUsageMeter({
             {isOverLimit && <AlertTriangle size={13} className="mr-1 inline-block align-[-2px]" />}
             {unlimited
               ? 'No limit'
-              : `${Math.round(usedPercent)}%${isOverLimit ? ' over limit' : ''}`}
+              : isOverLimit
+                ? `${excessPercent || '<1'}% over limit`
+                : `${Math.round(usedPercent)}%`}
           </span>
         </span>
       </div>
