@@ -333,17 +333,15 @@ namespace Segra.Backend.Windows.Storage
             try
             {
                 string root = quota.Folder;
-                bool includeReplays = !quota.ExcludeReplays;
                 bool Enabled() => StorageQuota.Current == quota && ReferenceEquals(recording, AppState.Instance.Recording)
-                    && recording.EndTime == null;
+                    && recording.EndTime == null && recording.CurrentFile.Path == activeFilePath;
                 long? available = GetContentDriveFreeBytes();
                 if (available == null || !Directory.Exists(root) || !Enabled()) return false;
                 if (available >= thresholdBytes) return true;
                 targetFreeBytes = Math.Max(thresholdBytes, targetFreeBytes);
-                var candidates = GetDeletionCandidates(root, activeFilePath, includeReplays);
-                if (candidates.Sum(f => f.Length) < thresholdBytes - available.Value) return false;
-                await DeleteOldestContent(candidates, targetFreeBytes - available.Value,
-                    () => Enabled() && GetContentDriveFreeBytes() < targetFreeBytes);
+                var plan = PlanRemovals(quota, thresholdBytes - available.Value, targetFreeBytes - available.Value, activeFilePath);
+                await ApplyCleanupPlan(quota, plan, removed => Enabled()
+                    ? DriveShortfall(thresholdBytes, targetFreeBytes, GetContentDriveFreeBytes(), removed) : null);
                 return GetContentDriveFreeBytes() >= thresholdBytes;
             }
             finally { _autoDeleteLock.Release(); }
@@ -393,34 +391,13 @@ namespace Segra.Backend.Windows.Storage
             await SettingsService.LoadContentFromFolderIntoState(true);
         }
 
-        private static async Task<long> DeleteOldestContent(List<FileInfo> deletionCandidates, long spaceToFreeBytes, Func<bool>? canContinue = null)
+        // The extra headroom is a target for a real emergency. If another
+        // operation resolved the shortage during a wait, cancel the plan.
+        // Zero means our own removals reached the minimum, null means stop.
+        private static long? DriveShortfall(long minimum, long target, long? available, long removed)
         {
-            long freed = 0;
-            int deleted = 0;
-            var index = CleanupIndex();
-            foreach (var file in deletionCandidates)
-            {
-                if (freed >= spaceToFreeBytes || canContinue?.Invoke() == false) break;
-                if (!index.TryGetValue(VideoAccess.Key(file.FullName), out var item)) continue;
-                bool Allowed() => canContinue?.Invoke() != false && Eligible(item) &&
-                    (item.Type == Content.ContentType.Session || (item.Type == Content.ContentType.Buffer && !Settings.Instance.ExcludeReplayBufferFromStorageLimit));
-                try
-                {
-                    file.Refresh();
-                    if (!file.Exists || !Allowed()) continue;
-                    long size = file.Length;
-                    string? camera = item.Webcam?.FilePath;
-                    long cameraBytes = File.Exists(camera) ? new FileInfo(camera).Length : 0;
-                    if (!await ContentService.RemoveVideo(item.FilePath, item.Type, item.Id, item.LibraryFileIdentity, Allowed)) continue;
-                    deleted++;
-                    if (!File.Exists(file.FullName)) freed += size;
-                    if (!File.Exists(camera)) freed += cameraBytes;
-                }
-                catch (Exception ex) { Log.Warning(ex, "Could not remove recording {Id}", item.Id); }
-            }
-            if (deleted > 0) await RefreshAfterCleanup();
-            Log.Information("Quota cleanup removed {Count} files, {Freed} bytes of {Requested} requested", deleted, freed, spaceToFreeBytes);
-            return freed;
+            if (available is not long free || free >= target || free - removed >= minimum) return null;
+            return Math.Max(0, minimum - free);
         }
 
         private sealed record CleanupItem(Content Video, string Path, string Identity, long Size, DateTime WriteUtc,
@@ -464,13 +441,18 @@ namespace Segra.Backend.Windows.Storage
         private static CleanupPlan PlanCleanup(StorageQuota quota, long usage)
         {
             long required = Math.Max(0, usage - quota.Bytes);
+            return PlanRemovals(quota, required, required, null);
+        }
+
+        private static CleanupPlan PlanRemovals(StorageQuota quota, long required, long target, string? activeFilePath)
+        {
             long freed = 0;
             var items = new List<CleanupItem>();
             if (required == 0) return new(required, freed, items);
             var index = CleanupIndex();
-            foreach (var file in GetDeletionCandidates(quota.Folder, includeReplayBuffers: !quota.ExcludeReplays))
+            foreach (var file in GetDeletionCandidates(quota.Folder, activeFilePath, !quota.ExcludeReplays))
             {
-                if (freed >= required) break;
+                if (freed >= target) break;
                 if (!index.TryGetValue(VideoAccess.Key(file.FullName), out var c) || InspectCandidate(c) is not { } item) continue;
                 items.Add(item);
                 freed += item.Bytes;
@@ -478,14 +460,15 @@ namespace Segra.Backend.Windows.Storage
             return new(required, freed, items);
         }
 
-        private static async Task ApplyCleanupPlan(StorageQuota quota, CleanupPlan plan)
+        private static async Task ApplyCleanupPlan(StorageQuota quota, CleanupPlan plan, Func<long, long?>? driveShortfall = null)
         {
             if (plan.Freed < plan.Required)
             {
-                Log.Warning("Quota needs {Required} bytes, only {Freed} eligible. Keeping all recordings", plan.Required, plan.Freed);
+                Log.Warning("Cleanup needs {Required} bytes, only {Freed} eligible. Keeping all recordings", plan.Required, plan.Freed);
                 return;
             }
-            int deleted = 0;
+            long removed = 0;
+            bool changed = false;
             try
             {
                 for (int i = 0; i < plan.Items.Count; i++)
@@ -496,26 +479,40 @@ namespace Segra.Backend.Windows.Storage
                     bool StillNeeded()
                     {
                         if (StorageQuota.Current != quota) return false;
-                        long required = quota.Measure() - quota.Bytes;
-                        if (required <= 0) return false;
+                        long required;
+                        if (driveShortfall != null)
+                        {
+                            if (driveShortfall(removed) is not long missing) return false;
+                            required = missing;
+                        }
+                        else
+                        {
+                            required = quota.Measure() - quota.Bytes;
+                            if (required <= 0) return false;
+                        }
                         var index = CleanupIndex();
-                        for (int j = i; j < plan.Items.Count && required > 0; j++)
+                        for (int j = i; j < plan.Items.Count && (j == i || required > 0); j++)
                         {
                             var expected = plan.Items[j];
                             if (!index.TryGetValue(VideoAccess.Key(expected.Path), out var video)
                                 || InspectCandidate(video, reserved: j == i) != expected) return false;
                             required -= expected.Bytes;
                         }
-                        return required <= 0 && StorageQuota.Current == quota;
+                        if (required > 0 || StorageQuota.Current != quota) return false;
+                        // Checking the remaining recordings may itself take time.
+                        // Recheck the live drive and session before unlinking.
+                        return driveShortfall == null || driveShortfall(removed) != null;
                     }
                     if (StorageQuota.Current != quota || !await ContentService.RemoveVideo(item.Path,
                         item.Video.Type, item.Video.Id, item.Identity, StillNeeded)) break;
-                    deleted++;
+                    changed = true;
+                    if (!File.Exists(item.Path)) removed += item.Size;
+                    if (!File.Exists(item.CameraPath)) removed += item.CameraSize;
                 }
             }
             finally
             {
-                if (deleted > 0) await RefreshAfterCleanup();
+                if (changed) await RefreshAfterCleanup();
             }
         }
 

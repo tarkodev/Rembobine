@@ -75,11 +75,15 @@ try {
             throw 'The batch did not report the precise, retryable partial failure'
         }
         [void]$retryType.GetMethod('Respond',$flags).Invoke($null,@($blocked[0].Token,$true)).GetAwaiter().GetResult()
-        $list = [Collections.Generic.List[IO.FileInfo]]::new()
-        $list.Add([IO.FileInfo]::new($keep.Path))
-        $freed = $storage.GetMethod('DeleteOldestContent',$flags).Invoke($null,@($list,[long]1,$null)).GetAwaiter().GetResult()
-        if ($freed -ne 0) { throw 'A locked recording was counted as free space' }
+        $currentQuota = (Get-BackendType 'Windows.Storage.StorageQuota').GetProperty('Current',$flags).GetValue($null)
+        $planRemovals = $storage.GetMethod('PlanRemovals',$flags)
+        $guarded = $planRemovals.Invoke($null,@($currentQuota,1L,1L,$null))
+        if ($guarded.Freed -ne 0 -or $guarded.Items.Count) { throw 'A locked recording was counted as free space' }
     } finally { $handle.Dispose() }
+    $released = $planRemovals.Invoke($null,@($currentQuota,1L,1L,$null))
+    if ($released.Freed -ne (Get-Item -LiteralPath $keep.Path).Length -or $released.Items.Count -ne 1) {
+        throw 'A released recording did not become eligible for cleanup'
+    }
 
     $lock = [IO.File]::Open($keep.Metadata, 'Open', 'Read', 'Read')
     try {
@@ -167,15 +171,22 @@ try {
     $id = $files::CreateMetadataFile($long,$session,'Example').GetAwaiter().GetResult()
     $digest = (Get-FileHash -LiteralPath $long).Hash
     $trash = Get-BackendType 'Media.MediaTrash'
+    $decoding = $files.GetField('WaveformProgress',$flags).GetValue($null)
     foreach ($action in 'Rembobine','Permanent') {
         $settings.ManualDeleteMode = $action
         $wave = $files::CreateWaveformFile($long,$session,$id)
-        $timeout = [datetime]::UtcNow.AddSeconds(4)
+        # Wait for actual decoded samples. An exclusive open in the test
+        # itself can prevent FFmpeg from opening its input on Windows.
+        $timeout = [datetime]::UtcNow.AddSeconds(10)
+        $running = $false
         while (!$wave.IsCompleted -and [datetime]::UtcNow -lt $timeout) {
-            try { [IO.File]::Open($long,'Open','Read','None').Dispose() } catch [IO.IOException] { break }
+            foreach ($job in $decoding.GetEnumerator()) {
+                if ($job.Key.Item2 -eq $id -and $job.Value -gt 0 -and $job.Value -lt 99) { $running = $true; break }
+            }
+            if ($running) { break }
             [Threading.Thread]::Sleep(5)
         }
-        if ($wave.IsCompleted) { throw 'Waveform finished before the deletion test' }
+        if (!$running -or $wave.IsCompleted) { throw "Waveform not decoding during $action deletion test" }
         if (!$files::DeleteContent($long,$session,$id,$false,$false).GetAwaiter().GetResult()) { throw 'Waveform blocked deletion' }
         [void]$wave.GetAwaiter().GetResult()
         if ([IO.File]::Exists($long) -or (Get-ChildItem -LiteralPath $cache -File -Recurse -Filter "$id*")) { throw 'Orphan cache left after waveform' }

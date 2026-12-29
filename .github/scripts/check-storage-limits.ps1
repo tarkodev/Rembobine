@@ -81,6 +81,18 @@ try {
         }
     }
 
+    # 16 MiB missing, then 128 MiB recovered elsewhere while queued. The
+    # headroom target alone must not trigger a permanent deletion.
+    $pressure = $storage.GetMethod('DriveShortfall',$flags)
+    if ($pressure.Invoke($null,@([long]16MB,[long]256MB,0L,0L)) -ne 16MB -or
+        $null -ne $pressure.Invoke($null,@([long]16MB,[long]256MB,[long]128MB,0L)) -or
+        $null -ne $pressure.Invoke($null,@([long]16MB,[long]256MB,[long]128MB,[long]64MB)) -or
+        $null -ne $pressure.Invoke($null,@([long]16MB,[long]256MB,$null,0L)) -or
+        $null -ne $pressure.Invoke($null,@([long]16MB,[long]256MB,[long]256MB,[long]256MB)) -or
+        $pressure.Invoke($null,@([long]16MB,[long]256MB,[long]128MB,[long]128MB)) -ne 0) {
+        throw 'Emergency cleanup confused recovered space with its own progress'
+    }
+
     # Switching policy while a cleanup waits must cancel the old request.
     $settings.StorageLimitAction = 'CleanUp'
     $gate = $storage.GetField('_autoDeleteLock',$flags).GetValue($null)
