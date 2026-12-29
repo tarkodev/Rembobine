@@ -41,6 +41,7 @@ export async function checkStorageUi(page) {
   assert.equal(await button("Apply Limit").isDisabled(),true);
   await receive("QuotaPreview",{requestId:preview.requestId,plan});
   await dialog.getByText(/could be permanently deleted/).waitFor();
+  assert.equal(await button("Apply Limit").isDisabled(),true);
   await button("Cancel").click();
   await dialog.waitFor({state:"hidden"});
   assert.equal(await stop.isChecked(),true);
@@ -52,12 +53,36 @@ export async function checkStorageUi(page) {
   await receive("QuotaPreview",{requestId:second.requestId,plan:{...plan,required:0}});
   await dialog.getByText(/No recordings need to be removed/).waitFor();
   await button("Apply Limit").click();
+  await dialog.getByText("Checking eligible recordings…").waitFor();
+  const third = (await calls("PreviewQuota")).at(-1);
+  const affected = [{id:"changed",name:"New recording",game:"Game",createdAt:"2026-01-01",size:plan.required,total:plan.required,bookmarks:2}];
+  const possible = {...plan, freed:plan.required, affected};
+  await receive("QuotaPreview",{requestId:third.requestId,plan:possible});
+  await dialog.getByText(/affected recordings changed/).waitFor();
+  assert.equal(await stop.isChecked(),true);
+  await button("Apply Limit").click();
+  await dialog.getByText("Checking eligible recordings…").waitFor();
+  const fourth = (await calls("PreviewQuota")).at(-1);
+  await receive("QuotaPreview",{requestId:fourth.requestId,plan:possible});
   await dialog.waitFor({state:"hidden"});
   assert.equal(await auto.isChecked(),true);
   const saved = (await calls("UpdateSettings")).at(-1);
   assert.equal(saved.storageLimitAction,"CleanUp");
   assert.equal(saved.manualDeleteMode,"Rembobine");
   assert.equal(saved.trashRetentionDays,7);
+  // The meter may lag the recorder. Even a decrease above displayed usage
+  // must wait for an actual measurement before enabling permanent cleanup.
+  await receive("State", { contentFolderUsage: {
+    sessionsBytes: 40*1024**3, replayBuffersBytes:0, clipsBytes:0, highlightsBytes:0, otherBytes:60*1024**3
+  }});
+  await page.getByText(/40.0 GiB of 90.0 GiB limit/).waitFor();
+  await limit.fill("85");
+  await limit.press("Tab");
+  await dialog.getByText("Checking eligible recordings…").waitFor();
+  assert.equal((await calls("PreviewQuota")).at(-1).limitGb,85);
+  assert.equal((await calls("UpdateSettings")).at(-1).storageLimit,90);
+  await button("Cancel").click();
+  await dialog.waitFor({state:"hidden"});
   await page.setViewportSize({width:720,height:540});
   await warn.scrollIntoViewIfNeeded();
   assert.equal(await warn.evaluate(el => el.closest("fieldset").scrollWidth <= el.closest("fieldset").clientWidth + 1),true);

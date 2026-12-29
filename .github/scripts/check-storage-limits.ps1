@@ -32,8 +32,22 @@ try {
 
     $video = New-TestVideo 'quota-candidate'
     $protected = New-TestVideo 'quota-import' $session $true
-    $filler = Join-Path $root 'quota-fixture.bin'
-    $other = $storage.GetMethod('CalculateLimitedSize',$flags).Invoke($null,@($root))
+    $measure = $storage.GetMethod('CalculateLimitedSize',$flags)
+    $preview = $storage.GetMethod('PreviewQuota',$flags)
+    $initial = $measure.Invoke($null,@($root))
+    foreach ($name in '.rembobine-export.partial','unknown.mp4','scratch.bin') {
+        $filler = Join-Path $game $name
+        Set-Usage (1GB+2048)
+        if ($measure.Invoke($null,@($root)) -ne $initial -or $preview.Invoke($null,@(1,$true,$true)).required -ne 0) {
+            throw "Unmanaged file counted against the recording limit: $name"
+        }
+        [void]$storage::EnsureStorageBelowLimit().GetAwaiter().GetResult()
+        if (!(Test-Path -LiteralPath $video.Path)) {throw 'Temporary data evicted a recording'}
+        Set-Usage 0
+    }
+    # A catalogued import counts toward the limit but cannot be deleted.
+    $filler = $protected.Path
+    $other = $initial - (Get-Item -LiteralPath $filler).Length
     Set-Usage (1GB-$other)
     if ($storage.GetMethod('CalculateLimitedSize',$flags).Invoke($null,@($root)) -ne 1GB) {throw 'Expected exact quota boundary'}
 
@@ -45,7 +59,10 @@ try {
     Set-Usage (1GB-$other-1)
     if (!(Test-Allowed) -or (Test-Deferred)) {throw 'Recording stayed blocked below the quota'}
     # A growing OBS file can have stale directory metadata on NTFS.
-    $path = Join-Path $game 'quota-active.bin'
+    $path = Join-Path $game 'quota-active.mp4'
+    $live = [Activator]::CreateInstance((Get-BackendType 'Core.Models.Recording'))
+    $live.FilePath = $path
+    $recordingField.SetValue($state,$live)
     $writer = [IO.File]::Open($path,'CreateNew','Write','Read')
     try {
         $writer.WriteByte(42)
@@ -53,9 +70,6 @@ try {
         if (Test-Allowed) {throw 'Open file growth was missing from the limit check'}
     } finally { $writer.Dispose() }
     Set-Usage (1GB-$other+1)
-    $live = [Activator]::CreateInstance((Get-BackendType 'Core.Models.Recording'))
-    $live.FilePath = $path
-    $recordingField.SetValue($state,$live)
     foreach ($action in 'Warn','Stop') {
         $settings.StorageLimitAction = $action
         if ((Test-Allowed) -ne ($action -eq 'Warn')) {throw "Wrong start behavior in $action"}
@@ -85,10 +99,30 @@ try {
     if (!(Test-Path -LiteralPath $video.Path)) {throw 'Unlimited deleted a file'}
     $settings.UnlimitedStorage = $false
     Assert-PrivateRoots
+    Set-Usage (1GB+2048)
+    $plan = $preview.Invoke($null,@(1,$true,$true))
+    if ($plan.freed -ge $plan.required -or $plan.affected.Count -ne 1) {throw 'Invalid infeasible preview'}
+    [void]$storage::EnsureStorageBelowLimit().GetAwaiter().GetResult()
+    if (!(Test-Path -LiteralPath $video.Path)) {throw 'Impossible quota deleted a video'}
+
+    foreach ($newLength in (1GB-$other-1),(1GB+2048)) {
+        Set-Usage (1GB-$other+1)
+        if ($preview.Invoke($null,@(1,$true,$true)).required -ne 1) {throw 'Expected one byte over limit'}
+        $metadataGate = $files.GetField('MetadataWriteLock',$flags).GetValue($null)
+        if (!$metadataGate.Wait(2000)) {throw 'Cannot acquire metadata gate'}
+        try {
+            $queued = $storage::EnsureStorageBelowLimit()
+            if ($queued.IsCompleted) {throw 'Expected pending quota removal'}
+            Set-Usage $newLength
+        } finally { [void]$metadataGate.Release() }
+        [void]$queued.GetAwaiter().GetResult()
+        if (!(Test-Path -LiteralPath $video.Path)) {throw 'Stale quota deleted a recording after the plan changed'}
+    }
+    Set-Usage (1GB-$other+1)
     [void]$storage::EnsureStorageBelowLimit().GetAwaiter().GetResult()
     if ((Test-Path -LiteralPath $video.Path) -or !(Test-Path -LiteralPath $protected.Path) -or
         !(Test-Path -LiteralPath $filler)) {throw 'Automatic cleanup did not respect eligibility'}
-    'Exact GiB boundary, automatic cleanup, warning, stop, replay exclusions, emergency policy and retry passed.'
+    'Exact GiB boundary, stale and impossible quotas, unmanaged files, automatic cleanup, warning, stop, replay exclusions, emergency policy and retry passed.'
 } finally {
     $recordingField.SetValue($state,$previousRecording)
     $field.SetValue($settings,$original)

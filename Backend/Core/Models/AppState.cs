@@ -15,7 +15,7 @@ namespace Segra.Backend.Core.Models
         internal long TotalBytes => SessionsBytes + ReplayBuffersBytes + ClipsBytes + HighlightsBytes + OtherBytes;
 
         internal long CountedBytes(bool excludeReplayBuffers, bool excludeClips) =>
-            SessionsBytes + OtherBytes
+            SessionsBytes
             + (excludeReplayBuffers ? 0 : ReplayBuffersBytes)
             + (excludeClips ? 0 : ClipsBytes + HighlightsBytes);
     }

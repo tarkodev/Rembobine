@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { sendMessageToBackend } from '../../Utils/MessageUtils';
 import type { StorageExclusions } from './StorageUsageMeter';
 import Button from '../Button';
@@ -21,7 +21,11 @@ type Plan = {
 const size = (bytes: number) =>
   bytes >= 1024 ** 3
     ? (bytes / 1024 ** 3).toFixed(2) + ' GiB'
-    : Math.ceil(bytes / 1024 ** 2) + ' MiB';
+    : bytes >= 1024 ** 2
+      ? Math.ceil(bytes / 1024 ** 2) + ' MiB'
+      : bytes >= 1024
+        ? Math.ceil(bytes / 1024) + ' KiB'
+        : bytes + ' B';
 
 export default function QuotaPreviewModal({
   limitGb,
@@ -37,16 +41,38 @@ export default function QuotaPreviewModal({
   const [plan, setPlan] = useState<Plan>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [changed, setChanged] = useState(false);
+  const approved = useRef<Plan | undefined>(undefined);
   const { excludeClipsFromStorageLimit, excludeReplayBufferFromStorageLimit } = exclusions;
   useEffect(() => {
     const requestId = Math.random().toString(36).slice(2);
     setPlan(undefined);
     setFailed(false);
-    const timer = window.setTimeout(() => setFailed(true), 15000);
+    let active = true;
+    const timer = window.setTimeout(() => {
+      active = false;
+      approved.current = undefined;
+      setFailed(true);
+    }, 15000);
     const receive = (event: Event) => {
       const { method, content } = (event as CustomEvent).detail;
-      if (method !== 'QuotaPreview' || content.requestId !== requestId) return;
+      if (!active || method !== 'QuotaPreview' || content.requestId !== requestId) return;
+      active = false;
       window.clearTimeout(timer);
+      const previous = approved.current;
+      approved.current = undefined;
+      // Re-read before applying. Growth of an open recording need not prompt
+      // twice when exactly the same files would cover the new excess.
+      if (previous && content.plan) {
+        if (
+          content.plan.required <= content.plan.freed &&
+          JSON.stringify(previous.affected) === JSON.stringify(content.plan.affected)
+        ) {
+          onConfirm();
+          return;
+        }
+        setChanged(true);
+      }
       setFailed(!content.plan);
       setPlan(content.plan);
     };
@@ -61,7 +87,13 @@ export default function QuotaPreviewModal({
       window.clearTimeout(timer);
       window.removeEventListener('websocket-message', receive);
     };
-  }, [limitGb, excludeClipsFromStorageLimit, excludeReplayBufferFromStorageLimit, attempt]);
+  }, [
+    limitGb,
+    excludeClipsFromStorageLimit,
+    excludeReplayBufferFromStorageLimit,
+    attempt,
+    onConfirm,
+  ]);
 
   return (
     <>
@@ -76,6 +108,11 @@ export default function QuotaPreviewModal({
         </p>
       ) : (
         <div className="mt-4 space-y-3 text-sm">
+          {changed && (
+            <p role="alert" className="text-warning">
+              The affected recordings changed. Review the updated list before applying the limit.
+            </p>
+          )}
           {plan.required === 0 ? (
             <p>
               No recordings need to be removed right now. Future cleanups permanently delete
@@ -107,7 +144,7 @@ export default function QuotaPreviewModal({
           {plan.required > plan.freed && (
             <p className="text-warning">
               Eligible recordings cannot free enough space. {size(plan.required - plan.freed)} would
-              still be needed.
+              still be needed. No recordings will be deleted. Raise the limit or choose Warn only.
             </p>
           )}
           <p className="text-xs opacity-80">
@@ -121,15 +158,22 @@ export default function QuotaPreviewModal({
         <Button variant="primary" onClick={onCancel}>
           Cancel
         </Button>
-        {failed ? (
+        {(failed || (plan && plan.required > plan.freed)) && (
           <Button variant="ghost" onClick={() => setAttempt((n) => n + 1)}>
             Retry
           </Button>
-        ) : (
-          <Button variant="danger" disabled={!plan} onClick={onConfirm}>
-            Apply Limit
-          </Button>
         )}
+        <Button
+          variant="danger"
+          disabled={failed || !plan || plan.required > plan.freed}
+          onClick={() => {
+            if (!plan || plan.required > plan.freed) return;
+            approved.current = plan;
+            setAttempt((n) => n + 1);
+          }}
+        >
+          Apply Limit
+        </Button>
       </div>
     </>
   );

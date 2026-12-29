@@ -186,8 +186,7 @@ namespace Segra.Backend.Windows.Storage
                 (double)usage / BYTES_PER_GB, quota.Limit, quota.Action);
             quota.Observe(usage);
             if (!quota.CanClean || usage <= quota.Bytes) return;
-            var candidates = GetDeletionCandidates(quota.Folder, includeReplayBuffers: !quota.ExcludeReplays);
-            await DeleteOldestContent(candidates, usage - quota.Bytes, () => StorageQuota.Current == quota);
+            await ApplyCleanupPlan(quota, PlanCleanup(quota, usage));
         }
 
         private static readonly SemaphoreSlim _autoDeleteLock = new(1, 1);
@@ -258,6 +257,29 @@ namespace Segra.Backend.Windows.Storage
             long highlightsBytes = 0;
             long otherBytes = 0;
 
+            // Count catalogued videos and the recorder's growing outputs. A staging
+            // file, a screenshot or a stray MP4 must never evict a recording.
+            var managed = new Dictionary<string, Content.ContentType>(VideoAccess.Paths);
+            bool current = VideoAccess.Same(contentFolder, Settings.Instance.ContentFolder);
+            void Include(string? path, Content.ContentType type)
+            {
+                if (!string.IsNullOrEmpty(path) && Path.IsPathFullyQualified(path)
+                    && Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase))
+                    managed.TryAdd(VideoAccess.Key(path), type);
+            }
+            if (current)
+            {
+                foreach (var item in AppState.Instance.Content.ToArray())
+                {
+                    Include(item.FilePath, item.Type);
+                    Include(item.Webcam?.FilePath, item.Type);
+                }
+                if (AppState.Instance.Recording is { } recording)
+                {
+                    foreach (var part in recording.GetFiles()) Include(part.Path, Content.ContentType.Session);
+                    Include(recording.Webcam?.FilePath, Content.ContentType.Session);
+                }
+            }
             var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
             foreach (string file in Directory.EnumerateFiles(contentFolder, "*", options))
@@ -273,16 +295,20 @@ namespace Segra.Backend.Windows.Storage
                     // Directory enumeration can still report zero bytes on NTFS
                     // until OBS closes the muxer. Stat the path directly.
                     long bytes = new FileInfo(file).Length;
-                    if (folder.Equals(FolderNames.Sessions, pathComparison))
-                        sessionsBytes += bytes;
-                    else if (folder.Equals(FolderNames.Buffers, pathComparison))
-                        replayBuffersBytes += bytes;
-                    else if (folder.Equals(FolderNames.Clips, pathComparison))
-                        clipsBytes += bytes;
-                    else if (folder.Equals(FolderNames.Highlights, pathComparison))
-                        highlightsBytes += bytes;
-                    else
-                        otherBytes += bytes;
+                    // For a proposed library we can only estimate the import size.
+                    // That estimate is used for a warning, never for cleanup.
+                    Content.ContentType? type = current
+                        ? managed.TryGetValue(VideoAccess.Key(file), out var known) ? known : null
+                        : Path.GetExtension(file).Equals(".mp4", StringComparison.OrdinalIgnoreCase)
+                            ? FolderNames.GetContentTypeFromPath(file) : null;
+                    switch (type)
+                    {
+                        case Content.ContentType.Session: sessionsBytes += bytes; break;
+                        case Content.ContentType.Buffer: replayBuffersBytes += bytes; break;
+                        case Content.ContentType.Clip: clipsBytes += bytes; break;
+                        case Content.ContentType.Highlight: highlightsBytes += bytes; break;
+                        default: otherBytes += bytes; break;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -397,33 +423,126 @@ namespace Segra.Backend.Windows.Storage
             return freed;
         }
 
-        internal static object PreviewQuota(int limitGb, bool excludeReplays, bool excludeClips)
+        private sealed record CleanupItem(Content Video, string Path, string Identity, long Size, DateTime WriteUtc,
+            string? CameraPath, string? CameraIdentity, long CameraSize)
         {
-            string root = Settings.Instance.ContentFolder;
-            long usage = ReadContentFolderUsage(root).CountedBytes(excludeReplays, excludeClips);
-            long required = Math.Max(0, usage - (long)Math.Max(1, limitGb) * BYTES_PER_GB);
+            public long Bytes => Size + CameraSize;
+        }
+
+        private sealed record CleanupPlan(long Required, long Freed, List<CleanupItem> Items);
+
+        private static CleanupItem? InspectCandidate(Content video, bool reserved = false)
+        {
+            try
+            {
+                var file = new FileInfo(video.FilePath);
+                if (!file.Exists || !Eligible(video) || (!reserved && VideoAccess.IsBusy(video.FilePath))
+                    || VideoFile.HasSharingLock(video.FilePath)
+                    || LibraryVideoIndex.ReadIdentity(video.FilePath) != video.LibraryFileIdentity) return null;
+                string? camera = video.Webcam?.FilePath;
+                long cameraSize = 0;
+                if (!string.IsNullOrEmpty(camera))
+                {
+                    if (!VideoFile.IsInFolder(camera, FolderNames.Webcam)
+                        || string.IsNullOrEmpty(video.Webcam?.LibraryFileIdentity)
+                        || LibraryVideoIndex.ReadIdentity(camera) != video.Webcam.LibraryFileIdentity
+                        || VideoAccess.IsBusy(camera) || VideoFile.HasSharingLock(camera)
+                        || AppState.Instance.Content.Any(c => c.Id != video.Id && c.Webcam?.FilePath is { Length: > 0 } other
+                            && VideoAccess.Same(other, camera))) return null;
+                    cameraSize = new FileInfo(camera).Length;
+                }
+                return new(video, video.FilePath, video.LibraryFileIdentity!, file.Length, file.LastWriteTimeUtc,
+                    camera, video.Webcam?.LibraryFileIdentity, cameraSize);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning(ex, "Skipping inaccessible quota candidate {Id}", video.Id);
+                return null;
+            }
+        }
+
+        private static CleanupPlan PlanCleanup(StorageQuota quota, long usage)
+        {
+            long required = Math.Max(0, usage - quota.Bytes);
             long freed = 0;
-            var affected = new List<object>();
+            var items = new List<CleanupItem>();
+            if (required == 0) return new(required, freed, items);
             var index = CleanupIndex();
-            foreach (var file in GetDeletionCandidates(root, includeReplayBuffers: !excludeReplays))
+            foreach (var file in GetDeletionCandidates(quota.Folder, includeReplayBuffers: !quota.ExcludeReplays))
             {
                 if (freed >= required) break;
-                if (!index.TryGetValue(VideoAccess.Key(file.FullName), out var c) || LibraryVideoIndex.ReadIdentity(c.FilePath) != c.LibraryFileIdentity) continue;
-                long size = file.Length;
-                if (c.Webcam?.FilePath is string camera && VideoFile.IsInFolder(camera, FolderNames.Webcam)) size += new FileInfo(camera).Length;
-                freed += size;
+                if (!index.TryGetValue(VideoAccess.Key(file.FullName), out var c) || InspectCandidate(c) is not { } item) continue;
+                items.Add(item);
+                freed += item.Bytes;
+            }
+            return new(required, freed, items);
+        }
+
+        private static async Task ApplyCleanupPlan(StorageQuota quota, CleanupPlan plan)
+        {
+            if (plan.Freed < plan.Required)
+            {
+                Log.Warning("Quota needs {Required} bytes, only {Freed} eligible. Keeping all recordings", plan.Required, plan.Freed);
+                return;
+            }
+            int deleted = 0;
+            try
+            {
+                for (int i = 0; i < plan.Items.Count; i++)
+                {
+                    var item = plan.Items[i];
+                    // This runs inside RemoveVideo, after cache drain and the metadata
+                    // lock. Never substitute another recording if the plan went stale.
+                    bool StillNeeded()
+                    {
+                        if (StorageQuota.Current != quota) return false;
+                        long required = quota.Measure() - quota.Bytes;
+                        if (required <= 0) return false;
+                        var index = CleanupIndex();
+                        for (int j = i; j < plan.Items.Count && required > 0; j++)
+                        {
+                            var expected = plan.Items[j];
+                            if (!index.TryGetValue(VideoAccess.Key(expected.Path), out var video)
+                                || InspectCandidate(video, reserved: j == i) != expected) return false;
+                            required -= expected.Bytes;
+                        }
+                        return required <= 0 && StorageQuota.Current == quota;
+                    }
+                    if (StorageQuota.Current != quota || !await ContentService.RemoveVideo(item.Path,
+                        item.Video.Type, item.Video.Id, item.Identity, StillNeeded)) break;
+                    deleted++;
+                }
+            }
+            finally
+            {
+                if (deleted > 0) await RefreshAfterCleanup();
+            }
+        }
+
+        internal static object PreviewQuota(int limitGb, bool excludeReplays, bool excludeClips)
+        {
+            var quota = new StorageQuota(Settings.Instance.ContentFolder, Math.Max(1, limitGb), StorageLimitAction.CleanUp,
+                excludeReplays, excludeClips);
+            var plan = PlanCleanup(quota, quota.Measure());
+            var affected = new List<object>();
+            long total = 0;
+            foreach (var item in plan.Items)
+            {
+                var c = item.Video;
+                total += item.Bytes;
                 affected.Add(new
                 {
                     c.Id,
                     name = string.IsNullOrWhiteSpace(c.Title) ? c.FileName : c.Title,
                     c.Game,
                     c.CreatedAt,
-                    size,
-                    total = freed,
+                    size = item.Bytes,
+                    total,
+                    writeUtc = item.WriteUtc,
                     bookmarks = c.GetBookmarks().Length
                 });
             }
-            return new { required, freed, affected, reserve = OBSService.GetRecordingFreeSpaceThresholdBytes() };
+            return new { required = plan.Required, freed = plan.Freed, affected, reserve = OBSService.GetRecordingFreeSpaceThresholdBytes() };
         }
     }
 }

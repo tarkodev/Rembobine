@@ -17,6 +17,7 @@ export type StorageExclusions = Pick<
 >;
 
 const isExcluded = (key: keyof ContentFolderUsage, exclusions: StorageExclusions) =>
+  key === 'otherBytes' ||
   (exclusions.excludeReplayBufferFromStorageLimit && key === 'replayBuffersBytes') ||
   (exclusions.excludeClipsFromStorageLimit && (key === 'clipsBytes' || key === 'highlightsBytes'));
 

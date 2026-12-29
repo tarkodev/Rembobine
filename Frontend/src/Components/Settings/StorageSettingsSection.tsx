@@ -12,7 +12,7 @@ import Button from '../Button';
 import MigrationFlow from '../MigrationFlow';
 import { useAppState } from '../../Context/AppStateContext';
 import { useContentMigration } from '../../Context/ContentMigrationContext';
-import StorageUsageMeter, { getCountedStorageGb, StorageExclusions } from './StorageUsageMeter';
+import StorageUsageMeter, { StorageExclusions } from './StorageUsageMeter';
 import { AutoDeleteClipsToggle, AutoDeleteField } from './AutoDeleteSettings';
 
 const normalizePath = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -158,16 +158,13 @@ export default function StorageSettingsSection({
     exclusions?: Partial<StorageExclusions>,
     action = settings.storageLimitAction,
   ) => {
-    const countedGb = getCountedStorageGb(appState.contentFolderUsage, {
-      ...settings,
-      ...exclusions,
-    });
-    // Switching to automatic cleanup always gets a fresh server-side
-    // estimate. Cached folder usage can be stale during a long session.
-    if (
-      action !== 'CleanUp' ||
-      (settings.storageLimitAction === 'CleanUp' && limitGb >= countedGb)
-    ) {
+    // A cached usage figure cannot authorize a more restrictive cleanup policy.
+    const raisingLimit =
+      !settings.unlimitedStorage &&
+      settings.storageLimitAction === 'CleanUp' &&
+      !exclusions &&
+      limitGb > settings.storageLimit;
+    if (action !== 'CleanUp' || raisingLimit) {
       onConfirm();
       return;
     }
