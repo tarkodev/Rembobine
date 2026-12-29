@@ -52,6 +52,13 @@ if ($IsWindows) {
     } finally { $preview::OnRecordingStopped() }
     Write-Output 'Preview toggle, stale visibility guards and subscription-free hidden state passed.'
 }
+$metrics = Get-BackendType 'Recorder.RecordingPerformance'
+if ($metrics::Delta(13,17) -ne 4 -or $metrics::Delta(13,2) -ne 2 -or $metrics::Delta(13,13) -ne 0) {
+    throw 'Frame counters leaked previous sessions or wrapped on reset'
+}
+if ($IsWindows -and ($metrics::Utilization(550,150,50,100) -ne 10 -or
+    $null -ne $metrics::Utilization(550,150,550,100) -or $null -ne $metrics::Utilization(550,5,50,100) -or
+    $null -ne $metrics::Utilization(550,610,50,100))) {throw 'GPU usage mixed counter resets with real samples'}
 $activity = [Activator]::CreateInstance((Get-BackendType 'Games.DetectionActivity'),@(0L))
 for ($i=0; $i -lt 10000; $i++) {
     $activity.ProcessStarted()

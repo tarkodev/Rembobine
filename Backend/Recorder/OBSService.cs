@@ -134,6 +134,7 @@ namespace Segra.Backend.Recorder
 
         // Periodic low-disk-space monitor while recording
         private static System.Threading.Timer? _diskSpaceMonitorTimer = null;
+        private static RecordingPerformance? _performance;
         private const int DiskSpaceCheckIntervalMs = 60000; // 1 minute
         // Quality-based rate controls (CRF/CQP) have no bitrate cap, so assume a high worst case when sizing headroom
         private const int QualityModeAssumedMbps = 150;
@@ -4393,6 +4394,8 @@ namespace Segra.Backend.Recorder
         private static void StartDiskSpaceMonitor(Recording recording)
         {
             StopDiskSpaceMonitor();
+            _performance = new();
+            ObservePerformance();
             _quotaTimer = new System.Threading.Timer(new QuotaMonitor(recording).Tick, null, 2000, 2000);
             _diskSpaceMonitorTimer = new System.Threading.Timer(
                 OnDiskSpaceCheck,
@@ -4441,6 +4444,8 @@ namespace Segra.Backend.Recorder
 
         private static void StopDiskSpaceMonitor()
         {
+            ObservePerformance(final: true);
+            _performance = null;
             Interlocked.Exchange(ref _quotaTimer, null)?.Dispose();
             if (_diskSpaceMonitorTimer != null)
             {
@@ -4450,11 +4455,32 @@ namespace Segra.Backend.Recorder
             }
         }
 
+        // All callers hold the recorder lock. Disable only this optional
+        // diagnostic if libobs or the OS cannot provide a reading.
+        private static void ObservePerformance(bool final = false)
+        {
+            try { _performance?.Observe((Output?)_output ?? _bufferOutput, final); }
+            catch (Exception ex)
+            {
+                _performance = null;
+                Log.Debug("Recording performance counters unavailable ({Reason})", ex.GetType().Name);
+            }
+        }
+
         // Stops the recording when the drive runs low on space, while OBS can still finalize the file
         // cleanly. Runs on a thread pool thread (System.Threading.Timer).
         private static void OnDiskSpaceCheck(object? state)
         {
             if (state is not Recording recording || !ReferenceEquals(recording, AppState.Instance.Recording)) return;
+            if (_recorderLock.Wait(0))
+            {
+                try
+                {
+                    if (!_isStoppingOrStopped && ReferenceEquals(recording, AppState.Instance.Recording))
+                        ObservePerformance();
+                }
+                finally { _recorderLock.Release(); }
+            }
             try
             {
                 var driveSpace = StorageService.GetContentDriveSpaceGb();
