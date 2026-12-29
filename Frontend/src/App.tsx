@@ -6,6 +6,7 @@ import Clips from './Pages/clips';
 import ReplayBuffer from './Pages/replay-buffer';
 import Highlights from './Pages/highlights';
 import Screenshots from './Pages/screenshots';
+import Trash from './Pages/trash';
 import ScreenshotViewer from './Components/ScreenshotViewer';
 import { resolveScreenshot, screenshotKey } from './Utils/ScreenshotUtils';
 import TrashUndo from './Components/TrashUndo';
@@ -104,7 +105,8 @@ function App() {
       items.find((m) => m.id === id)?.visible === true ||
       menuItemHasContent(id, appState.content, appState.screenshots);
 
-    if (isReachable(selectedMenu as MenuItemId)) return;
+    // Trash is always reachable from Storage, even if new deletions go to Windows.
+    if (selectedMenu === 'Trash' || isReachable(selectedMenu as MenuItemId)) return;
 
     const defaultId = (settings.defaultMenuItem ?? 'Full Sessions') as MenuItemId;
     const fallback =
@@ -175,6 +177,8 @@ function App() {
         );
       case 'Settings':
         return <Settings />;
+      case 'Trash':
+        return <Trash key={settings.contentFolder} />;
       default:
         return <Sessions />;
     }
@@ -183,7 +187,7 @@ function App() {
   return (
     <div className="flex h-screen w-screen">
       {needsUsername && <SetupProfileModal />}
-      <TrashUndo key={settings.contentFolder} />
+      <TrashUndo key={settings.contentFolder} onOpenTrash={() => handleMenuSelection('Trash')} />
       <div
         className={
           selectedVideo || linkedScreenshot || selectedScreenshot

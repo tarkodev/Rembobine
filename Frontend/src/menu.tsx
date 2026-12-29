@@ -32,7 +32,6 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useRef, useEffect, useLayoutEffect, useState, useMemo } from 'react';
-import { useTrashModal } from './Components/TrashModal';
 import Button from './Components/Button';
 import {
   MenuItemId,
@@ -46,18 +45,18 @@ interface MenuProps {
   onSelectMenu: (menu: string) => void;
 }
 
-const MENU_ICONS: Record<MenuItemId, LucideIcon> = {
+const MENU_ICONS: Record<MenuItemId | 'Trash', LucideIcon> = {
   'Full Sessions': Play,
   'Replay Buffer': History,
   Clips: Clapperboard,
   Highlights: Crown,
   Screenshots: Camera,
   Settings: Settings,
+  Trash: Trash2,
 };
 
 export default function Menu({ selectedMenu, onSelectMenu }: MenuProps) {
   const settings = useSettings();
-  const openTrash = useTrashModal();
   const appState = useAppState();
   const { hasLoadedObs, recording, preRecording, alwaysOnBufferActive, runningGame } = appState;
   const { updateInfo } = useUpdate();
@@ -77,13 +76,22 @@ export default function Menu({ selectedMenu, onSelectMenu }: MenuProps) {
     const items =
       settings.menuItems && settings.menuItems.length > 0 ? settings.menuItems : DEFAULT_MENU_ITEMS;
     // Force-show items that contain content so the user always has a way to reach their files.
-    return items.filter(
+    const visible = items.filter(
       (item) =>
         item.id === 'Settings' ||
         item.visible ||
         menuItemHasContent(item.id, appState.content, appState.screenshots),
     );
-  }, [settings.menuItems, appState.content, appState.screenshots]);
+    return settings.manualDeleteMode === 'Rembobine' || selectedMenu === 'Trash'
+      ? [...visible, { id: 'Trash' as const }]
+      : visible;
+  }, [
+    settings.menuItems,
+    settings.manualDeleteMode,
+    selectedMenu,
+    appState.content,
+    appState.screenshots,
+  ]);
 
   const computeIndicatorPosition = () => {
     if (!visibleMenuItems.some((item) => item.id === selectedMenu)) return;
@@ -201,7 +209,12 @@ export default function Menu({ selectedMenu, onSelectMenu }: MenuProps) {
                   variant="nav"
                   className={`justify-between ${isActive ? 'text-primary' : ''}`}
                   aria-current={isActive ? 'page' : undefined}
-                  onMouseDown={() => onSelectMenu(id)}
+                  onMouseDown={(event) => {
+                    if (event.button === 0) onSelectMenu(id);
+                  }}
+                  onClick={(event) => {
+                    if (event.detail === 0) onSelectMenu(id);
+                  }}
                 >
                   <span className="flex items-center gap-2">
                     <Icon className="w-5 h-5" />
@@ -232,10 +245,15 @@ export default function Menu({ selectedMenu, onSelectMenu }: MenuProps) {
                   variant="nav"
                   className={isActive ? 'text-primary' : ''}
                   aria-current={isActive ? 'page' : undefined}
-                  onMouseDown={() => onSelectMenu(id)}
+                  onMouseDown={(event) => {
+                    if (event.button === 0) onSelectMenu(id);
+                  }}
+                  onClick={(event) => {
+                    if (event.detail === 0) onSelectMenu(id);
+                  }}
                 >
                   <Icon className="w-5 h-5" />
-                  {getMenuItemLabel(id)}
+                  {id === 'Trash' ? id : getMenuItemLabel(id)}
                 </Button>
               );
 
@@ -257,12 +275,6 @@ export default function Menu({ selectedMenu, onSelectMenu }: MenuProps) {
             );
           })}
         </AnimatePresence>
-        {settings.manualDeleteMode === 'Rembobine' && (
-          <Button type="button" variant="nav" onClick={openTrash}>
-            <Trash2 className="w-5 h-5" />
-            Trash
-          </Button>
-        )}
       </div>
 
       {/* Status Cards */}

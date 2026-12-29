@@ -2,7 +2,7 @@ namespace Segra.Backend.Media;
 
 internal static partial class ScreenshotService
 {
-    internal sealed record TrashMetadata(string Title, string? Game, Capture? Index, string? SavedTitle, string? LegacyGame);
+    internal sealed record TrashMetadata(string Title, string? Game, Capture? Index, string? SavedTitle, string? LegacyGame, bool IsImported = false);
 
     internal static void WithLibraryLock(Action action)
     {

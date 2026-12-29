@@ -3,7 +3,7 @@ import { ArchiveRestore, Monitor, Trash2 } from 'lucide-react';
 import type { Settings } from '../../Models/types';
 import type { DeleteMode } from '../../Utils/Deletion';
 import { useAppState } from '../../Context/AppStateContext';
-import { useTrashModal } from '../TrashModal';
+import { useSelectedMenu } from '../../Context/SelectedMenuContext';
 import Button from '../Button';
 
 const modes = [
@@ -35,7 +35,7 @@ export default function TrashSettings({
   updateSettings: (value: Partial<Settings>) => void;
 }) {
   const { manualDeleteMode, trashRetentionDays } = settings;
-  const openTrash = useTrashModal();
+  const { setSelectedMenu } = useSelectedMenu();
   const { platform } = useAppState();
   const [days, setDays] = useState(String(trashRetentionDays || 7));
   useEffect(() => {
@@ -56,7 +56,7 @@ export default function TrashSettings({
             For videos, screenshots and originals removed after a cut.
           </p>
         </div>
-        <Button type="button" size="sm" onClick={openTrash}>
+        <Button type="button" size="sm" onClick={() => setSelectedMenu('Trash')}>
           <Trash2 size={16} />
           Open Trash
         </Button>

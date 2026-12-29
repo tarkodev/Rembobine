@@ -10,7 +10,8 @@ namespace Segra.Backend.Media;
 internal static partial class MediaTrash
 {
     internal sealed record Item(Guid Id, string Kind, string Title, string? Game, string FileName,
-        long Bytes, DateTime DeletedUtc, DateTime? ExpiresUtc, bool HasWebcam, bool CanPurge);
+        long Bytes, DateTime DeletedUtc, DateTime? ExpiresUtc, bool HasWebcam, bool CanPurge,
+        bool HasPreview, double? DurationSeconds, bool IsImported, int? IgdbId);
     internal sealed record Snapshot(Item[] Items, int Unreadable, string Folder);
     private static DateTime nextCheck;
     private static string? checkedRoot;
@@ -46,7 +47,9 @@ internal static partial class MediaTrash
                         data.Video?.Title ?? data.Image?.Title ?? "", data.Video?.Game ?? data.Image?.Game,
                         PathUtils.Normalize(data.Media.Relative),
                         data.Parts().Sum(p => File.Exists(Path.Combine(entry.Folder, p.Slot)) ? p.File.Stamp.Length : 0L),
-                        data.DeletedUtc, complete ? data.ExpiresUtc : null, data.Webcam != null, complete));
+                        data.DeletedUtc, complete ? data.ExpiresUtc : null, data.Webcam != null, complete,
+                        complete && HasPreview(data), data.Video?.Duration.TotalSeconds,
+                        data.Video?.IsImported ?? data.Image?.IsImported ?? false, data.Video?.IgdbId));
                 }
                 catch (Exception ex)
                 {
@@ -169,11 +172,14 @@ internal static partial class MediaTrash
         }
     }
 
-    internal static void Purge(Guid id, DateTime? onlyIfExpired = null)
+    internal static void Purge(Guid id, DateTime? onlyIfExpired = null) =>
+        PurgeInLibrary(Library, id, onlyIfExpired);
+
+    private static void PurgeInLibrary(string root, Guid id, DateTime? onlyIfExpired = null)
     {
         lock (Gate)
         {
-            string root = Library;
+            if (!VideoAccess.Same(root, Library)) throw new IOException("The current library changed.");
             var entry = ReadEntry(root, id);
             var data = entry.Data;
             if (onlyIfExpired is { } now && (data.ExpiresUtc == null || data.ExpiresUtc > now)) return;
@@ -208,7 +214,7 @@ internal static partial class MediaTrash
                     if (!VideoAccess.Same(root, Library)) break;
                     var item = ReadEntry(root, id);
                     if (!item.Ready || item.Data.ExpiresUtc is not { } expiry || expiry > now) continue;
-                    Purge(id, now);
+                    PurgeInLibrary(root, id, now);
                     changed = true;
                 }
             }
@@ -233,12 +239,7 @@ internal static partial class MediaTrash
         {
             requestId = request.GetProperty("RequestId").GetString();
             string? action = request.GetProperty("Action").GetString();
-            if (action == "restore")
-            {
-                await RestoreAsync(request.GetProperty("Id").GetGuid());
-                done++;
-            }
-            else if (action is "undo" or "purge")
+            if (action is "restore" or "undo" or "purge")
             {
                 // The exact receipt IDs belong to one selection. Never include
                 // items added after the confirmation or in another library.
@@ -246,13 +247,16 @@ internal static partial class MediaTrash
                 string root = Library;
                 if (undo && request.GetProperty("Folder").GetString() != Settings.Instance.ContentFolder)
                     throw new IOException("The current library changed.");
-                var ids = request.GetProperty("Ids").Deserialize<Guid[]>() ?? [];
+                if (!undo && request.TryGetProperty("Folder", out var folder) && folder.GetString() != TrashFolder(root))
+                    throw new IOException("The current library changed.");
+                Guid[] ids = action == "restore" && request.TryGetProperty("Id", out var single)
+                    ? [single.GetGuid()] : request.GetProperty("Ids").Deserialize<Guid[]>() ?? [];
                 foreach (var id in ids.Distinct())
                 {
                     try
                     {
-                        if (undo) await RestoreInLibraryAsync(root, id);
-                        else Purge(id);
+                        if (action == "purge") PurgeInLibrary(root, id);
+                        else await RestoreInLibraryAsync(root, id);
                         done++;
                     }
                     catch (Exception ex)
@@ -268,7 +272,7 @@ internal static partial class MediaTrash
         {
             Log.Warning(ex, "Could not complete the trash operation");
             error = done > 0 ? "The operation finished. Reopen the library to refresh it." :
-                "Could not restore this item. Check for an existing file, missing data or a busy folder.";
+                "Could not complete the Trash action. Check the current library and refresh Trash.";
         }
 
         if (undo)

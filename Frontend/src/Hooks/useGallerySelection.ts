@@ -69,8 +69,8 @@ export function useGallerySelection({
     };
   }, [shortcutsEnabled, selectedItems, setSelectedItems, visibleIds, onDelete]);
 
-  function handleCardClick(id: string, event: React.MouseEvent, open: () => void) {
-    if (event.ctrlKey || ctrlPressed) {
+  function handleCardClick(id: string, event: React.MouseEvent, open?: () => void) {
+    if (!open || event.ctrlKey || ctrlPressed) {
       setSelectedItems((items) => {
         const next = new Set(items);
         if (next.has(id)) next.delete(id);

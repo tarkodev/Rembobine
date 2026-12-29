@@ -10,6 +10,9 @@ const mediaPort =
     : 44232;
 export const mediaOrigin = `http://localhost:${mediaPort}`;
 
+export const getTrashPreviewUrl = (id: string) =>
+  `${mediaOrigin}/api/trash-preview?id=${encodeURIComponent(id)}`;
+
 export const getThumbnailUrl = (filePath: string, revision?: string) =>
   `${mediaOrigin}/api/thumbnail?input=${encodeURIComponent(filePath)}` +
   (revision ? `&revision=${encodeURIComponent(revision)}` : '');

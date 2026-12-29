@@ -925,7 +925,7 @@ namespace Segra.Backend.Media
                 var index = captures.GetValueOrDefault(key);
                 if (index?.PendingPath != null) throw new IOException("A screenshot move is still in progress.");
                 MediaTrash.StoreScreenshot(path, current.Digest, new TrashMetadata(current.Title, current.Game,
-                    index, titles.GetValueOrDefault(key), oldGame), policy);
+                    index, titles.GetValueOrDefault(key), oldGame, current.IsImported), policy);
             }
             else if (!VideoFile.RemoveChecked(path, file => Convert.ToHexString(SHA256.HashData(file)) == current.Digest))
                 throw new IOException("The screenshot has been replaced.");

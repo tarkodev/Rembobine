@@ -81,7 +81,7 @@ internal static partial class MediaTrash
     }
 
     private sealed record Receipt(Guid Id, DateTime DeletedUtc, DateTime? ExpiresUtc, FilePart Media,
-        FilePart? Webcam, Content? Video, ScreenshotService.TrashMetadata? Image)
+        FilePart? Webcam, Content? Video, ScreenshotService.TrashMetadata? Image, byte[]? Poster = null)
     {
         internal IEnumerable<(FilePart File, string Slot)> Parts()
         {
@@ -234,7 +234,13 @@ internal static partial class MediaTrash
                 policy.Mode == ManualDeleteMode.Rembobine && policy.Days > 0 ? now.AddDays(policy.Days) : null,
                 media, webcam, video, image);
             Validate(root, data);
+            // Keep the existing, small JPEG with the receipt. Browsing Trash never opens a
+            // recording or starts a decoder, and restores and purges leave no preview behind.
+            if (policy.Mode == ManualDeleteMode.Rembobine && video != null)
+                data = data with { Poster = ReadPoster(video) };
             byte[] json = JsonSerializer.SerializeToUtf8Bytes(data);
+            if (json.Length > 32 * 1024 * 1024 && data.Poster != null)
+                json = JsonSerializer.SerializeToUtf8Bytes(data with { Poster = null });
             if (json.Length > 32 * 1024 * 1024) throw new IOException("Trash receipt is too large.");
             string suffix = Convert.ToHexString(SHA256.HashData(json)) + ".json";
             string folder = Resolve(TrashFolder(root, true), data.Id.ToString("N"));

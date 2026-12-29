@@ -3,15 +3,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useModal } from '../Context/ModalContext';
 import { useWebSocketContext } from '../Context/WebSocketContext';
 import { sendMessageToBackend } from '../Utils/MessageUtils';
-import { useTrashModal } from './TrashModal';
 import VideoDeletionNotices from './VideoDeletionNotices';
 
 type Move = { folder: string; ids: string[]; name?: string };
 type Stage = 'ready' | 'pending' | 'restored' | 'error';
 
-function Notice({ move, dismiss }: { move: Move; dismiss: (move: Move) => void }) {
+function Notice({
+  move,
+  dismiss,
+  onOpenTrash,
+}: {
+  move: Move;
+  dismiss: (move: Move) => void;
+  onOpenTrash: () => void;
+}) {
   const { isModalOpen } = useModal();
-  const openTrash = useTrashModal();
   const [stage, setStage] = useState<Stage>('ready');
   const [info, setInfo] = useState('');
   const [hover, setHover] = useState(false);
@@ -117,7 +123,7 @@ function Notice({ move, dismiss }: { move: Move; dismiss: (move: Move) => void }
           type="button"
           onClick={() => {
             dismiss(move);
-            openTrash();
+            onOpenTrash();
           }}
         >
           Open Trash
@@ -137,7 +143,7 @@ function Notice({ move, dismiss }: { move: Move; dismiss: (move: Move) => void }
   );
 }
 
-export default function TrashUndo() {
+export default function TrashUndo({ onOpenTrash }: { onOpenTrash: () => void }) {
   const { isConnected } = useWebSocketContext();
   const [moves, setMoves] = useState<Move[]>([]);
   const dismiss = useCallback(
@@ -161,7 +167,7 @@ export default function TrashUndo() {
     <div className="pointer-events-none fixed inset-x-3 bottom-5 z-50 flex max-h-[45vh] flex-col items-center gap-2 overflow-y-auto py-1">
       <VideoDeletionNotices />
       {moves.map((move) => (
-        <Notice key={move.ids[0]} move={move} dismiss={dismiss} />
+        <Notice key={move.ids[0]} move={move} dismiss={dismiss} onOpenTrash={onOpenTrash} />
       ))}
     </div>
   );

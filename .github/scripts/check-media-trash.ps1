@@ -9,6 +9,7 @@ $settings.CopyScreenshotsToClipboard = $false
 $settings.ManualDeleteMode = 'Rembobine'
 $settings.TrashRetentionDays = 7
 function Get-TestTrash { $trash.GetMethod('List',$flags).Invoke($null,@()) }
+function Get-TestTrashPreview([guid]$id) { $trash.GetMethod('ReadPreview',$flags).Invoke($null,@($id)) }
 function Restore-TestItem([guid]$id) {
     [void]$trash.GetMethod('RestoreAsync',$flags).Invoke($null,@($id)).GetAwaiter().GetResult()
     [void]$loader::LoadContentFromFolderIntoState($false,$false).GetAwaiter().GetResult()
@@ -45,6 +46,11 @@ try {
         if ($files::DeleteContent($movie.Path,$session,$movie.Id,$false).GetAwaiter().GetResult() -or
             !(Test-Path -LiteralPath $camera) -or (Get-TestTrash).Items.Count) { throw 'A lock stranded the webcam' }
     } finally { $blocked.Dispose() }
+    $poster = $folders::GetThumbnailFilePath($session,$movie.Id)
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $poster))
+    & $ffmpeg -nostdin -loglevel error -y -i $sample -frames:v 1 -c:v mjpeg $poster
+    if ($LASTEXITCODE) {throw 'Cannot create test poster'}
+    $posterHash = (Get-FileHash -LiteralPath $poster).Hash
     Send-TestVideo $movie
     $list = Get-TestTrash
     $pair = $list.Items[0]
@@ -55,6 +61,11 @@ try {
         throw 'Incorrect pair, deadline, quota or byte count'
     }
     $pairDir = Join-Path $list.Folder $pair.Id.ToString('N')
+    $preview = Get-TestTrashPreview $pair.Id
+    if (!$pair.HasPreview -or $pair.DurationSeconds -le 0 -or $preview.ContentType -ne 'image/jpeg' -or
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$preview.Bytes)) -ne $posterHash) {
+        throw 'Missing or incorrect cached preview'
+    }
     $primaryLock = [IO.File]::Open((Join-Path $pairDir 'media.bin'), 'Open', 'Read', 'Read')
     try {
         Assert-TestFailure { $trash.GetMethod('Purge',$flags).Invoke($null,@($pair.Id,$null)) }
@@ -73,6 +84,7 @@ try {
         (Get-TestTrash).Items.Count) { throw 'Restoring the original lost media or metadata' }
     Assert-TestFailure { Restore-TestItem $pair.Id }
 
+    if (Get-TestTrashPreview $pair.Id) {throw 'Preview was still available after restoring the session'}
     $png = Join-Path $fixture 'trash-player-frame.png'
     & $ffmpeg -nostdin -loglevel error -ss 1.5 -i $sample -frames:v 1 -c:v png $png
     if ($LASTEXITCODE) { throw 'Cannot create PNG' }
@@ -89,6 +101,11 @@ try {
     [void]$shots.GetMethod('DeleteAsync',$flags).Invoke($null,@([string]$shot.FilePath,$shot.SelectionId)).GetAwaiter().GetResult()
     $item = (Get-TestTrash).Items[0]
     if ($item.Kind -ne 'Screenshot' -or $item.Title -ne 'A saved frame' -or (Test-Path -LiteralPath $shot.FilePath)) {throw 'Bad screenshot receipt'}
+    $preview = Get-TestTrashPreview $item.Id
+    if (!$item.HasPreview -or $preview.ContentType -ne 'image/png' -or
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$preview.Bytes)) -ne (Get-FileHash -LiteralPath $png).Hash) {
+        throw 'Screenshot preview did not match its saved frame'
+    }
     Restore-TestItem $item.Id
     $again = $state.Screenshots | Where-Object MediaId -eq $mark.MediaId
     if (!$again.HasCustomTitle -or $again.Title -ne $shot.Title -or $again.SourceVideoId -ne $movie.Id -or
@@ -149,7 +166,18 @@ try {
     if (!(Test-Path -LiteralPath $left.Path) -or [IO.File]::ReadAllText($right.Path) -ne 'collision' -or
         (Test-Path -LiteralPath $unrelated.Path) -or (Get-TestTrash).Items.Count -ne 2) { throw 'Unsafe partial Undo' }
     [IO.File]::Delete($right.Path)
-    foreach ($entry in (Get-TestTrash).Items) { Restore-TestItem $entry.Id }
+    $remaining = Get-TestTrash
+    foreach ($action in 'restore', 'purge') {
+        $stalePage = @{Action=$action;RequestId='stale-page';Ids=$remaining.Items.Id;Folder='another-library'}
+        [void]$trash.GetMethod('HandleAsync',$flags).Invoke($null,@((ConvertTo-Message $stalePage))).GetAwaiter().GetResult()
+        if ((Get-TestTrash).Items.Count -ne 2) {throw 'Stale page changed a different library'}
+    }
+    $restore = @{Action='restore';RequestId='batch-restore';Folder=$remaining.Folder;Ids=$remaining.Items.Id}
+    [void]$trash.GetMethod('HandleAsync',$flags).Invoke($null,@((ConvertTo-Message $restore))).GetAwaiter().GetResult()
+    if ((Get-TestTrash).Items.Count -or !(Test-Path -LiteralPath $right.Path) -or !(Test-Path -LiteralPath $unrelated.Path)) {
+        throw 'Restoring multiple selected items failed'
+    }
+    'Video and screenshot previews, library scope and batch restore passed.'
     'Undo on a partial batch, later deletion, library switch and name collision passed.'
 
     $expiring = New-TestVideo 'trash-seven-days'

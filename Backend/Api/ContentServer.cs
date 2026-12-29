@@ -90,7 +90,23 @@ namespace Segra.Backend.Api
                 var rawUrl = context.Request.RawUrl ?? "";
                 var path = context.Request.Url?.AbsolutePath ?? "";
 
-                if (rawUrl.StartsWith("/api/thumbnail"))
+                if (path == "/api/trash-preview")
+                {
+                    AddCorsHeader(context);
+                    response.AddHeader("Cache-Control", "private, no-store");
+                    response.AddHeader("X-Content-Type-Options", "nosniff");
+                    if (context.Request.HttpMethod != "GET" ||
+                        !Guid.TryParse(context.Request.QueryString["id"], out var id) ||
+                        MediaTrash.ReadPreview(id) is not { } preview)
+                    {
+                        response.StatusCode = (int)HttpStatusCode.NotFound;
+                        return;
+                    }
+                    response.ContentType = preview.ContentType;
+                    response.ContentLength64 = preview.Bytes.Length;
+                    await response.OutputStream.WriteAsync(preview.Bytes);
+                }
+                else if (rawUrl.StartsWith("/api/thumbnail"))
                 {
                     await HandleThumbnailRequest(context);
                 }
