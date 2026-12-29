@@ -17,6 +17,8 @@ export interface StorageWarningMessage {
 
 export interface RecoveryFileData {
   recoveryId: string;
+  ignored?: boolean;
+  canIgnore?: boolean;
   working?: boolean;
   tracked?: boolean;
   camera?: { name: string; paired: boolean } | null;
@@ -31,6 +33,8 @@ export interface RecoveryFileData {
 export interface RecoveryPromptMessage {
   files: RecoveryFileData[];
   totalCount: number;
+  review?: boolean;
+  error?: string;
 }
 
 export interface ReleaseNote {

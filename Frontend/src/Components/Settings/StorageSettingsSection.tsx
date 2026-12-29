@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, KeyboardEvent } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bell, FolderInput, ListRestart, Square } from 'lucide-react';
 import { Settings as SettingsType } from '../../Models/types';
+import type { RecoveryPromptMessage } from '../../Models/WebSocketMessages';
 import { sendMessageToBackend } from '../../Utils/MessageUtils';
 import { clampInt } from '../../Utils/NumberUtils';
 import { useModal } from '../../Context/ModalContext';
@@ -52,6 +53,60 @@ const deriveSourceRoot = (filePath: string) => {
   const lastSlash = p.lastIndexOf('/');
   return lastSlash > 0 ? p.slice(0, lastSlash) : p;
 };
+
+function RecoverySettings() {
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState('');
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const { method, content } = (event as CustomEvent).detail;
+      if (method !== 'RecoveryPrompt') return;
+      const { review, files, error } = content as RecoveryPromptMessage;
+      if (!review) return;
+      setChecking(false);
+      setResult(error || (files.length ? '' : 'No interrupted recordings found.'));
+    };
+    window.addEventListener('websocket-message', receive);
+    return () => window.removeEventListener('websocket-message', receive);
+  }, []);
+
+  useEffect(() => {
+    if (!checking) return;
+    const timeout = window.setTimeout(() => {
+      setChecking(false);
+      setResult('The recording folder is taking longer to check. You can try again.');
+    }, 30000);
+    return () => window.clearTimeout(timeout);
+  }, [checking]);
+
+  return (
+    <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex-1 min-w-48">
+        <div className="font-semibold">Interrupted recordings</div>
+        <p className="text-sm opacity-70 mt-0.5">
+          Recover unfinished files, including those with reminders turned off.
+        </p>
+        {result && (
+          <p role="status" className="text-sm mt-1">
+            {result}
+          </p>
+        )}
+      </div>
+      <Button
+        size="sm"
+        variant="primary"
+        disabled={checking}
+        onClick={() => {
+          setChecking(true);
+          setResult('');
+          sendMessageToBackend('ReviewInterruptedRecordings');
+        }}
+      >
+        {checking ? 'Checking…' : 'Review recordings'}
+      </Button>
+    </div>
+  );
+}
 
 interface StorageSettingsSectionProps {
   settings: SettingsType;
@@ -481,6 +536,7 @@ export default function StorageSettingsSection({
       </div>
 
       <TrashSettings settings={settings} updateSettings={updateSettings} />
+      <RecoverySettings key={settings.contentFolder} />
 
       {/* Migrate content stored outside the recording path */}
       <AnimatePresence initial={false}>

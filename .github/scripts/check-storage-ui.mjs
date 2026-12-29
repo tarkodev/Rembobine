@@ -16,6 +16,25 @@ export async function checkStorageUi(page) {
   await receive("Settings", { storageLimit: 100, unlimitedStorage: false, manualDeleteMode: "Rembobine", trashRetentionDays: 7 });
   await button("Settings").click();
   await button("Storage").click();
+  await button("Review recordings").click();
+  await page.waitForFunction(() => window.testMessages.some(m => m.Method === "ReviewInterruptedRecordings"));
+  await receive("RecoveryPrompt",{files:[],review:true,totalCount:0});
+  await page.getByText("No interrupted recordings found.").waitFor();
+  await button("Review recordings").click();
+  const ignored = {
+    recoveryId: "muted", fileName: "interrupted.mp4", filePath: "X:/interrupted.mp4",
+    type: "Session", typeLabel: "Full Session", fileSize: "2 MB", detectedGame: "Fixture",
+    canIgnore:true, ignored:true,
+  };
+  await receive("RecoveryPrompt",{files:[ignored],review:true,totalCount:1});
+  await page.getByText(/Reminders are off for this file/).waitFor();
+  await button("Turn reminders on").click();
+  await page.waitForFunction(() => window.testMessages.some(m => m.Method === "RecoveryConfirm"));
+  const request = (await calls("RecoveryConfirm")).at(-1);
+  assert.equal(request.action,"remind");
+  assert.equal(request.recoveryId,"muted");
+  await receive("RecoveryResult",{recoveryId:"muted",success:true});
+  await dialog.waitFor({state:"hidden"});
   const auto = radio("Clean up automatically");
   const stop = radio("Stop recording");
   const warn = radio("Warn only");

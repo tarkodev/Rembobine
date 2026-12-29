@@ -26,6 +26,51 @@ $pending = $recovery.GetField('_pendingRecoveries',$flags).GetValue($null)
 $find = $recovery.GetMethod('FindOrphanedVideoFiles',$flags)
 $item = $find.Invoke($null,@()) | Where-Object { [IO.Path]::GetFullPath($_.FilePath) -eq $raw }
 if (!$item) { throw 'Interrupted file not detected' }
+# A reminder choice must survive a fresh scan without affecting recovery or
+# hiding a replacement with the same name, timestamps and sampled contents.
+$visible = $recovery.GetMethod('VisibleRecoveries',$flags)
+function Confirm-FixtureReminder([string]$token,[string]$decision) {
+    [void]$recovery::HandleRecoveryConfirm((ConvertTo-Message @{recoveryId=$token;action=$decision})).GetAwaiter().GetResult()
+}
+function Read-FixtureRecovery([string]$path) {
+    $find.Invoke($null,@()) | Where-Object { [IO.Path]::GetFullPath($_.FilePath) -eq $path }
+}
+$pending.Add('later',$item)
+Confirm-FixtureReminder later skip
+if ($pending.Count -or (Read-FixtureRecovery $raw).Ignored) { throw 'Not now hid a recording permanently' }
+$pending.Add('quiet',$item)
+Confirm-FixtureReminder quiet ignore
+$muted = Read-FixtureRecovery $raw
+if ($pending.Count -or !$muted.Ignored -or (Get-FileHash -LiteralPath $raw).Hash -ne $hash) {
+    throw 'The reminder did not persist for the unchanged recording'
+}
+$pending.Add('review',$muted)
+if (@($visible.Invoke($null,@($false))).Count -ne 0 -or @($visible.Invoke($null,@($true))).Count -ne 1) {
+    throw 'A hidden recording appeared on reconnect or was missing from manual review'
+}
+$twin = Join-Path $game 'other interrupted.mp4'
+[IO.File]::Copy($raw,$twin)
+if (!(Read-FixtureRecovery $twin) -or (Read-FixtureRecovery $twin).Ignored) { throw 'Another recording was hidden' }
+Assert-PrivateRoots
+$fixtureRoot = [IO.Path]::GetFullPath($root) + [IO.Path]::DirectorySeparatorChar
+$preserved = Join-Path $game 'original-interrupted.bak'
+foreach ($testPath in @($raw,$twin,$preserved)) {
+    if (![IO.Path]::GetFullPath($testPath).StartsWith($fixtureRoot,[StringComparison]::OrdinalIgnoreCase)) {throw 'Expected test fixture'}
+}
+if ($IsWindows) {
+    [IO.File]::Move($raw,$preserved)
+    [IO.File]::Move($twin,$raw)
+    $fresh = Read-FixtureRecovery $raw
+    if (!$fresh -or $fresh.Ignored -or $fresh.Stamp -ne $muted.Stamp) {throw 'A replacement Windows file inherited the old reminder'}
+    Confirm-FixtureReminder review remind
+    if (!$pending.ContainsKey('review')) {throw 'A stale reminder action succeeded on another file'}
+    [IO.File]::Move($raw,$twin)
+    [IO.File]::Move($preserved,$raw)
+}
+[IO.File]::Delete($twin)
+Confirm-FixtureReminder review remind
+if ($pending.Count -or (Read-FixtureRecovery $raw).Ignored) {throw 'Restored reminders were not persisted'}
+Write-Output 'Interrupted recording reminders survived a fresh scan, manual review, reconnect, twin and file replacement.'
 $pending.Add('test-copy',$item)
 $action = ConvertTo-Message @{ recoveryId='test-copy'; action='recover'; gameOverride='Example' }
 [void]$recovery::HandleRecoveryConfirm($action).GetAwaiter().GetResult()

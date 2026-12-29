@@ -16,31 +16,51 @@ namespace Segra.Backend.Recorder
         private static readonly Dictionary<string, OrphanedFile> _pendingRecoveries = new();
         private static readonly HashSet<string> InProgress = new();
 
-        public static async Task CheckForOrphanedFilesAsync()
+        public static Task CheckForOrphanedFilesAsync() => ScanAsync(review: false);
+        internal static Task ReviewAsync() => ScanAsync(review: true);
+
+        private static async Task ScanAsync(bool review)
         {
             try
             {
                 await MigrationService.WaitForMigrationsAsync();
-                foreach (var file in FindOrphanedVideoFiles())
+                var found = FindOrphanedVideoFiles();
+                foreach (var file in found)
                 {
+                    if (!review && file.Ignored) continue;
                     file.Embedded ??= await EmbeddedMetadataService.ReadAsync(file.FilePath);
-                    lock (_pendingRecoveries)
+                }
+                lock (_pendingRecoveries)
+                {
+                    // A dismissed review or an external file replacement must not leave
+                    // a stale action attached to the next file at the same path.
+                    foreach (var pair in _pendingRecoveries.ToArray())
+                        if (!InProgress.Contains(pair.Key) && !found.Any(f => f.SameOriginal(pair.Value)))
+                            _pendingRecoveries.Remove(pair.Key);
+                    foreach (var file in found)
                     {
+                        if (!review && file.Ignored) continue;
                         if (_pendingRecoveries.Values.Any(p => VideoAccess.Same(p.FilePath, file.FilePath))) continue;
                         _pendingRecoveries.Add(Guid.NewGuid().ToString(), file);
                     }
                 }
-                await SendPendingAsync();
+                await SendSnapshotAsync(review);
             }
-            catch (Exception ex) { Log.Error(ex, "Unable to check for interrupted recordings"); }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Unable to check for interrupted recordings");
+                if (review) await SendSnapshotAsync(true, "Could not check the recording folder. Try again.");
+            }
         }
 
         // Prompts survive a late first window, a WebView reload and a disconnected progress UI.
-        internal static Task SendPendingAsync()
+        internal static Task SendPendingAsync() => SendSnapshotAsync(review: false);
+
+        private static Task SendSnapshotAsync(bool review, string? error = null)
         {
             lock (_pendingRecoveries)
             {
-                var files = _pendingRecoveries.Select(pair => new
+                var files = VisibleRecoveries(review).Select(pair => new
                 {
                     recoveryId = pair.Key,
                     fileName = pair.Value.FileName,
@@ -55,19 +75,25 @@ namespace Segra.Backend.Recorder
                     fileSize = ContentService.FormatFileSize(pair.Value.Stamp.Length),
                     detectedGame = pair.Value.Embedded?.Game ?? pair.Value.FolderGame,
                     tracked = pair.Value.Tracked,
+                    ignored = pair.Value.Ignored,
+                    canIgnore = pair.Value.Original != null,
                     camera = pair.Value.Webcam is { } camera
                         ? new { name = Path.GetFileName(camera.Layer.FilePath), paired = camera.Synchronized && camera.Stamp != null }
                         : null,
                     working = InProgress.Contains(pair.Key)
                 }).ToList();
-                return MessageService.SendFrontendMessage("RecoveryPrompt", new { files, totalCount = files.Count });
+                return MessageService.SendFrontendMessage("RecoveryPrompt", new { files, totalCount = files.Count, review, error });
             }
         }
+
+        private static IEnumerable<KeyValuePair<string, OrphanedFile>> VisibleRecoveries(bool review) =>
+            _pendingRecoveries.Where(pair => review || InProgress.Contains(pair.Key) || !pair.Value.Ignored);
 
         public static async Task HandleRecoveryConfirm(JsonElement parameters)
         {
             if (!parameters.TryGetProperty("recoveryId", out var key) || key.GetString() is not string recoveryId ||
-                !parameters.TryGetProperty("action", out var act) || act.GetString() is not ("recover" or "delete" or "skip")) return;
+                !parameters.TryGetProperty("action", out var act) ||
+                act.GetString() is not ("recover" or "delete" or "skip" or "ignore" or "remind")) return;
             OrphanedFile? file;
             lock (_pendingRecoveries)
             {
@@ -79,7 +105,11 @@ namespace Segra.Backend.Recorder
             string? error = null;
             try
             {
-                if (act.GetString() != "skip")
+                if (act.GetString() is "ignore" or "remind")
+                {
+                    file.SetIgnored(act.GetString() == "ignore");
+                }
+                else if (act.GetString() != "skip")
                 {
                     string path = file.FilePath;
                     if (!VideoAccess.TryBeginChange(path, "Recovering an interrupted recording")) throw new IOException("The recording is in use.");
@@ -87,7 +117,7 @@ namespace Segra.Backend.Recorder
                     {
                         if (!await VideoAccess.DrainCaches(path) || !VideoFile.IsManaged(path, file.Type)
                             || LibraryFolderSync.IsRecordingPath(path) || !NeedsRecovery(path)
-                            || VideoFile.Inspect(path) != file.Stamp
+                            || !file.Unchanged()
                             || ReadTrackedFilePaths(FolderNames.GetMetadataFolderPath(file.Type), out _).Contains(path) != file.Tracked)
                             throw new IOException("The recording has changed.");
                         if (act.GetString() == "delete")
@@ -108,7 +138,9 @@ namespace Segra.Backend.Recorder
             catch (Exception ex)
             {
                 Log.Warning(ex, "Unable to complete recovery action for {Path}", file.FilePath);
-                error = "Could not verify or access this recording. No original was removed. Check disk space and file access, then retry or skip.";
+                error = act.GetString() is "ignore" or "remind"
+                    ? "Could not save your reminder choice. The original is unchanged. Check folder access or try again later."
+                    : "Could not verify or access this recording. No original was removed. Check disk space and file access, then retry or close.";
             }
             finally
             {
@@ -178,9 +210,11 @@ namespace Segra.Backend.Recorder
                     bool tracked = trackedPaths.Contains(PathUtils.Normalize(videoFile));
                     if ((!tracked || InterruptedRecording.IsPending(videoFile))
                         && !LibraryFolderSync.IsRecordingPath(videoFile)
-                        && VideoFile.IsManaged(videoFile, type) && NeedsRecovery(videoFile)
-                        && VideoFile.Inspect(videoFile) is { } stamp && !recovered.Contains(Fingerprint(videoFile, stamp)))
+                        && VideoFile.IsManaged(videoFile, type) && NeedsRecovery(videoFile))
                     {
+                        var original = VideoFile.InspectForRetry(videoFile);
+                        if ((original?.Contents ?? VideoFile.Inspect(videoFile)) is not { } stamp
+                            || recovered.Contains(Fingerprint(videoFile, stamp))) continue;
                         // Detect game from parent folder name (e.g., "Full Sessions/PUBG/video.mp4" -> "PUBG")
                         string? folderGame = null;
                         string? parentDir = Path.GetDirectoryName(videoFile);
@@ -200,6 +234,7 @@ namespace Segra.Backend.Recorder
                             Type = type,
                             FileName = Path.GetFileName(videoFile),
                             Stamp = stamp,
+                            Original = original,
                             Tracked = tracked,
                             Embedded = receipt?.Details,
                             Webcam = receipt?.Webcam,
@@ -433,6 +468,48 @@ namespace Segra.Backend.Recorder
                 set => _filePath = PathUtils.Normalize(value ?? string.Empty);
             }
             public required VideoFile.Stamp Stamp { get; set; }
+            public VideoFile.RetryStamp? Original { get; init; }
+
+            public bool SameOriginal(OrphanedFile other) => VideoAccess.Same(FilePath, other.FilePath)
+                && Original == other.Original && Stamp == other.Stamp && Tracked == other.Tracked;
+
+            public bool Unchanged() => Original != null
+                ? VideoFile.InspectForRetry(FilePath) == Original
+                : VideoFile.Inspect(FilePath) == Stamp;
+
+            // An empty marker is sufficient. Its name binds the decision to one
+            // path, Windows file ID, modification time and sample. Keep the
+            // interruption receipt intact so manual recovery still has the audio,
+            // bookmarks and separate camera details.
+            private string? Marker
+            {
+                get
+                {
+                    if (Original == null) return null;
+                    string path = VideoAccess.Key(FilePath);
+                    if (OperatingSystem.IsWindows()) path = path.ToUpperInvariant();
+                    string id = FormattableString.Invariant($"{path}|{Original.Key.Volume}|{Original.Key.Id:N}|{Stamp.Length}|{Stamp.WriteUtc.Ticks}|{Stamp.Digest}");
+                    string name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
+                    return Path.Combine(FolderNames.CacheFolder, FolderNames.Metadata, "Recovery", name + ".ignored");
+                }
+            }
+
+            public bool Ignored => File.Exists(Marker);
+
+            public void SetIgnored(bool ignore)
+            {
+                if (Marker is not string marker || !VideoFile.IsManaged(FilePath, Type)
+                    || LibraryFolderSync.IsRecordingPath(FilePath) || !NeedsRecovery(FilePath) || !Unchanged())
+                    throw new IOException("The interrupted recording has changed.");
+                if (ignore)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+                    if (!File.Exists(marker))
+                        using (File.Open(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                }
+                else File.Delete(marker);
+            }
+
             public required Content.ContentType Type { get; set; }
             public required string FileName { get; set; }
             public string? FolderGame { get; set; }

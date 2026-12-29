@@ -16,6 +16,7 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
     () => files.find((f) => f.working)?.recoveryId ?? null,
   );
   const [failure, setFailure] = useState('');
+  const [triedRecovery, setTriedRecovery] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [remainingFiles, setRemainingFiles] = useState(files);
   const [gameOverrides, setGameOverrides] = useState<Record<string, string>>({});
@@ -27,6 +28,11 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
 
   const currentFile = remainingFiles[currentIndex];
   const totalCount = remainingFiles.length;
+
+  useEffect(() => {
+    setFailure('');
+    setTriedRecovery(false);
+  }, [currentFile.recoveryId]);
 
   const getCurrentGame = (file: RecoveryFileData) => {
     return gameOverrides[file.recoveryId] || file.detectedGame || '';
@@ -92,9 +98,10 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
     sendMessageToBackend('OpenFileLocation', { FilePath: currentFile.filePath });
   };
 
-  const handleAction = (action: 'recover' | 'delete' | 'skip') => {
+  const handleAction = (action: 'recover' | 'delete' | 'skip' | 'ignore' | 'remind') => {
     if (working) return;
     setFailure('');
+    setTriedRecovery(action === 'recover');
     setWorking(currentFile.recoveryId);
     const selectedGame = getCurrentGame(currentFile);
 
@@ -179,49 +186,53 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
 
   return (
     <>
-      <div className="modal-header pb-4 border-b border-gray-700">
-        <div className="flex items-center justify-between w-full pr-8">
-          <h2 className="font-bold text-3xl mb-0 text-warning">Recover Video Files?</h2>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={goToPrevious}
-              disabled={!!working || currentIndex === 0}
-            >
-              <ChevronLeft size={20} />
-            </Button>
-            <span className="text-gray-400 text-sm">
-              {currentIndex + 1} of {totalCount}
-            </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={goToNext}
-              disabled={!!working || currentIndex === totalCount - 1}
-            >
-              <ChevronRight size={20} />
-            </Button>
-          </div>
+      <div className="modal-header pb-4 border-b border-gray-700 [@media(max-height:600px)]:pb-1">
+        <div className="flex flex-wrap gap-2 items-center justify-between w-full pr-8">
+          <h2 className="font-bold text-2xl mb-0 text-warning">Interrupted recording</h2>
+          {totalCount > 1 && (
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={goToPrevious}
+                aria-label="Previous recording"
+                disabled={!!working || currentIndex === 0}
+              >
+                <ChevronLeft size={20} />
+              </Button>
+              <span className="text-gray-400 text-sm">
+                {currentIndex + 1} of {totalCount}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={goToNext}
+                aria-label="Next recording"
+                disabled={!!working || currentIndex === totalCount - 1}
+              >
+                <ChevronRight size={20} />
+              </Button>
+            </div>
+          )}
         </div>
         <Button
           variant="ghost"
           size="sm"
           icon
           className="absolute right-4 top-4 z-10"
+          aria-label="Close recovery"
           onClick={onClose}
         >
           ✕
         </Button>
       </div>
 
-      <div className="modal-body py-2 mt-4">
-        <div className="text-gray-300 text-lg mb-4">
-          Interrupted recording
-          <div className="font-semibold mt-2">{currentFile.fileName}</div>
+      <div className="modal-body py-2 mt-4 [@media(max-height:600px)]:py-0 [@media(max-height:600px)]:mt-2">
+        <div className="text-gray-300 text-lg mb-4 [@media(max-height:600px)]:mb-2">
+          <div className="font-semibold break-all">{currentFile.fileName}</div>
           <div className="text-sm text-gray-400 mt-1">
-            Recover saves a separate copy of the complete fragments and verifies its video and
-            audio. The original stays in this folder.
+            Rembobine can save the playable part as a separate copy and verify its video and audio.
+            The original stays in this folder.
           </div>
           {currentFile.camera && (
             <p className="text-sm mt-2 break-all">
@@ -240,7 +251,7 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
           )}
         </div>
 
-        <div className="bg-base-200 rounded-lg p-4 space-y-2">
+        <div className="bg-base-200 rounded-lg p-4 space-y-2 [@media(max-height:600px)]:p-2 [@media(max-height:600px)]:space-y-1">
           <div className="flex justify-between items-center">
             <span className="text-gray-400">Type</span>
             <span className="text-gray-200 font-medium">{currentFile.typeLabel}</span>
@@ -294,11 +305,29 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
             </button>
           </div>
         </div>
+        {currentFile.canIgnore && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 [@media(max-height:600px)]:mt-2">
+            <p className="flex-1 min-w-48 text-sm text-gray-400">
+              {currentFile.ignored
+                ? 'Reminders are off for this file. You can still recover it here.'
+                : 'Keep this file without reminders. Find it again in Settings → Storage.'}
+            </p>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="underline underline-offset-4"
+              disabled={!!working}
+              onClick={() => handleAction(currentFile.ignored ? 'remind' : 'ignore')}
+            >
+              {currentFile.ignored ? 'Turn reminders on' : 'Don’t ask again'}
+            </Button>
+          </div>
+        )}
       </div>
 
-      <div className="modal-action mt-6 flex justify-end gap-3">
+      <div className="modal-action mt-4 flex flex-wrap justify-end gap-3 [@media(max-height:600px)]:mt-1">
         <Button variant="success" disabled={!!working} onClick={() => handleAction('recover')}>
-          {working ? 'Working…' : failure ? 'Retry recovery' : 'Recover a copy'}
+          {working ? 'Working…' : failure && triedRecovery ? 'Retry recovery' : 'Recover a copy'}
         </Button>
         {!currentFile.tracked && (
           <Button variant="danger" disabled={!!working} onClick={() => setIsConfirmingDelete(true)}>
@@ -306,7 +335,7 @@ export default function RecoveryModal({ files, onClose }: RecoveryModalProps) {
           </Button>
         )}
         <Button variant="primary" disabled={!!working} onClick={() => handleAction('skip')}>
-          Skip
+          {currentFile.ignored ? 'Close' : 'Not now'}
         </Button>
       </div>
     </>

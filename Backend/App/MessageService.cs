@@ -638,6 +638,9 @@ namespace Segra.Backend.App
                             _ = Task.Run(() => StorageWarningService.HandleStorageWarningConfirm(storageWarningParameterElement));
                             Log.Information("StorageWarningConfirm command received.");
                             break;
+                        case "ReviewInterruptedRecordings":
+                            _ = Task.Run(RecoveryService.ReviewAsync);
+                            break;
                         case "RecoveryConfirm":
                             root.TryGetProperty("Parameters", out JsonElement recoveryParameterElement);
                             _ = Task.Run(() => RecoveryService.HandleRecoveryConfirm(recoveryParameterElement));
