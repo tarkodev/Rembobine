@@ -101,7 +101,35 @@ try {
         Bookmarks = @(@{Type='Goal';Time='00:00:01.750'})
     }
     $importId = New-Source 'Session' 'Unknown capture time' $sessionStart @{ IsImported = $true }
+    $changedId = New-Source 'Session' 'Changed recording' $sessionStart @{ IsImported = $true }
+    $changedPath = Join-Path $library 'Full Sessions/Changed recording.mp4'
+    & $ffmpeg -nostdin -loglevel error -y -f lavfi -i 'testsrc2=s=128x72:r=30:d=12' -f lavfi -i 'sine=d=12' -c:v libx264 -preset ultrafast -threads:v 1 -c:a aac $changedPath
+    if ($LASTEXITCODE) {throw 'Failed to prepare a shortened video'}
     [void]$loader::LoadContentFromFolderIntoState($false, $false).GetAwaiter().GetResult()
+    $short = $state.Content | Where-Object Id -eq $changedId
+    $short.Duration = [TimeSpan]::FromHours(54) # Deliberately stale catalog, 12 s on disk.
+    $digest = (Get-FileHash -LiteralPath $changedPath).Hash
+    foreach ($stale in @(
+        @{startTime=16.250;endTime=21.045},
+        @{startTime=97975.82;endTime=98005.82},
+        @{startTime=11;endTime=13},
+        @{startTime=12;endTime=12.01},
+        @{startTime=1;endTime=3;sourceDuration=47.945}
+    )) {
+        $stale += @{id=10;contentId=$changedId}
+        $request = [Text.Json.JsonDocument]::Parse((@{Segments=@($stale);ForcePrecise=$true} | ConvertTo-Json -Depth 5))
+        try {
+            $ok = $createClip.Invoke($null,@($request.RootElement)).WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+            if ($ok -or (Get-ChildItem -LiteralPath $library -Filter '*.partial' -Recurse -File) -or
+                @($state.Content | Where-Object Type -eq 'Clip').Count) { throw 'Accepted an obsolete segment' }
+        } finally { $request.Dispose() }
+    }
+    $short.Duration = [TimeSpan]::FromSeconds(12)
+    $valid = Invoke-Export @{id=11;contentId=$changedId;startTime=1;endTime=3;sourceDuration=12} -precise $true
+    $support = $assembly.GetType('Segra.Backend.Media.PendingVideo',$true)
+    $tracks = $support.GetMethod('AudioTracks',[Reflection.BindingFlags]'Static,NonPublic').Invoke($null,@([string]$valid.FilePath)).GetAwaiter().GetResult()
+    if ($tracks -ne 1 -or (Get-FileHash -LiteralPath $changedPath).Hash -ne $digest) {throw 'Valid clip lost audio or changed its source'}
+    Write-Output 'Refused obsolete 47.945 s and 54 h ranges against 12 s on disk. A valid range kept its audio.'
     $session = @{ id = 1; contentId = $sessionId; startTime = 3; endTime = 5 }
     $replay = @{ id = 2; contentId = $bufferId; startTime = 1; endTime = 3 }
     $testStart = [datetime]::Now.AddSeconds(-1)

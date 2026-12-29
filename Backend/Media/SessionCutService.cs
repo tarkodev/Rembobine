@@ -149,6 +149,8 @@ internal static partial class SessionCutService
                 (request.DeleteOriginal && (originalStamp == null || (source.Webcam != null && cameraStamp == null))))
                 throw new IOException("The source changed or a recording is missing.");
             double duration = source.Duration.TotalSeconds;
+            var clock = EmbeddedMetadataService.ReadExportSource(source.FilePath, source.LibraryFileIdentity);
+            foreach (var range in request.Ranges) clock.CheckSelection(range.Start, range.End, duration);
             if (request.Ranges.Any(r =>
                 !double.IsFinite(r.Start) || !double.IsFinite(r.End) || r.Start < 0 || r.End <= r.Start ||
                 r.Start >= duration || r.End > duration + 0.1))

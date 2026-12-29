@@ -124,8 +124,26 @@ namespace Segra.Backend.Media
                     return PathUtils.Combine(videoFolder, inputFolderName, inputGameFolder, $"{segment.FileName}.mp4");
                 }).ToList();
 
+                // Validate the entire batch before starting FFmpeg. An old end time
+                // can otherwise make the last-frame padding generate minutes of stills.
+                var inputs = new Dictionary<string, EmbeddedMetadataService.ExportSource>(VideoAccess.Paths);
+                var sources = SourceContent().ToLookup(c => c.Id);
+                int[] expectedAudio = new int[segments.Count];
+                for (int i = 0; i < segments.Count; i++)
+                {
+                    var segment = segments[i];
+                    string path = inputFilePaths[i];
+                    if (!inputs.TryGetValue(path, out var input))
+                    {
+                        var source = sources[segment.ContentId!].FirstOrDefault(c => VideoAccess.Same(c.FilePath, path));
+                        inputs[path] = input = EmbeddedMetadataService.ReadExportSource(path, source?.LibraryFileIdentity);
+                    }
+                    input.CheckSelection(segment.StartTime, segment.EndTime, segment.SourceDuration);
+                    expectedAudio[i] = unionAudioLayout?.Count ?? Math.Min(1, input.AudioTracks);
+                }
+
                 // The join copies the encoded streams, so clips cut from different videos must share one format
-                List<string> sourceVideos = inputFilePaths.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                List<string> sourceVideos = inputs.Keys.ToList();
                 bool joinsVideos = !createSeparateClips && sourceVideos.Count > 1;
                 List<WebcamLayer?> webcams = segments.Select(GetVisibleWebcam).ToList();
                 bool streamCopyRequested = !forcePrecise && Settings.Instance.ClipStreamCopy;
@@ -199,6 +217,7 @@ namespace Segra.Backend.Media
                         Log.Error($"Failed to create temp clip file: {tempFileNames[i]}");
                         throw new Exception($"Failed to extract clip from {segment.FileName}");
                     }
+                    await PendingVideo.Validate(tempFileNames[i], TimeSpan.FromSeconds(clipDuration), expectedAudio[i], decode: false);
                 }
 
                 // Copying is mostly ffmpeg reading the source's index, so copies run side by side; encodes would compete for the encoder
@@ -226,6 +245,11 @@ namespace Segra.Backend.Media
                     }
                 }
 
+                // The indexer cannot rewrite a leased input, but another program
+                // can still replace or retime it while FFmpeg is reading it.
+                foreach (var (path, input) in inputs)
+                    if (EmbeddedMetadataService.ReadExportSource(path, input.Identity) != input)
+                        throw new IOException("The source changed during export. Review the segment times and try again.");
                 foreach (int i in segmentIndexes)
                 {
                     extractedSegments.Add(segments[i]);
@@ -260,7 +284,6 @@ namespace Segra.Backend.Media
                         DateTime? segmentEndTime = GetRecordingEndTime(recordingSources, segment);
                         string timestamp = (segmentEndTime ?? batchTimestamp).ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
                         string outputFileName = $"{timestamp}_segment-{i + 1:000}.mp4";
-                        await PendingVideo.Validate(tempClipFiles[i], TimeSpan.FromSeconds(segment.EndTime - segment.StartTime), decode: false);
                         string segmentOutputFilePath = PendingVideo.PublishUnique(tempClipFiles[i], PathUtils.Combine(segmentOutputFolder, outputFileName));
                         tempClipFiles[i] = string.Empty;
 
@@ -286,7 +309,6 @@ namespace Segra.Backend.Media
 
                     if (tempClipFiles.Count == 1)
                     {
-                        await PendingVideo.Validate(tempClipFiles[0], TimeSpan.FromSeconds(totalDuration), decode: false);
                         outputFilePath = PendingVideo.PublishUnique(tempClipFiles[0], requested);
                         tempClipFiles.Clear();
                     }
@@ -346,7 +368,7 @@ namespace Segra.Backend.Media
                                 ActiveFFmpegProcesses.Remove(id);
                             }
                         }
-                        await PendingVideo.Validate(staged.TemporaryPath, TimeSpan.FromSeconds(totalDuration),
+                        await PendingVideo.Validate(staged.TemporaryPath, TimeSpan.FromSeconds(totalDuration), expectedAudio.Max(),
                             tolerance: Math.Max(0.25, 0.1 * tempClipFiles.Count), decode: false);
                         outputFilePath = staged.PublishUnique(requested);
                     }
@@ -493,6 +515,9 @@ namespace Segra.Backend.Media
             try
             {
                 await SendProgress(0);
+                foreach (var source in sessions)
+                    EmbeddedMetadataService.ReadExportSource(source.FilePath, source.LibraryFileIdentity)
+                        .CheckSelection(0, source.Duration.TotalSeconds, source.Duration.TotalSeconds);
                 if (!await CanMergeWithoutReencoding(sessions))
                 {
                     Log.Warning($"[Clip {id}] Sessions differ in video or audio format, not merging");

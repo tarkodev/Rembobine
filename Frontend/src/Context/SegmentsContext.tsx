@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useEffectEvent, ReactNode } from 'react';
 import { Content, Segment } from '../Models/types';
+import { timeStringToSeconds } from '../Utils/NumberUtils';
 
 import { useSettings } from './SettingsContext';
 
@@ -31,6 +32,8 @@ function rebaseSegments(drafts: Segment[], result: CutResult, clear: boolean): S
     ...s,
     id,
     contentId: r.contentId,
+    sourceDuration: undefined,
+    needsReview: false,
     fileName: r.fileName,
     filePath: r.filePath,
     adjustedFrom: undefined,
@@ -70,7 +73,17 @@ export const SegmentsProvider = ({ children }: { children: ReactNode }) => {
   const settings = useSettings();
   const onLibraryMessage = useEffectEvent((event: CustomEvent) => {
     const { method, content } = event.detail;
-    if (method === 'SessionCutOriginalDeleted') {
+    if (method === 'VideoFileRewritten' && content.retimed) {
+      // Drafts can come from several videos, including one no longer open.
+      // Preserve the original boundaries for review, but never export them silently.
+      setSegments((drafts) =>
+        drafts.map((draft) =>
+          draft.contentId === content.id
+            ? { ...draft, needsReview: true, isLoading: false, thumbnailDataUrl: undefined }
+            : draft,
+        ),
+      );
+    } else if (method === 'SessionCutOriginalDeleted') {
       const result = content as CutResult;
       const clear = settings.clipClearSegmentsAfterCreatingClip;
       setSegments((drafts) => rebaseSegments(drafts, result, clear));
@@ -94,16 +107,26 @@ export const SegmentsProvider = ({ children }: { children: ReactNode }) => {
                     item.filePath.replace(/\\/g, '/') === draft.filePath.replace(/\\/g, '/'),
                 )
               : library.find((item) => item.id === draft.contentId);
+          if (!video) return draft;
+          const retimed =
+            !draft.contentId.startsWith('live-') &&
+            !!draft.sourceDuration &&
+            Math.abs(
+              timeStringToSeconds(video.duration) - timeStringToSeconds(draft.sourceDuration),
+            ) > 0.001;
           if (
-            !video ||
-            (video.id === draft.contentId &&
-              video.filePath === draft.filePath &&
-              video.title === draft.title)
+            video.id === draft.contentId &&
+            video.filePath === draft.filePath &&
+            video.title === draft.title &&
+            video.duration === draft.sourceDuration
           )
             return draft;
           changed = true;
           return {
             ...draft,
+            sourceDuration: video.duration,
+            needsReview: draft.needsReview || retimed,
+            ...(retimed ? { thumbnailDataUrl: undefined, isLoading: false } : {}),
             contentId: video.id,
             title: video.title,
             fileName: video.fileName,
@@ -132,7 +155,7 @@ export const SegmentsProvider = ({ children }: { children: ReactNode }) => {
   const setSegmentThumbnail = (id: number, thumbnailDataUrl?: string) => {
     setSegments((prev) =>
       prev.map((seg) =>
-        seg.id === id
+        seg.id === id && !seg.needsReview
           ? { ...seg, thumbnailDataUrl: thumbnailDataUrl ?? seg.thumbnailDataUrl, isLoading: false }
           : seg,
       ),

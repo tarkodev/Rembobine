@@ -1506,6 +1506,7 @@ namespace Segra.Backend.App
                             Id = id,
                             Type = content.Type.ToString(),
                             ContentId = content.Id,
+                            SourceDuration = segmentElement.TryGetProperty("sourceDuration", out var clock) && clock.TryGetDouble(out double seconds) ? seconds : null,
                             StartTime = startTime,
                             EndTime = endTime,
                             FirstFrameTime = segmentElement.TryGetProperty("firstFrameTime", out var firstFrame) && firstFrame.ValueKind == JsonValueKind.Number ? firstFrame.GetDouble() : null,

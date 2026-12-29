@@ -194,8 +194,14 @@ export default function VideoComponent({ video }: { video: Content }) {
       job.segments[0]?.contentId === video.id,
   );
   const adjustedCut = segments.find(
-    (seg) => seg.id === activeSegmentId && seg.contentId === video.id && seg.adjustedFrom,
+    (seg) =>
+      !seg.needsReview &&
+      seg.id === activeSegmentId &&
+      seg.contentId === video.id &&
+      seg.adjustedFrom,
   );
+  const pendingReview = segments.some((seg) => seg.needsReview);
+  const pendingHere = segments.some((seg) => seg.needsReview && seg.contentId === video.id);
   const showClipTools =
     settings.showClipToolsOnClips ||
     video.type === 'Session' ||
@@ -581,7 +587,7 @@ export default function VideoComponent({ video }: { video: Content }) {
   const bookmarksReady = duration > 0 && pixelsPerSecond > 0;
   const segmentsRef = useRef(segments);
   useEffect(() => {
-    segmentsRef.current = segments;
+    segmentsRef.current = segments.filter((s) => !s.needsReview);
   }, [segments]);
 
   // Track in-flight thumbnail requests to avoid stale overwrites
@@ -643,6 +649,7 @@ export default function VideoComponent({ video }: { video: Content }) {
       const current = segments.find((s) => s.id === original.id);
       if (
         !current ||
+        current.needsReview ||
         current.contentId !== original.contentId ||
         current.startTime !== original.startTime ||
         current.endTime !== original.endTime
@@ -665,12 +672,12 @@ export default function VideoComponent({ video }: { video: Content }) {
     [segments, preview],
   );
   const sortedSegments = useMemo(
-    () => [...visibleSegments].sort((a, b) => a.startTime - b.startTime),
+    () => visibleSegments.filter((s) => !s.needsReview).sort((a, b) => a.startTime - b.startTime),
     [visibleSegments],
   );
   const totalSegmentsDuration = useMemo(
-    () => visibleSegments.reduce((sum, s) => sum + Math.max(0, s.endTime - s.startTime), 0),
-    [visibleSegments],
+    () => sortedSegments.reduce((sum, s) => sum + Math.max(0, s.endTime - s.startTime), 0),
+    [sortedSegments],
   );
 
   useEffect(() => {
@@ -890,6 +897,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     const time = player.currentTime;
     const containing = segments.filter(
       (s) =>
+        !s.needsReview &&
         s.contentId === video.id &&
         s.startTime <= time &&
         // A new play from the parked frame must be able to cross the cut.
@@ -902,7 +910,7 @@ export default function VideoComponent({ video }: { video: Content }) {
   const checkSegmentEnd = useEffectEvent((player: HTMLVideoElement) => {
     if (playbackSegmentId.current === null || player.seeking) return;
     const segment = segments.find((s) => s.id === playbackSegmentId.current);
-    if (!segment || !settings.pauseAtSegmentEnd) {
+    if (!segment || segment.needsReview || !settings.pauseAtSegmentEnd) {
       playbackSegmentId.current = null;
       return;
     }
@@ -1529,6 +1537,7 @@ export default function VideoComponent({ video }: { video: Content }) {
     const newSegment: Segment = {
       id: Date.now(),
       contentId: video.id,
+      sourceDuration: video.duration,
       recordingStartedAt: video.recordingStartedAt,
       type: video.type,
       startTime: start,
@@ -1570,16 +1579,33 @@ export default function VideoComponent({ video }: { video: Content }) {
       : precise
         ? segments.filter((s) => s.contentId === video.id)
         : segments;
-    if (!exporting.length) return;
+    if (!exporting.length || exporting.some((s) => s.needsReview)) return;
     setPreparingClip(true);
     try {
       const frames = await readSegmentFrames(exporting);
+      if (
+        exporting.some(
+          (s) =>
+            !segmentsRef.current.some(
+              (current) =>
+                current.id === s.id &&
+                current.contentId === s.contentId &&
+                current.startTime === s.startTime &&
+                current.endTime === s.endTime,
+            ),
+        )
+      )
+        return;
       const params = {
         ...(precise ? { ForcePrecise: true } : {}),
         OutputMode: exporting.length === 1 ? 'combined' : clipOutputMode,
         Segments: exporting.map((s) => ({
           id: s.id,
           contentId: s.contentId,
+          sourceDuration:
+            s.sourceDuration && !s.contentId.startsWith('live-')
+              ? timeStringToSeconds(s.sourceDuration)
+              : undefined,
           startTime: s.startTime,
           endTime: s.endTime,
           ...frames.get(s.id),
@@ -1594,6 +1620,7 @@ export default function VideoComponent({ video }: { video: Content }) {
   };
 
   const handleLosslessCut = (deleteOriginal: boolean) => {
+    if (pendingHere) return;
     const selected = segments.filter((s) => s.contentId === video.id);
     if (!selected.length) {
       setShowNoSegmentsIndicator(true);
@@ -2922,6 +2949,26 @@ export default function VideoComponent({ video }: { video: Content }) {
             playhead={duration > 0 ? currentTime / duration : 0}
             onChange={changeTimelineWindow}
           />
+          {pendingReview && showClipTools && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 text-sm text-warning"
+            >
+              <span>Video duration changed. Review the affected segments before exporting.</span>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost shrink-0"
+                onClick={() => {
+                  if (compact) segmentPanel.current?.showPopover();
+                  segmentPanel.current
+                    ?.querySelector('[data-segment-review]')
+                    ?.scrollIntoView({ block: 'nearest' });
+                }}
+              >
+                Review
+              </button>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 py-1 shrink-0">
             <div className="flex flex-wrap items-center gap-3 @max-[42rem]:gap-1">
               {(video.type === 'Clip' || video.type === 'Highlight') &&
@@ -2958,7 +3005,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                     size="sm"
                     className="h-10 hover:text-accent"
                     onClick={() => void handleCreateClip()}
-                    disabled={preparingClip}
+                    disabled={preparingClip || (pendingReview && !adjustedCut)}
                   >
                     <Clapperboard className="w-5 h-5" />
                     <span className="grid justify-items-start">
@@ -2986,7 +3033,7 @@ export default function VideoComponent({ video }: { video: Content }) {
                   {video.type === 'Session' && !video.id.startsWith('live-') && (
                     <LosslessCutButton
                       key={video.id}
-                      busy={cuttingThisSession || preparingClip}
+                      busy={cuttingThisSession || preparingClip || pendingHere}
                       onPrecise={() => void handleCreateClip(true)}
                       hasSegments={segments.some((s) => s.contentId === video.id)}
                       onCut={handleLosslessCut}
@@ -3050,23 +3097,79 @@ export default function VideoComponent({ video }: { video: Content }) {
               </div>
             )}
             <div className="flex-1 min-h-0 pt-4 pl-4 pr-0.5 overflow-y-auto">
-              {visibleSegments.map((seg, index) => (
-                <SegmentCard
-                  key={seg.id}
-                  segment={seg}
-                  index={index}
-                  moveCard={moveCard}
-                  formatTime={formatTime}
-                  isHovered={hoveredSegmentId === seg.id}
-                  segmentHover={segmentHover}
-                  removeSegment={removeSegment}
-                  audioTrackNames={video.audioTrackNames}
-                  audioTrackTypes={video.audioTrackTypes}
-                  onAudioMixChange={(id, mix) =>
-                    updateSegment({ ...segments.find((s) => s.id === id)!, ...mix })
-                  }
-                />
-              ))}
+              {visibleSegments.map((seg, index) => {
+                if (seg.needsReview) {
+                  const source = appState.content.find((c) => c.id === seg.contentId);
+                  const length =
+                    seg.contentId === video.id
+                      ? duration
+                      : source
+                        ? timeStringToSeconds(source.duration)
+                        : 0;
+                  const valid = !!source && seg.startTime < length && seg.endTime <= length + 0.001;
+                  return (
+                    <div
+                      key={seg.id}
+                      data-segment-review
+                      className="mr-3 mb-3 rounded-lg border border-warning/40 p-3 text-sm"
+                    >
+                      <p className="break-words font-medium">{seg.title || seg.fileName}</p>
+                      <p className="tabular-nums">
+                        {formatTime(seg.startTime)} – {formatTime(seg.endTime)}
+                      </p>
+                      <p className="my-2 text-warning">
+                        {valid
+                          ? 'Check these times against the new video.'
+                          : 'Outside the new duration. Select a new range.'}
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {valid && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => {
+                              const next = {
+                                ...seg,
+                                needsReview: false,
+                                sourceDuration: source.duration,
+                                isLoading: true,
+                              };
+                              updateSegment(next);
+                              void refreshSegmentThumbnail(next);
+                            }}
+                          >
+                            Use these times
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => handleDeleteSegment(seg.id)}
+                        >
+                          Remove segment
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <SegmentCard
+                    key={seg.id}
+                    segment={seg}
+                    index={index}
+                    moveCard={moveCard}
+                    formatTime={formatTime}
+                    isHovered={hoveredSegmentId === seg.id}
+                    segmentHover={segmentHover}
+                    removeSegment={removeSegment}
+                    audioTrackNames={video.audioTrackNames}
+                    audioTrackTypes={video.audioTrackTypes}
+                    onAudioMixChange={(id, mix) =>
+                      updateSegment({ ...segments.find((s) => s.id === id)!, ...mix })
+                    }
+                  />
+                );
+              })}
               {clipOutputMode === 'combined' && segments.length > 0 && (
                 <div className="flex items-center justify-center pb-1">
                   <span

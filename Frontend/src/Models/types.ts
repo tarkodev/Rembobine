@@ -689,6 +689,8 @@ export const initialSettings: Settings = {
 export interface Segment {
   id: number;
   contentId: string;
+  sourceDuration?: string;
+  needsReview?: boolean;
   recordingStartedAt?: string;
   type: ContentType;
   startTime: number;

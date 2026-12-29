@@ -22,13 +22,37 @@ export async function checkRetimedPlayer(page, session, useLongFile) {
   await page.waitForFunction(() => document.querySelector("video")?.duration === 12);
   await player.evaluate(v => { v.pause(); v.currentTime = 5; });
   await ready(12, 5);
+  const add = page.getByTitle("Add Segment", {exact:true});
+  const create = page.getByRole("button", {name:/^Create Clips?$/});
+  await add.click();
   await replace(true, 5);
   await page.getByText("00:05 / 54:00:00", {exact: true}).waitFor();
+  await page.getByText(/Video duration changed/).waitFor();
+  assert.equal(await create.isDisabled(),true);
+  await page.getByRole("button",{name:"Use these times",exact:true}).click();
+  assert.equal(await create.isDisabled(),false);
   await player.evaluate(v => { v.currentTime = 97975.82; });
   await ready(194400, 97975.82);
+  await add.click();
   await replace(false, 12);
   await page.getByText("00:12 / 00:12", {exact: true}).waitFor();
   assert.equal(await page.locator("video").count(), 1);
+  await page.getByText(/Outside the new duration/).waitFor();
+  assert.equal(await create.isDisabled(),true);
+  assert.equal(await page.getByRole("button",{name:"Use these times",exact:true}).count(),1);
+  await page.getByRole("button",{name:"Use these times",exact:true}).click();
+  assert.equal(await create.isDisabled(),true);
+  await page.getByRole("button",{name:"Remove segment",exact:true}).click();
+  const confirm = page.getByRole("dialog").getByRole("button",{name:"Delete",exact:true});
+  if (await confirm.count()) await confirm.click();
+  await page.getByText(/Video duration changed/).waitFor({state:"hidden"});
+  await create.click();
+  await page.waitForFunction(() => window.testMessages.some(m => m.Method === "CreateClip"));
+  const exported = await page.evaluate(() => window.testMessages.filter(m => m.Method === "CreateClip"));
+  assert.equal(exported.length,1);
+  assert.equal(exported[0].Parameters.Segments.length,1);
+  assert.ok(exported[0].Parameters.Segments[0].endTime <= 12);
+  console.log("The editor blocked old 54 h ranges and preserved the separately reviewed selection.");
   console.log("The open player kept its position on extension and clamped it on shortening.");
 }
 

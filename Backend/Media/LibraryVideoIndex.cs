@@ -272,8 +272,15 @@ internal sealed class LibraryVideoIndex
                 {
                     string waveform = FolderNames.GetWaveformFilePath(item.Type, item.Id);
                     WaveformView.Release(waveform);
-                    File.Delete(waveform);
-                    File.Delete(FolderNames.GetThumbnailFilePath(item.Type, item.Id));
+                    // File.Delete ignores an absent file, but throws when its
+                    // parent directory is missing. Both caches are optional.
+                    static void Invalidate(string asset)
+                    {
+                        try { File.Delete(asset); }
+                        catch (DirectoryNotFoundException) { }
+                    }
+                    Invalidate(waveform);
+                    Invalidate(FolderNames.GetThumbnailFilePath(item.Type, item.Id));
                 }
                 current.LibraryFileIdentity = identity;
                 current.LibraryRevision = revision;

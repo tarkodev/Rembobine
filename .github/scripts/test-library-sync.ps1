@@ -175,6 +175,17 @@ try {
     $previousDate = [IO.File]::GetLastWriteTimeUtc($moved)
     [IO.File]::Copy($sample, $moved, $true)
     [IO.File]::SetLastWriteTimeUtc($moved, $previousDate)
+    # Optional cache directories may have been cleared while the app was closed.
+    foreach ($kind in 'thumbnails','waveforms') {
+        $assets = [IO.Path]::GetFullPath((Join-Path $cache $kind 'Highlights'))
+        $backup = [IO.Path]::GetFullPath((Join-Path $fixture "previous-$kind"))
+        foreach ($candidate in $assets,$backup) {
+            if (![IO.Path]::GetRelativePath($fixture,$candidate).StartsWith('..') -and
+                $candidate.StartsWith($fixture+[IO.Path]::DirectorySeparatorChar)) { continue }
+            throw 'Unexpected cache directory outside fixture'
+        }
+        if ([IO.Directory]::Exists($assets)) { [IO.Directory]::Move($assets,$backup) }
+    }
     $watcher = [Activator]::CreateInstance($syncType, $true)
     $cancel = [Threading.CancellationTokenSource]::new()
     try {

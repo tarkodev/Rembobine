@@ -6,6 +6,7 @@ namespace Segra.Backend.Core.Models
         // TODO (os): make this of type ContentType
         public required string Type { get; set; }
         public string? ContentId { get; set; }
+        public double? SourceDuration { get; set; }
         public double StartTime { get; set; }
         public double EndTime { get; set; }
         public double? FirstFrameTime { get; set; }
