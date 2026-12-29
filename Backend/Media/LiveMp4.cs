@@ -12,6 +12,7 @@ namespace Segra.Backend.Media
         public long DataStart { get; init; }
         public long DataLength { get; init; }
         public TimeSpan Duration { get; init; }
+        internal EmbeddedMetadataService.ExportSource? Export { get; init; }
         public long Length => Header.Length + DataLength;
 
         private static readonly object _lock = new();
@@ -215,13 +216,17 @@ namespace Segra.Backend.Media
 
             mdatHeader.CopyTo(result, headerLength - 16);
             var video = tracks.Values.FirstOrDefault(t => t.IsVideo) ?? tracks.Values.First();
+            var duration = TimeSpan.FromSeconds(video.TotalDuration / (double)Math.Max(1u, video.Timescale));
             return new LiveMp4
             {
                 SourcePath = path,
                 Header = result,
                 DataStart = dataStart,
                 DataLength = dataLength,
-                Duration = TimeSpan.FromSeconds(video.TotalDuration / (double)Math.Max(1u, video.Timescale)),
+                Duration = duration,
+                Export = video.IsVideo
+                    ? EmbeddedMetadataService.ExportSource.FromFragments(fs, dataStart, dataLength, duration, tracks.Values.Count(t => t.IsAudio))
+                    : null,
             };
         }
 

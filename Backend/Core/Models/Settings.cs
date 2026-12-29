@@ -1683,6 +1683,11 @@ namespace Segra.Backend.Core.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? LibraryRevision { get; set; }
 
+        // A live view can close before its export starts. Keep only the clocks
+        // and a small sample of complete fragments, never the entire seek index.
+        [JsonIgnore]
+        internal EmbeddedMetadataService.ExportSource? SnapshotSource { get; init; }
+
         // This revision is part of the same sidecar transaction as the edit.
         // An older scheduled MP4 write must not acknowledge a newer revision.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

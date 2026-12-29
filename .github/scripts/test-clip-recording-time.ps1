@@ -130,6 +130,62 @@ try {
     $tracks = $support.GetMethod('AudioTracks',[Reflection.BindingFlags]'Static,NonPublic').Invoke($null,@([string]$valid.FilePath)).GetAwaiter().GetResult()
     if ($tracks -ne 1 -or (Get-FileHash -LiteralPath $changedPath).Hash -ne $digest) {throw 'Valid clip lost audio or changed its source'}
     Write-Output 'Refused obsolete 47.945 s and 54 h ranges against 12 s on disk. A valid range kept its audio.'
+    # Hold a writable handle like OBS, then append beyond the player's view. The
+    # viewer may release its large index before a queued clip begins exporting.
+    $source = Join-Path $fixture 'growing.mp4'
+    & $ffmpeg -nostdin -loglevel error -i $sample -c copy -movflags +empty_moov+frag_keyframe+default_base_moof -frag_duration 1000000 $source
+    if ($LASTEXITCODE) {throw 'Cannot generate fragmented MP4'}
+    $liveType = $assembly.GetType('Segra.Backend.Media.LiveMp4',$true)
+    $snapshot = [Activator]::CreateInstance($assembly.GetType('Segra.Backend.Core.Models.Content',$true))
+    $snapshot.Type = 'Session'
+    $snapshot.Id = 'live-' + [guid]::NewGuid().ToString()
+    $snapshot.FileName = 'growing'
+    $snapshot.FilePath = $source
+    $snapshot.Game = 'Fixture'
+    $snapshot.CreatedAt = $sessionStart
+    $snapshot.RecordingStartedAt = $sessionStart
+    $instance = [Reflection.BindingFlags]'NonPublic,Instance'
+    $handle = [IO.File]::Open($source,'Open','ReadWrite','ReadWrite,Delete')
+    try {
+        $index = $liveType::TryBuild($source)
+        if (!$index -or $index.Duration.TotalSeconds -lt 4) {throw 'Missing complete fragments'}
+        $snapshot.Duration = $index.Duration
+        $info = $liveType.GetProperty('Export',$instance).GetValue($index)
+        $snapshot.GetType().GetProperty('SnapshotSource',$instance).SetValue($snapshot,$info)
+        $messageType.GetProperty('LiveContent').SetValue($null,$snapshot)
+        $liveType::Current = $null
+        $handle.Position = $handle.Length
+        $handle.Write([byte[]]@(0,0,0,8,102,114,101,101),0,8)
+        $handle.Flush()
+        $part = @{id=12;contentId=$snapshot.Id;startTime=1;endTime=3;sourceDuration=$null}
+        $fromLive = Invoke-Export $part -precise $true
+        $trackCount = $support.GetMethod('AudioTracks',[Reflection.BindingFlags]'Static,NonPublic').Invoke($null,@([string]$fromLive.FilePath)).GetAwaiter().GetResult()
+        if ($trackCount -ne 1 -or [math]::Abs($fromLive.Duration.TotalSeconds-2) -gt 0.1) {throw 'Incomplete live clip'}
+        $count = @($state.Content | Where-Object Type -eq 'Clip').Count
+        foreach ($change in 'outside','mutated','shortened') {
+            if ($change -eq 'outside') {
+                $part.endTime = $snapshot.Duration.TotalSeconds + 1
+            } elseif ($change -eq 'mutated') {
+                $part.endTime = 3
+                $handle.Position = $index.DataStart + 24
+                $value = $handle.ReadByte()
+                $handle.Position--
+                $handle.WriteByte($value -bxor 1)
+                $handle.Flush()
+            } else {
+                $handle.SetLength($index.DataStart + $index.DataLength - 500)
+            }
+            $request = [Text.Json.JsonDocument]::Parse((@{Segments=@($part);ForcePrecise=$true} | ConvertTo-Json -Depth 5))
+            try {
+                if ($createClip.Invoke($null,@($request.RootElement)).WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult() -or
+                    @($state.Content | Where-Object Type -eq 'Clip').Count -ne $count) {throw "Accepted an invalid live export ($change)"}
+            } finally { $request.Dispose() }
+        }
+    } finally {
+        $messageType.GetProperty('LiveContent').SetValue($null,$null)
+        $handle.Dispose()
+    }
+    Write-Output 'Live clip retained audio while a writable Hybrid MP4 grew. Expired bounds, changed fragments and truncation were rejected.'
     $session = @{ id = 1; contentId = $sessionId; startTime = 3; endTime = 5 }
     $replay = @{ id = 2; contentId = $bufferId; startTime = 1; endTime = 3 }
     $testStart = [datetime]::Now.AddSeconds(-1)

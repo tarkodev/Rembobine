@@ -136,7 +136,12 @@ namespace Segra.Backend.Media
                     if (!inputs.TryGetValue(path, out var input))
                     {
                         var source = sources[segment.ContentId!].FirstOrDefault(c => VideoAccess.Same(c.FilePath, path));
-                        inputs[path] = input = EmbeddedMetadataService.ReadExportSource(path, source?.LibraryFileIdentity);
+                        if (source?.SnapshotSource is { } snapshot)
+                        {
+                            snapshot.Verify(path);
+                            inputs[path] = input = snapshot;
+                        }
+                        else inputs[path] = input = EmbeddedMetadataService.ReadExportSource(path, source?.LibraryFileIdentity);
                     }
                     input.CheckSelection(segment.StartTime, segment.EndTime, segment.SourceDuration);
                     expectedAudio[i] = unionAudioLayout?.Count ?? Math.Min(1, input.AudioTracks);
@@ -248,8 +253,7 @@ namespace Segra.Backend.Media
                 // The indexer cannot rewrite a leased input, but another program
                 // can still replace or retime it while FFmpeg is reading it.
                 foreach (var (path, input) in inputs)
-                    if (EmbeddedMetadataService.ReadExportSource(path, input.Identity) != input)
-                        throw new IOException("The source changed during export. Review the segment times and try again.");
+                    input.Verify(path);
                 foreach (int i in segmentIndexes)
                 {
                     extractedSegments.Add(segments[i]);

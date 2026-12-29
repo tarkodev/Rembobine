@@ -6,6 +6,29 @@ internal static partial class EmbeddedMetadataService
 {
     internal sealed record ExportSource(string Identity, double MovieSeconds, double VideoSeconds, int AudioTracks)
     {
+        private sealed record Fragments(long Start, long Length, VideoFile.FileKey? Key);
+        private Fragments? Live { get; init; }
+
+        // A Hybrid MP4 is still growing. Bind the export to the exact complete
+        // fragments the player indexed, without trusting the unfinished moov.
+        internal static ExportSource FromFragments(FileStream file, long start, long length, TimeSpan duration, int audio) =>
+            new(VideoFile.SampleRange(file, start, length), duration.TotalSeconds, duration.TotalSeconds, audio)
+            {
+                Live = new(start, length, VideoFile.ReadKey(file))
+            };
+
+        internal void Verify(string path)
+        {
+            if (Live is { } view)
+            {
+                using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (VideoFile.ReadKey(file) == view.Key && VideoFile.SampleRange(file, view.Start, view.Length) == Identity)
+                    return;
+            }
+            else if (ReadExportSource(path, Identity) == this) return;
+            throw new IOException("The source changed during export. Review the segment times and try again.");
+        }
+
         internal void CheckSelection(double start, double end, double? selectedDuration = null)
         {
             // The movie can outlast the video by an audio packet. Allow normal

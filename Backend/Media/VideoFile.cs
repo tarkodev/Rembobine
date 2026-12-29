@@ -46,16 +46,23 @@ internal static class VideoFile
     {
         long length = file.Length;
         var modified = File.GetLastWriteTimeUtc(file.SafeFileHandle);
+        return new Stamp(length, modified, SampleRange(file, 0, length));
+    }
+
+    internal static string SampleRange(FileStream file, long start, long length)
+    {
+        if (start < 0 || length < 0 || file.Length - start < length)
+            throw new InvalidDataException("The selected recording range is no longer available.");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Span<byte> bytes = stackalloc byte[(int)Math.Min(8192, length)];
         long end = length - bytes.Length;
         foreach (long offset in new[] { 0L, end / 2, end })
         {
-            file.Position = offset;
+            file.Position = start + offset;
             file.ReadExactly(bytes);
             hash.AppendData(bytes);
         }
-        return new Stamp(length, modified, Convert.ToHexString(hash.GetHashAndReset()));
+        return Convert.ToHexString(hash.GetHashAndReset());
     }
 
     internal static Stamp? Inspect(string path)
@@ -77,7 +84,7 @@ internal static class VideoFile
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FileKey info, uint size);
 
-    private static FileKey? ReadKey(FileStream file)
+    internal static FileKey? ReadKey(FileStream file)
     {
         if (!OperatingSystem.IsWindows()) return default(FileKey);
         const int fileIdInfo = 18;
