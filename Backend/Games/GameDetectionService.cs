@@ -26,15 +26,26 @@ namespace Segra.Backend.Games
         private static HashSet<int> _knownPids = new();
         private static System.Threading.Timer? _procPollTimer;
         private static int _pollInProgress;
+        private static readonly DetectionActivity _activity = new(Environment.TickCount64);
+
+        private static void LogDetectionSummary()
+        {
+            if (_activity.TakeSummary(Environment.TickCount64) is { } summary)
+                Log.Information("{Summary}", summary);
+        }
         // Written only by the process watcher, including its initial snapshot.
         private static readonly Dictionary<int, RunningGame> _runningGames = new();
 
 #if WINDOWS
         // PID ownership matters: several helpers can share the game's executable.
-        private static readonly ConcurrentDictionary<int, string> _waitingForWindow = new();
+        private readonly record struct WindowRequest(string Path, long Since);
+        private static readonly ConcurrentDictionary<int, WindowRequest> _waitingForWindow = new();
         private static readonly Lock _startGameLock = new();
 
-        internal static void WaitForGameWindow(int pid, string exePath) => _waitingForWindow[pid] = exePath;
+        internal static void WaitForGameWindow(int pid, string exePath) =>
+            _waitingForWindow.AddOrUpdate(pid, static (_, path) => new WindowRequest(path, Environment.TickCount64),
+                static (_, previous, path) => string.Equals(previous.Path, path, StringComparison.OrdinalIgnoreCase)
+                    ? previous : new WindowRequest(path, Environment.TickCount64), exePath);
 
         // Only the existing process poll consumes this queue. A launch, a focus
         // event and the periodic foreground check can all offer the same PID.
@@ -51,7 +62,9 @@ namespace Segra.Backend.Games
             foreach (var pending in _waitingForWindow)
             {
                 if (livePids.Contains(pending.Key)) candidates.Add(pending.Key);
-                else if (!IsProcessRunning(pending.Key)) _waitingForWindow.TryRemove(pending);
+                else if (!IsProcessRunning(pending.Key) && _waitingForWindow.TryRemove(pending))
+                    Log.Information("PID {Pid} exited after {Delay} ms before a usable game window was found", pending.Key,
+                        Environment.TickCount64 - pending.Value.Since);
             }
             if (candidates.Count == 0) return null;
 
@@ -60,8 +73,9 @@ namespace Segra.Backend.Games
             _ = GetWindowThreadProcessId(GetForegroundWindow(), out uint foreground);
             foreach (int pid in ready.OrderByDescending(id => id == foreground))
             {
-                if (!_waitingForWindow.TryGetValue(pid, out string? exePath)) continue;
-                var entry = KeyValuePair.Create(pid, exePath);
+                if (!_waitingForWindow.TryGetValue(pid, out var request)) continue;
+                string exePath = request.Path;
+                var entry = KeyValuePair.Create(pid, request);
                 if (!string.Equals(ResolveProcessPath(pid), exePath, StringComparison.OrdinalIgnoreCase)
                     || IsAutoRecordingPaused(pid, exePath) || GameSettingsService.FindForExePath(exePath)?.Record == false)
                 {
@@ -77,7 +91,12 @@ namespace Segra.Backend.Games
                         _waitingForWindow.TryRemove(entry);
                     continue;
                 }
-                if (_waitingForWindow.TryRemove(entry) && ShouldRecordGame(pid, exePath)) return entry;
+                if (_waitingForWindow.TryRemove(entry) && ShouldRecordGame(pid, exePath))
+                {
+                    Log.Information("Usable game window for PID {Pid} after {Delay} ms (foreground={Foreground})",
+                        pid, Environment.TickCount64 - request.Since, pid == foreground);
+                    return KeyValuePair.Create(pid, exePath);
+                }
             }
             return null;
         }
@@ -349,6 +368,7 @@ namespace Segra.Backend.Games
                     StartGameRecording(nextGame.Key, nextGame.Value);
                 PublishRunningGame(_currentPids);
                 (_knownPids, _currentPids) = (_currentPids, _knownPids);
+                LogDetectionSummary();
             }
             catch (Exception ex)
             {
@@ -473,6 +493,7 @@ namespace Segra.Backend.Games
 
                 PublishRunningGame(current);
                 _knownPids = current;
+                LogDetectionSummary();
             }
             catch (Exception ex)
             {
@@ -633,7 +654,7 @@ namespace Segra.Backend.Games
             {
                 if (IsIrrelevantProcessPath(exePath)) return;
 
-                Log.Information($"[OnProcessStarted] Application started: PID {pid}, Path: {exePath}");
+                _activity.ProcessStarted();
 
                 TrackGame(pid, exePath);
                 OBSService.OnVoiceChatAppStarted(exePath);
@@ -797,7 +818,7 @@ namespace Segra.Backend.Games
         }
 #endif
 
-        private static bool ShouldRecordGame(int pid, string exePath, string? fileDescription = null)
+        private static bool ShouldRecordGame(int pid, string exePath)
         {
             if (string.IsNullOrEmpty(exePath) || AppState.Instance.Recording != null) return false;
 #if !WINDOWS
@@ -810,13 +831,8 @@ namespace Segra.Backend.Games
             var gameSetting = GameSettingsService.FindForExePath(exePath);
             if (gameSetting?.Record != null)
             {
-                if (gameSetting.Record == true)
-                {
-                    Log.Information($"Game {gameSetting.Name} has custom game settings (recording enabled), will record");
-                    return true;
-                }
-
-                Log.Information($"Game {gameSetting.Name} has custom game settings (recording disabled), will not record");
+                if (gameSetting.Record == true) return true;
+                _activity.ManualOnly();
                 return false;
             }
 
@@ -827,12 +843,12 @@ namespace Segra.Backend.Games
                 return false;
             }
 
-            return IsDetectedGame(exePath, fileDescription);
+            return IsDetectedGame(exePath);
         }
 
         private static readonly string[] LauncherMarkers = { "/steamapps/common/", "/EA Games/", "/Epic Games/", "/Ubisoft/", "/XboxGames/" };
 
-        private static bool IsDetectedGame(string exePath, string? fileDescription = null)
+        private static bool IsDetectedGame(string exePath)
         {
             string normalizedExePath = exePath.Replace("\\", "/");
 
@@ -851,10 +867,9 @@ namespace Segra.Backend.Games
                 return false;
             }
 
-            // 5. Check for anticheat in file description and log window information
-            if (IsAntiCheatClient(exePath, fileDescription))
+            // 5. The exclusion list also contains ordinary apps and helpers.
+            if (HasExcludedDescription(exePath))
             {
-                Log.Information($"Detected anticheat client for this executable, will not record");
                 return false;
             }
 
@@ -896,7 +911,7 @@ namespace Segra.Backend.Games
             {
                 if (exePath.Contains(text, StringComparison.OrdinalIgnoreCase))
                 {
-                    Log.Information($"Blocked executable with blacklisted path text '{text}': {exePath}");
+                    _activity.ExcludedPath();
                     return true;
                 }
             }
@@ -904,11 +919,11 @@ namespace Segra.Backend.Games
             return false;
         }
 
-        private static bool IsAntiCheatClient(string exePath, string? fileDescription = null)
+        private static bool HasExcludedDescription(string exePath)
         {
             try
             {
-                fileDescription ??= GetFileDescription(exePath);
+                string fileDescription = GetFileDescription(exePath);
 
                 if (string.IsNullOrEmpty(fileDescription))
                     return false;
@@ -920,7 +935,7 @@ namespace Segra.Backend.Games
 
                 if (matchedWord != null)
                 {
-                    Log.Information($"Detected blacklisted word '{matchedWord}' in file description: '{fileDescription}' for {exePath}, will not record");
+                    _activity.ExcludedDescription();
                     return true;
                 }
             }
@@ -1129,31 +1144,14 @@ namespace Segra.Backend.Games
                 IntPtr foregroundWindow = GetForegroundWindow();
                 _ = GetWindowThreadProcessId(foregroundWindow, out uint foregroundPid);
 
-                if (foregroundPid <= 0)
-                {
-                    Log.Debug("[ProcessCheck] No valid foreground window found");
-                    return;
-                }
+                if (foregroundPid == 0) return;
 
                 string foregroundExePath = ResolveProcessPath((int)foregroundPid);
 
-                if (string.IsNullOrEmpty(foregroundExePath))
-                {
-                    Log.Debug("[ProcessCheck] Could not resolve foreground process path");
-                    return;
-                }
+                if (string.IsNullOrEmpty(foregroundExePath)) return;
 
                 if (ShouldRecordGame((int)foregroundPid, foregroundExePath))
                 {
-                    string processName = "Unknown";
-                    try
-                    {
-                        using var process = Process.GetProcessById((int)foregroundPid);
-                        processName = process.ProcessName;
-                    }
-                    catch { }
-
-                    Log.Information($"[ProcessCheck] Foreground window is a game: {processName}, Path: {foregroundExePath}");
                     WaitForGameWindow((int)foregroundPid, foregroundExePath);
                 }
 #endif
@@ -1472,8 +1470,8 @@ namespace Segra.Backend.Games
             private static Thread? _hookThread;
             private static int _hookThreadId;
 
-            // Track the last window we logged so repeated foreground events for the same HWND don't spam the log
-            private static IntPtr _lastLoggedHwnd = IntPtr.Zero;
+            // Avoid re-evaluating the same window on duplicate foreground events.
+            private static IntPtr _lastCheckedHwnd = IntPtr.Zero;
 
             // The callback signature
             private delegate void WinEventDelegate(
@@ -1598,21 +1596,15 @@ namespace Segra.Backend.Games
 
                     if (AppState.Instance.Recording is { } recording)
                     {
-                        _lastLoggedHwnd = IntPtr.Zero;
+                        _lastCheckedHwnd = IntPtr.Zero;
                         if (recording.Pid == (int)pid)
                             OBSService.OnGameFocused(hwnd);
                         return;
                     }
 
-                    // The foreground hook can fire repeatedly for the same window; skip if it matches what we last logged
-                    if (hwnd == _lastLoggedHwnd) return;
-
-                    if (pid <= 0)
-                    {
-                        Log.Warning($"Foreground window changed. HWND: 0x{hwnd.ToInt64():X8}, no valid process associated with the window handle.");
-                        _lastLoggedHwnd = hwnd;
-                        return;
-                    }
+                    if (hwnd == _lastCheckedHwnd) return;
+                    _activity.ForegroundChanged();
+                    if (pid == 0) return;
 
                     try
                     {
@@ -1623,16 +1615,12 @@ namespace Segra.Backend.Games
                         if (string.Equals(Path.GetFileName(exePath), "explorer.exe", StringComparison.OrdinalIgnoreCase)
                             || exePath.StartsWith("C:/Windows/SystemApps/", StringComparison.OrdinalIgnoreCase))
                         {
-                            _lastLoggedHwnd = hwnd;
+                            _lastCheckedHwnd = hwnd;
                             return;
                         }
 
-                        string fileDescription = GetFileDescription(exePath);
-
-                        Log.Information($"Foreground window changed. HWND: 0x{hwnd.ToInt64():X8}, PID: {pid,5}, file description: '{fileDescription}' for {exePath}");
-                        _lastLoggedHwnd = hwnd;
-
-                        if (ShouldRecordGame((int)pid, exePath, fileDescription))
+                        _lastCheckedHwnd = hwnd;
+                        if (ShouldRecordGame((int)pid, exePath))
                         {
                             WaitForGameWindow((int)pid, exePath);
                         }

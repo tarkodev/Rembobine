@@ -52,6 +52,23 @@ if ($IsWindows) {
     } finally { $preview::OnRecordingStopped() }
     Write-Output 'Preview toggle, stale visibility guards and subscription-free hidden state passed.'
 }
+$activity = [Activator]::CreateInstance((Get-BackendType 'Games.DetectionActivity'),@(0L))
+for ($i=0; $i -lt 10000; $i++) {
+    $activity.ProcessStarted()
+    $activity.ForegroundChanged()
+    $activity.ExcludedDescription()
+}
+$activity.ExcludedPath()
+$activity.ManualOnly()
+if ($activity.TakeSummary(299999L)) {throw 'Detection emitted a summary before five minutes'}
+$summary = $activity.TakeSummary(300000L)
+if ($summary -notmatch 'starts=10000 focus=10000 excludedByPath=1 excludedByDescription=10000 disabledBySetting=1' -or
+    $activity.TakeSummary(600000L)) {throw 'Detection lost counts or kept logging empty intervals'}
+$activity.ProcessStarted()
+if ($activity.TakeSummary(900000L) -notmatch 'starts=1 focus=0 excludedByPath=0 excludedByDescription=0 disabledBySetting=0') {
+    throw 'Previous detection counts leaked into the next summary'
+}
+'Repeated focus, process and filter events were aggregated without empty or duplicate reports.'
 if ($IsWindows) {
     $watch = Get-BackendType 'Games.GameDetectionService'
     $pending = $watch.GetField('_waitingForWindow',$flags).GetValue($null)
@@ -62,6 +79,11 @@ if ($IsWindows) {
         [void]$live.Add($fake)
         $offer.Invoke($null,@($fake,'X:/fixture/helper.exe'))
     }
+    $request = $pending[2147483601]
+    $offer.Invoke($null,@(2147483601,'X:/Fixture/Helper.exe'))
+    if (!$request -or !$request.Equals($pending[2147483601])) {throw 'Duplicate offer reset the window wait'}
+    $offer.Invoke($null,@(2147483601,'X:/fixture/other.exe'))
+    if ($pending[2147483601].Path -ne 'X:/fixture/other.exe') {throw 'Reused process retained the old executable'}
     $started = [Diagnostics.Stopwatch]::StartNew()
     if ($take.Invoke($null,@(,$live)) -or $pending.Count -ne 3 -or $state.PreRecording -or $started.Elapsed.TotalSeconds -ge 5) {
         throw 'Windowless helpers reserved the recorder or blocked the poll'
