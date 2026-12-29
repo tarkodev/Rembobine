@@ -142,6 +142,7 @@ try {
     }
     if (
       url.searchParams.get("input")?.endsWith(".png") ||
+      url.pathname === "/api/trash-preview" ||
       url.pathname === "/api/thumbnail"
     ) {
       return route.fulfill({
