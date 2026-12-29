@@ -54,19 +54,35 @@ public static partial class OBSService
                     var black = await SampleOutput(token);
                     if (!Current() || epoch != Interlocked.Read(ref _captureGeneration)) continue;
                     failed = false;
-                    bool alert = history.Observe(black, Environment.TickCount64);
+                    long now = Environment.TickCount64;
+                    bool alert = history.Observe(black, now);
                     if (history.Active != recording.CaptureBlack)
                     {
                         recording.CaptureBlack = history.Active;
-                        if (!history.Active) Log.Information("Picture returned after sustained black output");
+                        if (history.Active) Log.Warning("Black output confirmed for at least 15 seconds");
+                        else Log.Information("Picture returned after sustained black output");
                         _ = MessageService.SendStateToFrontend("Black video status changed");
                     }
-                    if (!alert) continue;
+                    if (!history.RefreshDue) continue;
 
                     bool retried = false;
-                    try { retried = await RefreshBlackSource(recording); }
-                    catch (Exception ex) { Log.Warning(ex, "Unable to refresh the capture source"); }
+                    try
+                    {
+                        retried = await RefreshBlackSource(recording);
+                        if (retried)
+                        {
+                            history.Refreshed(now);
+                            Log.Information("Retried the same capture source after black output (attempt {Attempt})", history.Attempts);
+                        }
+                        else if (alert) Log.Information("Waiting for the original capture source to become available");
+                    }
+                    catch (Exception ex)
+                    {
+                        history.Refreshed(now);
+                        Log.Warning(ex, "Unable to refresh the capture source");
+                    }
                     if (!Current()) return;
+                    if (!alert) continue;
                     MessageService.RecordingWarning("Black video detected",
                         "The picture was black for at least 15 seconds. " +
                         (retried ? "Rembobine retried the same source. " : "") +
@@ -123,9 +139,10 @@ public static partial class OBSService
                 ObsStudioOutput.IsHookingGame(exe, _gameCaptureAddedAt)) return false;
             if (_displayItem == null && _windowCaptureItem == null)
                 await Reactivate(game);
-            if (GameCaptureSource != capture || _captureWindowSpec != spec || recording.Pid != pid) return false;
+            if (_isExiting || _isStoppingOrStopped || recording != AppState.Instance.Recording ||
+                GameCaptureSource != capture || _captureWindowSpec != spec || recording.Pid != pid) return false;
             capture.SetWindow(spec);
-            _ = UseFastHookRateAsync(capture);
+            _ = UseFastHookRateAsync(capture, Interlocked.Read(ref _captureGeneration));
             return true;
         }
         if (_windowCaptureSource != null && !_isWindowCaptureBlocked && _displayItem == null)

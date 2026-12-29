@@ -8,7 +8,9 @@ internal sealed class BlackFrameMonitor
     private const int MinimumDurationMs = 15000;
     private const int AlertCooldownMs = 120000;
     private long? first, previous, lastAlert;
+    private long nextRefresh;
     private int dark, healthy;
+    public int Attempts { get; private set; }
     public bool Active { get; private set; }
 
     // True exactly once per sustained incident, with a cooldown across
@@ -26,7 +28,12 @@ internal sealed class BlackFrameMonitor
             first = null;
             dark = 0;
             healthy = black == false ? healthy + 1 : 0;
-            if (healthy >= 2) Active = false;
+            if (healthy >= 2)
+            {
+                Active = false;
+                Attempts = 0;
+                nextRefresh = 0;
+            }
             return false;
         }
 
@@ -37,6 +44,24 @@ internal sealed class BlackFrameMonitor
         if (lastAlert != null && now - lastAlert < AlertCooldownMs) return false;
         lastAlert = now;
         return true;
+    }
+
+    // Notification cooldown must not prevent recovery. After a gap, a hook
+    // transition or even one good frame, require fresh evidence before acting.
+    public bool RefreshDue => Active && dark >= 4 &&
+        previous - first >= MinimumDurationMs && previous >= nextRefresh;
+
+    public void Refreshed(long now)
+    {
+        // A missing window does not consume an attempt. For a genuinely dark
+        // scene, progressively space out source resets while keeping the file open.
+        nextRefresh = now + (++Attempts switch
+        {
+            1 => 20000,
+            2 => 60000,
+            3 => 120000,
+            _ => 300000
+        });
     }
 
     // Ignore alpha, row padding and isolated compression noise. Never

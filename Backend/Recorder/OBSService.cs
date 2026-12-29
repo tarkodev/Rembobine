@@ -3244,9 +3244,12 @@ namespace Segra.Backend.Recorder
             try
             {
                 long start = Stopwatch.GetTimestamp();
-                while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < HookRecoveryWindowMs)
+                while (Current())
                 {
-                    await Task.Delay(250);
+                    // A minimized game or a loading screen may outlive the fast
+                    // polling window. Keep checking at low cost until it returns.
+                    await Task.Delay(Stopwatch.GetElapsedTime(start).TotalMilliseconds < HookRecoveryWindowMs
+                        ? 250 : BlackFrameMonitor.IntervalMs);
                     if (!Current()) return;
                     if (!WindowUtils.HasGameWindow(pid)) continue;
 

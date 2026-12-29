@@ -300,15 +300,16 @@ namespace Segra.Backend.Windows.Display
 
         internal static bool HasGameWindow(int pid)
         {
-            try
+            // Recovery is scoped to the original PID. A minimized window can
+            // still be WS_VISIBLE, but resetting its source cannot restore pixels.
+            bool found = false;
+            EnumWindows((window, _) =>
             {
-                using var process = Process.GetProcessById(pid);
-                return TryFindWindowForProcess(process, 2) != IntPtr.Zero;
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
-            {
-                return false;
-            }
+                GetWindowThreadProcessId(window, out uint owner);
+                found = owner == pid && !IsIconic(window) && IsUsableGameWindow(window);
+                return !found;
+            }, IntPtr.Zero);
+            return found;
         }
 
         private static IntPtr TryFindWindow(string? executableFileName, int attempt)

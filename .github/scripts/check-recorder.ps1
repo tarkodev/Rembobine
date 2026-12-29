@@ -89,13 +89,46 @@ if (!$signal.Active) {throw 'A single flash cleared the warning'}
 [void]$signal.Observe($false,70000)
 if ($signal.Active) {throw 'Black warning did not clear'}
 foreach ($ms in 75000,80000,85000,90000) {
-    if ($signal.Observe($true,$ms)) {throw 'Rapidly repeating black triggered a second retry'}
+    if ($signal.Observe($true,$ms)) {throw 'Rapidly repeating black triggered a second warning'}
 }
+if (!$signal.RefreshDue) {throw 'Alert cooldown also disabled source recovery'}
 [void]$signal.Observe($false,95000)
 [void]$signal.Observe($false,100000)
 foreach ($ms in 180000,185000,190000) { [void]$signal.Observe($true,$ms) }
 if (!$signal.Observe($true,195000)) {throw 'A later blackout was ignored'}
-'Short loading screens, missing samples, sustained black, cooldown and recovery passed.'
+if (!$signal.RefreshDue -or $signal.Attempts) {throw 'Initial recovery did not become eligible'}
+foreach ($ms in 200000,205000,210000) {
+    if ($signal.Observe($true,$ms) -or !$signal.RefreshDue -or $signal.Attempts) {
+        throw 'A missing window consumed an attempt or showed a duplicate warning'
+    }
+}
+$signal.Refreshed(210000)
+$now=210000
+foreach ($delay in 20000,60000,120000,300000,300000) {
+    $deadline=$now+$delay
+    do {
+        $now+=5000
+        if ($signal.Observe($true,$now) -or $signal.RefreshDue -ne ($now -eq $deadline)) {
+            throw "Repeated black did not respect retry backoff at $now"
+        }
+    } while ($now -lt $deadline)
+    if ($delay -ne 300000 -or $signal.Attempts -lt 5) { $signal.Refreshed($now) }
+}
+foreach ($gap in $null,$false) {
+    $now+=5000
+    [void]$signal.Observe($gap,$now)
+    if ($signal.RefreshDue) {throw 'A missing frame or flash caused a stale retry'}
+    foreach ($n in 1..4) {
+        $now+=5000
+        if ($signal.Observe($true,$now) -or $signal.RefreshDue -ne ($n -eq 4)) {
+            throw 'Retry did not require a fresh 15 seconds of black'
+        }
+    }
+}
+[void]$signal.Observe($false,($now+5000))
+[void]$signal.Observe($false,($now+10000))
+if ($signal.Active -or $signal.RefreshDue -or $signal.Attempts) {throw 'Recovered picture retained retry state'}
+'Black picture checks passed for brief gaps, warning cooldown, late window, persistent loss, capped retries and recovery.'
 
 $history = [Activator]::CreateInstance((Get-BackendType 'Media.LiveThumbnailService+History'))
 $frame = [byte[]]@(1,2,3)
