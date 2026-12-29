@@ -10,6 +10,7 @@ export async function checkCaptureFraming(page) {
     window.dispatchEvent(new CustomEvent("websocket-message", { detail: { method, content } }));
   }, [method, content]);
   await page.goto("http://editor.test/");
+  await page.locator('[data-content-id="session"]').waitFor();
   await receive("Settings", { games: [
     { name: "Fixture", paths: ["X:/Fixture.exe"], record: false, qualityOverride: null },
     { name: "Other", paths: [], record: true },

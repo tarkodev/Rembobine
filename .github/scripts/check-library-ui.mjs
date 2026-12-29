@@ -251,6 +251,9 @@ export async function checkLibraryUi(page, session) {
   }
   console.log("Selections, keyboard confirmation, viewer cancellation and partial retry passed with quick delete on.");
   await page.goto("http://editor.test/");
+  // Direct fixture events bypass the WebSocket provider's startup queue.
+  // Wait for React to mount before replacing the initial 1 MiB session.
+  await originalCard.waitFor();
   await receive("Settings",{copyCompressSizesMb:[1,3,5]});
   await receive("State",{content:[{...session,fileSizeKb:4096,audioTrackNames:["Full Mix","Game"]}]});
   await button("Full Sessions").click();

@@ -13,6 +13,7 @@ export async function checkTrashUi(page) {
     await receive("TrashResult",{requestId:RequestId,snapshot:{items,unreadable:0},done:0,failed:0,...extra});
   };
   await page.goto("http://editor.test/");
+  await page.locator('[data-content-id="session"]').waitFor();
   await receive("State",{platform:"windows"});
   await receive("Settings",{manualDeleteMode:"Permanent",trashRetentionDays:7});
   await button("Settings").click();

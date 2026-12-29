@@ -9,6 +9,7 @@ export async function checkStorageUi(page) {
   const calls = method => page.evaluate(m => window.testMessages.filter(x => x.Method === m).map(x => x.Parameters), method);
   const dialog = page.getByRole("dialog");
   await page.goto("http://editor.test/");
+  await page.locator('[data-content-id="session"]').waitFor();
   await receive("State", { platform: "windows", contentFolderUsage: {
     sessionsBytes: 120 * 1024 ** 3, replayBuffersBytes: 0, clipsBytes: 0, highlightsBytes: 0, otherBytes: 0
   }});
