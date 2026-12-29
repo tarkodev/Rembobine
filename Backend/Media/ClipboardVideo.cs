@@ -63,7 +63,7 @@ internal static class ClipboardVideo
             });
         }
 
-        var lease = VideoAccess.TryRead("FFmpeg · compressing for the clipboard", [path]);
+        var lease = VideoAccess.TryExport("FFmpeg · compressing for the clipboard", [path]);
         if (lease == null)
         {
             await Send("error");
@@ -92,6 +92,7 @@ internal static class ClipboardVideo
                     return;
                 }
                 await ticket.PutAsync(result.Path);
+                lease.MarkPublished();
                 await Send("done", 100, result);
             }
             catch (OperationCanceledException) { await Send("cancelled"); }

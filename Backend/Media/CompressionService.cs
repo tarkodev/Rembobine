@@ -77,7 +77,7 @@ namespace Segra.Backend.Media
         {
             using var work = BackgroundWork.Begin();
             string filePath = originalContent.FilePath;
-            using var lease = VideoAccess.TryRead("FFmpeg · compressing video", filePath);
+            using var lease = VideoAccess.TryExport("FFmpeg · compressing video", filePath);
             bool replace = Settings.Instance.RemoveOriginalAfterCompression;
             try
             {
@@ -130,6 +130,7 @@ namespace Segra.Backend.Media
                 }
                 await SettingsService.LoadContentFromFolderIntoState();
                 await MessageService.SendFrontendMessage("CompressionProgress", new { filePath, progress = 100, status = "done" });
+                lease.MarkPublished();
                 lease.Dispose();
                 await ContentService.CreateThumbnail(finalPath, current.Type, compressedId);
                 ContentService.QueueWaveform(finalPath, current.Type, compressedId);

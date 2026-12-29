@@ -116,7 +116,7 @@ internal static partial class SessionCutService
             await MessageService.ShowModal("Lossless Cut", "Select a passage within a finished Full Session.", "error");
             return;
         }
-        using var input = VideoAccess.TryRead("FFmpeg · exporting session cuts", source.FilePath);
+        using var input = VideoAccess.TryExport("FFmpeg · exporting session cuts", source.FilePath);
         if (input == null)
         {
             await MessageService.ShowModal("Lossless Cut", "This session is being changed.", "error");
@@ -275,6 +275,7 @@ internal static partial class SessionCutService
             }
             await MessageService.SendStateToFrontend("Session cut");
             await job.Send(100);
+            input.MarkPublished();
             if (request.DeleteOriginal)
             {
                 // The review may be answered immediately. Release the export's

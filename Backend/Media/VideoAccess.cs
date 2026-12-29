@@ -19,12 +19,41 @@ internal static class VideoAccess
     private static readonly Dictionary<string, HashSet<ReadLease>> Readers = new(Paths);
     private static readonly Dictionary<string, TaskCompletionSource> WorkChanges = new(Paths);
     private static readonly Dictionary<string, HashSet<CacheJob>> Caches = new(Paths);
+    private static readonly HashSet<ExportWatch> Watches = [];
 
-    internal sealed class ReadLease(string[] files, string purpose) : IDisposable
+    // A removal can be accepted after the blocking export finished, or another
+    // export may run while waiting on an external handle. Remember any failure
+    // for the lifetime of that offer only, including failures between wakeups.
+    internal sealed class ExportWatch(string[] keys) : IDisposable
+    {
+        private volatile bool failed;
+        internal bool Failed => failed;
+
+        internal void FailIfReading(string[] files)
+        {
+            if (files.Any(f => keys.Contains(f, Paths))) failed = true;
+        }
+
+        public void Dispose()
+        {
+            lock (Gate) Watches.Remove(this);
+        }
+    }
+
+    internal static ExportWatch WatchExports(string[] paths)
+    {
+        var watch = new ExportWatch(paths.Select(Key).ToArray());
+        lock (Gate) Watches.Add(watch);
+        return watch;
+    }
+
+    internal sealed class ReadLease(string[] files, string purpose, bool export) : IDisposable
     {
         internal string Purpose { get; } = purpose;
         private bool _disposed;
+        private bool _published;
         internal bool Owns(string key) => !_disposed && files.Contains(key, Paths);
+        internal void MarkPublished() => _published = true;
 
         public void Dispose()
         {
@@ -32,6 +61,8 @@ internal static class VideoAccess
             {
                 if (_disposed) return;
                 _disposed = true;
+                if (export && !_published)
+                    foreach (var watch in Watches) watch.FailIfReading(files);
                 foreach (var key in files)
                 {
                     if (Readers[key].Remove(this) && Readers[key].Count == 0) Readers.Remove(key);
@@ -43,13 +74,19 @@ internal static class VideoAccess
         }
     }
 
-    internal static ReadLease? TryRead(string purpose, params IEnumerable<string> paths)
+    internal static ReadLease? TryRead(string purpose, params IEnumerable<string> paths) =>
+        Reserve(purpose, paths, export: false);
+
+    internal static ReadLease? TryExport(string purpose, params IEnumerable<string> paths) =>
+        Reserve(purpose, paths, export: true);
+
+    private static ReadLease? Reserve(string purpose, IEnumerable<string> paths, bool export)
     {
         var keys = paths.Select(Key).Distinct(Paths).ToArray();
         lock (Gate)
         {
             if (keys.Any(Changing.ContainsKey)) return null;
-            var lease = new ReadLease(keys, purpose);
+            var lease = new ReadLease(keys, purpose, export);
             foreach (var key in keys)
             {
                 if (!Readers.TryGetValue(key, out var group)) Readers[key] = group = [];
@@ -68,19 +105,23 @@ internal static class VideoAccess
 
     // Subscribe under the admission lock so even a job that finishes before
     // the dialog opens cannot lose the notification. Cache jobs are cancellable.
-    internal static (string[] Tasks, Task Changed)? BlockingWork(string path)
+    internal static (string[] Tasks, Task Changed)? BlockingWork(string[] paths)
     {
-        string key = Key(path);
         lock (Gate)
         {
-            if (!Changing.ContainsKey(key) && !Readers.ContainsKey(key)) return null;
-            if (!WorkChanges.TryGetValue(key, out var signal))
-                WorkChanges[key] = signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var tasks = new HashSet<string>();
-            if (Changing.TryGetValue(key, out var reason)) tasks.Add(reason);
-            if (Readers.TryGetValue(key, out var group))
-                foreach (var reader in group) tasks.Add(reader.Purpose);
-            return ([.. tasks], signal.Task);
+            var signals = new List<Task>();
+            foreach (var key in paths.Select(Key))
+            {
+                if (!Changing.ContainsKey(key) && !Readers.ContainsKey(key)) continue;
+                if (!WorkChanges.TryGetValue(key, out var signal))
+                    WorkChanges[key] = signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                signals.Add(signal.Task);
+                if (Changing.TryGetValue(key, out var reason)) tasks.Add(reason);
+                if (Readers.TryGetValue(key, out var group))
+                    foreach (var reader in group) tasks.Add(reader.Purpose);
+            }
+            return signals.Count == 0 ? null : ([.. tasks], Task.WhenAny(signals));
         }
     }
 

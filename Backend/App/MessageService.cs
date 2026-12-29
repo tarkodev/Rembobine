@@ -187,7 +187,7 @@ namespace Segra.Backend.App
                                 .Select(part => part.GetProperty("contentId").GetString()).ToHashSet();
                             var sources = AppState.Instance.Content.Where(c => sourceIds.Contains(c.Id)).Select(c => c.FilePath).ToList();
                             if (live != null && sourceIds.Contains(live.Id)) sources.Add(live.FilePath);
-                            if (!QueueSourceReads("FFmpeg · exporting a clip", sources, () => HandleCreateClip(clipParameterElement)))
+                            if (!QueueExport("FFmpeg · exporting a clip", sources, () => HandleCreateClip(clipParameterElement)))
                                 await ShowModal("Source unavailable", "Recording is being discarded.", "error");
                             break;
                         case "OpenRecordingSnapshot":
@@ -219,7 +219,7 @@ namespace Segra.Backend.App
                             break;
                         case "MergeContent":
                             root.TryGetProperty("Parameters", out JsonElement mergeParameterElement);
-                            if (!QueueSourceReads("FFmpeg · merging videos", FindContents(ReadIds(mergeParameterElement)).Select(c => c.FilePath),
+                            if (!QueueExport("FFmpeg · merging videos", FindContents(ReadIds(mergeParameterElement)).Select(c => c.FilePath),
                                 () => HandleMergeContent(mergeParameterElement)))
                                 await ShowModal("Source unavailable", "A selected video is being changed.", "error");
                             break;
@@ -1224,15 +1224,23 @@ namespace Segra.Backend.App
         private static bool QueueSourceRead(string? path, Func<Task> read) =>
             QueueSourceReads("Uploading the video", string.IsNullOrEmpty(path) ? [] : [path], read);
 
-        private static bool QueueSourceReads(string purpose, IEnumerable<string> paths, Func<Task> read)
+        private static bool QueueSourceReads(string purpose, IEnumerable<string> paths, Func<Task> read) =>
+            QueueReserved(VideoAccess.TryRead(purpose, paths), _ => read());
+
+        private static bool QueueExport(string purpose, IEnumerable<string> paths, Func<Task<bool>> export) =>
+            QueueReserved(VideoAccess.TryExport(purpose, paths), async lease =>
+            {
+                if (await export()) lease.MarkPublished();
+            });
+
+        private static bool QueueReserved(VideoAccess.ReadLease? reservation, Func<VideoAccess.ReadLease, Task> read)
         {
-            var reservation = VideoAccess.TryRead(purpose, paths);
             if (reservation == null) return false;
             _ = Task.Run(async () =>
             {
                 using (reservation)
                 {
-                    try { await read(); }
+                    try { await read(reservation); }
                     catch (Exception ex) { Log.Error(ex, "Unable to complete a reserved video operation"); }
                 }
             });
@@ -1446,7 +1454,7 @@ namespace Segra.Backend.App
             MatchSplitService.DeletePendingOriginal();
         }
 
-        private static async Task HandleCreateClip(JsonElement message)
+        private static async Task<bool> HandleCreateClip(JsonElement message)
         {
             Log.Information($"{message}");
 
@@ -1472,7 +1480,7 @@ namespace Segra.Backend.App
                         {
                             Log.Warning($"Content not found in state for segment: {contentId}");
                             await ShowModal("Source unavailable", "A selected video is no longer available. Remove its segment and try again.", "error");
-                            return;
+                            return false;
                         }
 
                         List<int>? mutedAudioTracks = null;
@@ -1517,16 +1525,18 @@ namespace Segra.Backend.App
                     ? string.Equals(outputModeElement.GetString(), "separate", StringComparison.OrdinalIgnoreCase)
                     : segments.Count > 1;
                 bool precise = message.TryGetProperty("ForcePrecise", out var exact) && exact.ValueKind == JsonValueKind.True;
-                await ClipService.CreateClips(segments, createSeparateClips: separate, forcePrecise: precise);
+                if (segments.Count != segmentsElement.GetArrayLength()) return false;
+                return await ClipService.CreateClips(segments, createSeparateClips: separate, forcePrecise: precise);
             }
             else
             {
                 Log.Information("Segments property not found in CreateClip message.");
+                return false;
             }
         }
 
         // Joins whole videos, in the given order, into a new session (sessions) or a new clip (the rest)
-        private static async Task HandleMergeContent(JsonElement message)
+        private static async Task<bool> HandleMergeContent(JsonElement message)
         {
             Log.Information($"MergeContent: {message}");
 
@@ -1535,13 +1545,12 @@ namespace Segra.Backend.App
             if (contents.Count != ids.Count)
             {
                 await ShowModal("Merge failed", "A selected video is no longer available. Review the selection and try again.", "error");
-                return;
+                return false;
             }
 
             if (contents.Count > 0 && contents.All(c => c.Type == Content.ContentType.Session))
             {
-                await ClipService.MergeSessions(contents);
-                return;
+                return await ClipService.MergeSessions(contents);
             }
 
             var segments = contents.Select((content, i) => new Segment
@@ -1557,7 +1566,7 @@ namespace Segra.Backend.App
                 IgdbId = content.IgdbId
             }).ToList();
 
-            await ClipService.CreateClips(segments, copyMatchingVideo: true);
+            return await ClipService.CreateClips(segments, copyMatchingVideo: true);
         }
 
         // Tells the frontend whether merging the selected videos would have to re-encode them

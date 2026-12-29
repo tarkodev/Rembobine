@@ -105,12 +105,88 @@ try {
     }
     Write-Output 'Named readers, opt-in, cancellation, disconnect, replacement, protection, policy, OS lock and seven-day Trash restore passed.'
 
+    # A Windows reader can still be active after FFmpeg exits. Exercise the
+    # transition to a foreign lock on both members of a recording.
+    foreach ($member in 'primary','camera') {
+        $pair = New-TestVideo "retry-mixed-$member"
+        $linked = Join-Path $root 'Webcam' "retry-mixed-$member.mp4"
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $linked))
+        [IO.File]::Copy($pair.Path,$linked)
+        $info = Get-Content -LiteralPath $pair.Metadata -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+        $info.Webcam = @{FilePath=$linked;LibraryFileIdentity=$info.LibraryFileIdentity;Offset=0;Size=25}
+        [IO.File]::WriteAllText($pair.Metadata, ($info | ConvertTo-Json -Depth 20))
+        [void]$loader::LoadContentFromFolderIntoState($false,$false).GetAwaiter().GetResult()
+        $lockPath = if ($member -eq 'camera') { $linked } else { $pair.Path }
+        $reader = Reserve-Video $pair 'Publishing an export'
+        $foreign = [IO.File]::Open($lockPath,'Open','Read','Read')
+        try {
+            $offer = Request-Removal $pair
+            $work = $respond.Invoke($null,@($offer.Token,$false))
+            $reader.Dispose()
+            if ($work.Wait(2300) -or ![IO.File]::Exists($pair.Path) -or ![IO.File]::Exists($linked)) {
+                throw "Retry did not wait for the $member handle"
+            }
+        } finally { $reader.Dispose(); $foreign.Dispose() }
+        Wait-Removal $work
+        $entries = $trash.GetMethod('List',$flags).Invoke($null,@()).Items
+        if ($entries.Count -ne 1 -or !$entries[0].HasWebcam -or [IO.File]::Exists($pair.Path) -or [IO.File]::Exists($linked)) {
+            throw "Mixed lock on $member did not preserve the pair"
+        }
+        [void]$trash.GetMethod('RestoreAsync',$flags).Invoke($null,@($entries[0].Id)).GetAwaiter().GetResult()
+    }
+    Write-Output 'Successive application and Windows locks on the main recording and paired webcam passed.'
+
     # Hold the metadata lock just long enough to make the real FFmpeg
     # export race deterministic, then verify both the new clip and its source.
     $source = New-TestVideo 'queued-export'
     $sourceHash = (Get-FileHash -LiteralPath $source.Path).Hash
     [void]$skip.Add('ClipProgress')
     $settings.ClipEncoder = 'cpu'
+    $clipType = Get-BackendType 'Media.ClipService'
+    $jobs = $clipType.GetField('CancellableClipJobs',$flags).GetValue($null)
+    $busy = $access.GetMethod('IsBusy',$flags)
+    foreach ($failure in 'Cancel','EncoderError') {
+        foreach ($choice in 'Ignore','Decline','Withdraw','Approve','Permanent','Late') {
+            Assert-PrivateRoots
+            $test = New-TestVideo "retry-$failure-$choice"
+            $hash = (Get-FileHash -LiteralPath $test.Path).Hash
+            $existing = @($state.Content.Id)
+            $settings.ClipPreset = if ($failure -eq 'Cancel') { 'ultrafast' } else { 'invalid-preset-for-test' }
+            $policy = if ($choice -eq 'Permanent') { 'Permanent' } else { 'Rembobine' }
+            $settings.ManualDeleteMode = $policy
+            $task = $null
+            $gate.Wait()
+            try {
+                $request = @{Method='CreateClip';Parameters=@{Segments=@(@{
+                    id=38;contentId=$test.Id;startTime=0.25;endTime=2.25
+                });OutputMode='combined';ForcePrecise=$true}} | ConvertTo-Json -Depth 6 -Compress
+                [void]$messages::HandleMessage($request).GetAwaiter().GetResult()
+                [void]$messages::HandleDeleteContent((ConvertTo-Message @{Id=$test.Id;DeleteMode=$policy;TrashDays=7})).GetAwaiter().GetResult()
+                $offer = Get-RemovalOffer $test
+                if ($choice -in 'Approve','Permanent','Withdraw') { $task = $respond.Invoke($null,@($offer.Token,$false)) }
+                if ($choice -in 'Decline','Withdraw') { Wait-Removal ($respond.Invoke($null,@($offer.Token,$true))) }
+                if ($failure -eq 'Cancel') {
+                    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+                    while (!$jobs.Count -and [DateTime]::UtcNow -lt $deadline) { [Threading.Thread]::Sleep(2) }
+                    if ($jobs.Count -ne 1) {throw 'Expected one cancellable export'}
+                    $clipType::CancelClip([int]($jobs | Select-Object -First 1))
+                }
+            } finally { [void]$gate.Release() }
+            $deadline = [DateTime]::UtcNow.AddSeconds(25)
+            while ($busy.Invoke($null,@([string]$test.Path)) -and [DateTime]::UtcNow -lt $deadline) { [Threading.Thread]::Sleep(10) }
+            if ($busy.Invoke($null,@([string]$test.Path))) { throw 'Export never released its source' }
+            if ($choice -eq 'Late') { $task = $respond.Invoke($null,@($offer.Token,$false)) }
+            if ($task) { Wait-Removal $task }
+            if (![IO.File]::Exists($test.Path) -or (Get-FileHash -LiteralPath $test.Path).Hash -ne $hash -or
+                $trash.GetMethod('List',$flags).Invoke($null,@()).Items.Count -or
+                @($state.Content | Where-Object { $_.Id -notin $existing -and $_.Type -eq 'Clip' }).Count) {
+                throw "Source lost or clip published after $failure and $choice"
+            }
+            [void]$retryType.GetMethod('Clear',$flags).Invoke($null,@())
+        }
+    }
+    Write-Output 'Twelve real cancelled/failed exports preserved the source, including permanent, withdrawn and late approvals.'
+    $settings.ManualDeleteMode = 'Rembobine'
     $settings.ClipPreset = 'ultrafast'
     $existing = @($state.Content.Id)
     $export = @{ Method='CreateClip'; Parameters=@{ Segments=@(@{

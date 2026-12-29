@@ -29,7 +29,7 @@ namespace Segra.Backend.Media
 
         // copyMatchingVideo is for segments that cover whole videos: when all of them share identical
         // encoder headers, their video is joined as is instead of being re-encoded
-        public static async Task CreateClips(List<Segment> segments, bool createSeparateClips = false, bool copyMatchingVideo = false, bool forcePrecise = false)
+        public static async Task<bool> CreateClips(List<Segment> segments, bool createSeparateClips = false, bool copyMatchingVideo = false, bool forcePrecise = false)
         {
             using var work = BackgroundWork.Begin();
             using var bookmarks = new ClipBookmarks();
@@ -57,7 +57,7 @@ namespace Segra.Backend.Media
                 {
                     Log.Error("No segments provided.");
                     await MessageService.SendFrontendMessage("ClipProgress", new { id, progress = -1, segments, error = "No segments provided" });
-                    return;
+                    return false;
                 }
 
                 double totalDuration = segments.Sum(s => s.EndTime - s.StartTime);
@@ -65,7 +65,7 @@ namespace Segra.Backend.Media
                 {
                     Log.Error("Total clip duration is zero or negative.");
                     await MessageService.SendFrontendMessage("ClipProgress", new { id, progress = -1, segments, error = "Invalid clip duration" });
-                    return;
+                    return false;
                 }
 
                 // Keep the live snapshot available even if its viewer closes while FFmpeg is running.
@@ -83,7 +83,7 @@ namespace Segra.Backend.Media
                 {
                     Log.Error($"FFmpeg executable not found at path: {FFmpegService.GetFFmpegPath()}");
                     await MessageService.SendFrontendMessage("ClipProgress", new { id, progress = -1, segments, error = "FFmpeg not found" });
-                    return;
+                    return false;
                 }
 
                 // Read per-segment audio track names and build union layout
@@ -237,7 +237,7 @@ namespace Segra.Backend.Media
                 {
                     Log.Error("No valid clips were extracted.");
                     await MessageService.SendFrontendMessage("ClipProgress", new { id, progress = -1, segments, error = "No valid clips were extracted" });
-                    return;
+                    return false;
                 }
 
                 // Once files start being published the batch can no longer be discarded as a unit.
@@ -388,6 +388,7 @@ namespace Segra.Backend.Media
                 await names.Publish(outputs.ToDictionary(o => o.segmentId, o => o.contentId));
                 await MessageService.SendStateToFrontend("Clip created");
                 await MessageService.SendFrontendMessage("ClipProgress", new { id, progress = 100, segments, separate = createSeparateClips, outputs, clipIds = completedClips.Select(c => c.Id).ToArray() });
+                return completedClips.Count == (createSeparateClips ? segments.Count : 1);
             }
             catch (Exception ex)
             {
@@ -446,6 +447,7 @@ namespace Segra.Backend.Media
                         error = cardError
                     });
                 }
+                return false;
             }
             finally
             {
@@ -468,7 +470,7 @@ namespace Segra.Backend.Media
 
         // Joins whole sessions into a new session by stream copy only, since re-encoding hours of video
         // would take too long. Each session's bookmarks move by the length of the sessions before it.
-        public static async Task MergeSessions(List<Content> sessions)
+        public static async Task<bool> MergeSessions(List<Content> sessions)
         {
             using var work = BackgroundWork.Begin();
             int id = NextExportId();
@@ -495,7 +497,7 @@ namespace Segra.Backend.Media
                 {
                     Log.Warning($"[Clip {id}] Sessions differ in video or audio format, not merging");
                     await SendProgress(-1, "These sessions can't be merged without re-encoding");
-                    return;
+                    return false;
                 }
 
                 long neededBytes = sessions.Sum(s => new FileInfo(s.FilePath).Length);
@@ -506,7 +508,7 @@ namespace Segra.Backend.Media
                         "Merge failed",
                         $"The merged session needs about {neededBytes / 1e9:F1} GB of free space on the drive your recordings are saved to.",
                         "error");
-                    return;
+                    return false;
                 }
 
                 Content first = sessions[0];
@@ -570,6 +572,7 @@ namespace Segra.Backend.Media
                 await SettingsService.LoadContentFromFolderIntoState(sendToFrontend: false);
                 await MessageService.SendStateToFrontend("Sessions merged");
                 await SendProgress(100);
+                return true;
             }
             catch (Exception ex)
             {
@@ -582,7 +585,7 @@ namespace Segra.Backend.Media
                 if (wasCancelled)
                 {
                     Log.Information($"[Clip {id}] Session merge stopped due to user cancellation");
-                    return;
+                    return false;
                 }
 
                 Log.Error(ex, $"[Clip {id}] Error merging sessions");
@@ -593,6 +596,7 @@ namespace Segra.Backend.Media
                     _ = MessageService.ShowModal("Merge failed", FFmpegErrors.DescribeForUser(ffEx), "error");
                 }
                 await SendProgress(-1, cardError);
+                return false;
             }
             finally
             {

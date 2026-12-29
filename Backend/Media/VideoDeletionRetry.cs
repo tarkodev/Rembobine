@@ -26,53 +26,69 @@ internal sealed class VideoDeletionRetry
     private readonly string? cameraPath;
     private readonly string? cameraId;
     private readonly ManualDeleteMode mode;
-    private readonly bool external;
+    private readonly string[] paths;
+    private readonly VideoAccess.ExportWatch exports;
     private bool waiting;
     internal Notice Info { get; }
     internal VideoFile.RetryStamp? Stamp { get; }
     internal VideoFile.RetryStamp? CameraStamp { get; }
 
-    private VideoDeletionRetry(Content item, ManualDeletion policy, string[] tasks, bool fileLock)
+    private VideoDeletionRetry(Content item, ManualDeletion policy, string[] tasks, string[] paths, VideoAccess.ExportWatch exports)
     {
         path = item.FilePath;
         type = item.Type;
         identity = item.LibraryFileIdentity;
         protectedFromCleanup = item.ProtectFromCleanup;
         mode = policy.Mode;
-        external = fileLock;
+        this.paths = paths;
+        this.exports = exports;
         if (VideoFile.IsManaged(path, type) && !string.IsNullOrEmpty(identity))
             Stamp = VideoFile.InspectForRetry(path);
         cameraPath = item.Webcam?.FilePath;
         cameraId = item.Webcam?.LibraryFileIdentity;
         if (cameraPath != null && cameraId != null && VideoFile.IsInFolder(cameraPath, FolderNames.Webcam))
             CameraStamp = VideoFile.InspectForRetry(cameraPath);
-        bool safe = Stamp != null && (cameraId == null || CameraStamp != null) && !LibraryFolderSync.IsRecordingPath(path);
+        bool safe = Stamp != null && (string.IsNullOrEmpty(cameraPath) || CameraStamp != null) && !LibraryFolderSync.IsRecordingPath(path);
         Info = new(item.Id, Guid.NewGuid(), item.FileName, tasks, mode.ToString(), policy.Days, safe);
     }
 
     internal static Notice? Offer(Content item, ManualDeletion policy)
     {
         if (!policy.IsCurrent) return null;
-        bool fileLock = policy.LockedId == item.Id;
-        var work = VideoAccess.BlockingWork(item.FilePath);
-        if (work == null && !fileLock) return null;
-        var offer = new VideoDeletionRetry(item, policy, work?.Tasks ?? ["File locked by another process"], fileLock);
+        string[] paths = item.Webcam?.FilePath is { Length: > 0 } camera ? [item.FilePath, camera] : [item.FilePath];
+        var exports = VideoAccess.WatchExports(paths);
+        VideoDeletionRetry offer;
+        try
+        {
+            var work = VideoAccess.BlockingWork(paths);
+            if (work == null && policy.LockedId != item.Id && !exports.Failed)
+            {
+                exports.Dispose();
+                return null;
+            }
+            offer = new VideoDeletionRetry(item, policy, work?.Tasks ?? ["File locked by another process"], paths, exports);
+        }
+        catch
+        {
+            exports.Dispose();
+            throw;
+        }
         lock (Gate)
         {
             foreach (var old in Offers.Values.Where(r => !r.waiting &&
                          (r.expires <= DateTime.UtcNow || r.Info.Id == item.Id)).ToList())
                 Remove(old);
             var active = Offers.Values.FirstOrDefault(r => r.waiting && r.Info.Id == item.Id);
-            if (active != null) return active.Info;
-            if (offer.Info.CanRetry) Offers.Add(offer.Info.Token, offer);
-            else offer.stop.Dispose();
-            return offer.Info;
+            if (active == null && offer.Info.CanRetry) Offers.Add(offer.Info.Token, offer);
+            else Remove(offer);
+            return active?.Info ?? offer.Info;
         }
     }
 
     private static void Remove(VideoDeletionRetry request)
     {
         Offers.Remove(request.Info.Token);
+        request.exports.Dispose();
         request.stop.Dispose();
     }
 
@@ -112,7 +128,7 @@ internal sealed class VideoDeletionRetry
         !stop.IsCancellationRequested && DateTime.UtcNow < expires &&
         root == Settings.Instance.ContentFolder && cache == Settings.Instance.CacheFolder;
 
-    internal bool Matches(Content item) => Active &&
+    internal bool Matches(Content item) => Active && !exports.Failed &&
         item.Id == Info.Id && item.Type == type && item.FilePath == path &&
         item.LibraryFileIdentity == identity && item.ProtectFromCleanup == protectedFromCleanup &&
         item.Webcam?.FilePath == cameraPath && item.Webcam?.LibraryFileIdentity == cameraId &&
@@ -131,20 +147,27 @@ internal sealed class VideoDeletionRetry
             if (remaining <= TimeSpan.Zero) { status = "expired"; return; }
             stop.CancelAfter(remaining);
             string[] displayed = Info.Tasks;
-            while (VideoAccess.BlockingWork(path) is { } work)
+            while (true)
             {
                 stop.Token.ThrowIfCancellationRequested();
-                if (!work.Tasks.SequenceEqual(displayed))
+                if (exports.Failed) { status = "exportFailed"; return; }
+                var work = VideoAccess.BlockingWork(paths);
+                // A foreign reader can outlive FFmpeg. Probe both files on
+                // every transition, even when the offer started in-process.
+                string[] tasks;
+                if (work != null) tasks = work.Value.Tasks;
+                else if (VideoFile.HasSharingLock(path)) tasks = ["File locked by another process"];
+                else if (cameraPath is { Length: > 0 } && VideoFile.HasSharingLock(cameraPath))
+                    tasks = ["Linked webcam locked by another process"];
+                else break;
+                if (!tasks.SequenceEqual(displayed))
                 {
-                    displayed = work.Tasks;
+                    displayed = tasks;
                     await MessageService.SendFrontendMessage("VideoDeletionWaiting", new { Info.Token, tasks = displayed });
                 }
-                await work.Changed.WaitAsync(stop.Token);
+                if (work != null) await work.Value.Changed.WaitAsync(stop.Token);
+                else await Task.Delay(TimeSpan.FromSeconds(2), stop.Token);
             }
-            // Windows provides no completion event for a foreign sharing lock.
-            // Test only the handle, never redo a trash operation on a timer.
-            while (external && VideoFile.HasSharingLock(path))
-                await Task.Delay(TimeSpan.FromSeconds(2), stop.Token);
 
             stop.Token.ThrowIfCancellationRequested();
             using var activity = BackgroundWork.Begin();
@@ -167,6 +190,7 @@ internal sealed class VideoDeletionRetry
         {
             lock (Gate)
             {
+                if (exports.Failed && status != "deleted") status = "exportFailed";
                 if (stop.IsCancellationRequested && status != "deleted")
                     status = DateTime.UtcNow >= expires ? "expired" : "cancelled";
                 Remove(this);

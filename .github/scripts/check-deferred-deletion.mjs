@@ -69,6 +69,12 @@ export async function checkDeferredDeletion(page, session) {
   await button("Dismiss removal notice").click();
   await receive("DeleteContentFailed",{id:session.id,blocked:[offer]});
   await button(waiting).click();
+  await respond("exportFailed");
+  await notice.getByText(/Export cancelled or incomplete. The original was kept/).waitFor();
+  assert.equal(await button(waiting).count(),0);
+  await button("Dismiss removal notice").click();
+  await receive("DeleteContentFailed",{id:session.id,blocked:[offer]});
+  await button(waiting).click();
   await respond("deleted");
   await notice.waitFor({state:"hidden"});
   await receive("TrashMoved",{folder:"X:/Library",ids:["restorable"],name:session.fileName});

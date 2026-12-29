@@ -13,11 +13,21 @@ type Offer = {
   canRetry: boolean;
 };
 
-type Stage = 'offer' | 'waiting' | 'cancelling' | 'deleted' | 'changed' | 'expired' | 'failed';
+type Stage =
+  | 'offer'
+  | 'waiting'
+  | 'cancelling'
+  | 'deleted'
+  | 'changed'
+  | 'expired'
+  | 'failed'
+  | 'exportFailed';
 type Notice = Offer & { stage: Stage };
 const messages = {
   expired: 'The request expired. Check the video and try again.',
   changed: 'The video or settings changed. The video was kept.',
+  exportFailed:
+    'Export cancelled or incomplete. The original was kept. Request removal again to delete it.',
   failed: 'Removal failed. Check the file and try again.',
   cancelling: 'Cancelling removal…',
 };

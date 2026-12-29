@@ -31,7 +31,7 @@ namespace Segra.Backend.Media
                     return;
                 }
 
-                using var input = VideoAccess.TryRead("FFmpeg · exporting highlights", content.FilePath);
+                using var input = VideoAccess.TryExport("FFmpeg · exporting highlights", content.FilePath);
                 if (input == null)
                 {
                     progressCallback?.Invoke(-1, "The video is being changed");
@@ -141,6 +141,7 @@ namespace Segra.Backend.Media
                 await MessageService.SendStateToFrontend("Highlight created");
 
                 progressCallback?.Invoke(100, "Done");
+                input.MarkPublished();
                 Log.Information($"Highlight created successfully: {outputFilePath}");
             }
             catch (Exception ex)
